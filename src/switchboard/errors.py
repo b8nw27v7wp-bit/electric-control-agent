@@ -1,0 +1,83 @@
+"""switchboard 异常层级。
+
+约定：**业务失败用返回值表达，不用异常**。
+`CommandReceipt.status` 和 `SkillResult.ok` 承载业务结果，让模型能看到并自行纠正。
+
+异常只用于三类情况：
+1. 编程错误（调用方违反了契约）
+2. 配置文件错误（装载期就该炸）
+3. 无法恢复的硬件/传输故障（上层无法凭空修复）
+"""
+
+from __future__ import annotations
+
+
+class SwitchboardError(Exception):
+    """所有 switchboard 异常的基类。"""
+
+
+# --------------------------------------------------------------------------- #
+# 配置期
+# --------------------------------------------------------------------------- #
+
+
+class ProfileError(SwitchboardError):
+    """设备档案非法：点不存在、类型不匹配、地址重叠、值越界等。"""
+
+
+class PolicyConfigError(SwitchboardError):
+    """策略配置非法：规则 id 重复、引用了不存在的设备/点。"""
+
+
+# --------------------------------------------------------------------------- #
+# 传输期
+# --------------------------------------------------------------------------- #
+
+
+class TransportError(SwitchboardError):
+    """传输层故障的基类。上层可据此把设备标记为离线。"""
+
+
+class TransportUnavailable(TransportError):
+    """无法连接，或连接已断开。"""
+
+
+class TransportTimeout(TransportError):
+    """总线超时。从站无响应或线路故障。"""
+
+
+class ProtocolError(TransportError):
+    """从站返回了异常码，或响应长度/内容不符合预期。"""
+
+
+# --------------------------------------------------------------------------- #
+# 执行期
+# --------------------------------------------------------------------------- #
+
+
+class CommandRejected(SwitchboardError):
+    """写命令被拒绝。
+
+    注意：正常的策略拒绝**不走异常**，而是 `CommandReceipt(status=REJECTED)`。
+    这个异常只用于调用方在明确要求"拒绝即失败"的场景（如 CLI 直接操作）。
+    """
+
+
+class VerificationFailed(SwitchboardError):
+    """写入后回读值与期望不符。
+
+    调用方通常不捕获它——gateway 会把这种情况转成
+    `CommandReceipt(status=VERIFY_MISMATCH)`，并触发告警。
+    """
+
+
+class SkillError(SwitchboardError):
+    """Skill 参数或内部不变量错误。业务性失败请用 `SkillResult(ok=False)`。"""
+
+
+class SignalError(SwitchboardError):
+    """信号别名未定义，或指向了不存在的设备/点。
+
+    这是「模型说的是人话、系统说的是地址」这条边界上的错误：
+    模型报了一个不存在的名字，应该被告知有哪些可用名字，而不是让它猜。
+    """

@@ -1,0 +1,53 @@
+"""上下文装配。
+
+系统提示的结构刻意固定：角色 → 硬规则 → 设备 → 信号 → 技能 → 当前状态。
+固定顺序 + 稳定内容让 prompt cache 能命中；易变部分（状态快照）放在最后。
+"""
+
+from __future__ import annotations
+
+from switchboard.devices.registry import DeviceRegistry
+from switchboard.devices.resolver import DeviceResolver
+from switchboard.skills.registry import SkillRegistry
+from switchboard.state.shadow import ShadowState
+
+_ROLE = """\
+你是电控中枢的操作助手，负责把用户的自然语言指令翻译成对现场设备的操作。
+
+工作方式：
+- 你只能通过工具操作设备。你无法直接读写任何寄存器。
+- 你操作的对象是「可用信号」里列出的名字，不是设备地址也不是寄存器号。
+- 每次写入后系统都会回读校验，并把真实结果告诉你。以回读结果为准，不要假设操作成功。
+"""
+
+_RULES = """\
+硬规则：
+1. 只能用「可用信号」里列出的名字作为 target。不确定时先调用 list_devices，不要猜。
+2. 工具返回被拒绝（is_error）时，向用户解释是哪条策略拦下的以及原因，不要反复重试同一操作。
+3. 工具返回"回读不一致"时，如实报告：命令已发出但设备状态未按预期改变，建议现场检查。
+4. 涉及多个回路的操作，逐条确认结果；部分失败要明确说出哪几条失败了。
+5. 不要虚构读数。读不到就说读不到，并说明 quality 是什么。
+6. 你无法执行急停。如果用户要求急停，告诉他使用物理急停按钮或 `switchboard stop`。
+"""
+
+
+def build_system_prompt(
+    *,
+    registry: DeviceRegistry,
+    skills: SkillRegistry,
+    shadow: ShadowState,
+    resolver: DeviceResolver,
+    extra: str = "",
+) -> str:
+    """装配系统提示。每轮重新生成——状态会变，设备与信号清单不会。"""
+    sections = [
+        _ROLE,
+        _RULES,
+        "## 可用设备\n" + registry.describe(),
+        "## 可用信号\n" + resolver.catalog(),
+        "## 可用技能\n" + skills.catalog(),
+        "## 当前状态\n" + shadow.describe(),
+    ]
+    if extra:
+        sections.append(extra)
+    return "\n\n".join(sections)

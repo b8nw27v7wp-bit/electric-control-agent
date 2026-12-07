@@ -1,0 +1,418 @@
+"""策略引擎。
+
+**纯函数**：`(command, context) → PolicyDecision`。
+不起 IO、不产生副作用、不改状态。这样才能单测、回放、以及在事故后复现判定。
+
+判定顺序见 `docs/policy-spec.md`，短路求值：命中即停。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import secrets
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Annotated, Any, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from switchboard.devices.registry import DeviceRegistry
+from switchboard.errors import ProfileError
+from switchboard.models import (
+    DeviceCommand,
+    PointReading,
+    PointValue,
+    PolicyDecision,
+    Quality,
+    RiskLevel,
+    utcnow,
+)
+
+PointKey = tuple[str, str]
+
+# ---- 规则 ------------------------------------------------------------------ #
+
+
+def _parse_risk(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            return RiskLevel[value.strip().upper()]
+        except KeyError:
+            valid = "、".join(level.name.lower() for level in RiskLevel)
+            raise ValueError(f"未知风险等级 {value!r}；可选: {valid}") from None
+    return value
+
+
+class RuleBase(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: str = Field(description="规则 id，进审计日志与确认 token；不得含 '.'")
+    reason: str = ""
+
+    @field_validator("id")
+    @classmethod
+    def _no_dots(cls, value: str) -> str:
+        if "." in value or "|" in value:
+            raise ValueError("规则 id 不得包含 '.' 或 '|'（会破坏确认 token 编码）")
+        return value
+
+
+class ScopedRule(RuleBase):
+    """作用于「设备 + 点集合」的规则。两者都留空表示全局。"""
+
+    device: str | None = None
+    points: list[str] = Field(default_factory=list)
+
+    def applies(self, device_id: str, point: str) -> bool:
+        if self.device is not None and self.device != device_id:
+            return False
+        return not self.points or point in self.points
+
+
+class RangeRule(ScopedRule):
+    type: Literal["range"] = "range"
+    min: float | None = None
+    max: float | None = None
+
+
+class InterlockCondition(BaseModel):
+    """互锁的触发条件：`当 <device>.<point> 满足 <比较> 时`。"""
+
+    model_config = ConfigDict(frozen=True, populate_by_name=True)
+
+    device: str
+    point: str
+
+    equals: PointValue | None = None
+    above: float | None = None
+    below: float | None = None
+    in_: tuple[PointValue, ...] | None = Field(default=None, alias="in")
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> Self:
+        given = [
+            self.equals is not None,
+            self.above is not None,
+            self.below is not None,
+            self.in_ is not None,
+        ]
+        if sum(given) != 1:
+            raise ValueError(
+                f"互锁条件 {self.device}.{self.point} 必须且只能指定 "
+                "equals / above / below / in 之一"
+            )
+        return self
+
+    def matches(self, reading: PointReading | None) -> bool:
+        """条件是否成立。
+
+        **fail-closed**：读不到、或读数 stale/error，一律视为条件成立。
+        读不到总闸状态时，不能假设它是安全的。
+        """
+        if reading is None or reading.quality is not Quality.GOOD:
+            return True
+        value = reading.value
+        try:
+            if self.equals is not None:
+                return value == self.equals
+            if self.above is not None:
+                return float(value) > self.above
+            if self.below is not None:
+                return float(value) < self.below
+            if self.in_ is not None:
+                return value in self.in_
+        except (TypeError, ValueError):
+            return True  # 类型对不上，按成立处理
+        return False
+
+
+class InterlockTarget(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    device: str
+    points: list[str] = Field(default_factory=list)
+
+    def covers(self, device_id: str, point: str) -> bool:
+        return self.device == device_id and (not self.points or point in self.points)
+
+
+class InterlockRule(RuleBase):
+    type: Literal["interlock"] = "interlock"
+    when: InterlockCondition
+    deny: InterlockTarget
+
+
+class MinIntervalRule(ScopedRule):
+    type: Literal["min_interval"] = "min_interval"
+    seconds: float = Field(default=0.5, gt=0)
+
+    @field_validator("seconds", mode="before")
+    @classmethod
+    def _coerce_duration(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            from switchboard.devices.profile import parse_duration
+
+            return parse_duration(value).total_seconds()
+        return value
+
+    @property
+    def interval(self) -> timedelta:
+        return timedelta(seconds=self.seconds)
+
+
+class RequireConfirmRule(ScopedRule):
+    type: Literal["require_confirm"] = "require_confirm"
+    risk_at_least: RiskLevel = RiskLevel.HIGH
+
+    @field_validator("risk_at_least", mode="before")
+    @classmethod
+    def _risk(cls, value: Any) -> Any:
+        return _parse_risk(value)
+
+
+PolicyRule = Annotated[
+    RangeRule | InterlockRule | MinIntervalRule | RequireConfirmRule,
+    Field(discriminator="type"),
+]
+
+
+class PolicyConfig(BaseModel):
+    """`config/policy.yaml` 的模型。"""
+
+    model_config = ConfigDict(frozen=True)
+
+    confirm_threshold: RiskLevel = RiskLevel.HIGH
+    max_points_per_command: int = Field(
+        default=12,
+        ge=1,
+        description="单次 Skill 操作最多影响多少个点；场景类操作集中在这里设上限",
+    )
+    confirm_ttl_s: float = Field(default=120.0, gt=0)
+    rules: list[PolicyRule] = Field(default_factory=list)
+
+    @field_validator("confirm_threshold", mode="before")
+    @classmethod
+    def _threshold(cls, value: Any) -> Any:
+        return _parse_risk(value)
+
+    @model_validator(mode="after")
+    def _unique_ids(self) -> Self:
+        seen: set[str] = set()
+        for rule in self.rules:
+            if rule.id in seen:
+                raise ValueError(f"策略规则 id 重复: {rule.id}")
+            seen.add(rule.id)
+        return self
+
+
+# ---- 上下文 ---------------------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class PolicyContext:
+    """一次判定的全部输入。冻结它，保证一次批量判定看到的是同一个世界。"""
+
+    snapshot: Mapping[PointKey, PointReading]
+    last_writes: Mapping[PointKey, datetime] = field(default_factory=dict)
+    risk: RiskLevel = RiskLevel.LOW
+    batch_size: int = 1
+    now: datetime = field(default_factory=utcnow)
+
+
+# ---- 引擎 ------------------------------------------------------------------ #
+
+
+class PolicyEngine:
+    def __init__(
+        self,
+        config: PolicyConfig,
+        registry: DeviceRegistry,
+        *,
+        secret: bytes | None = None,
+    ) -> None:
+        self._config = config
+        self._registry = registry
+        #: 确认 token 的签名密钥。进程重启后旧 token 自动失效——这是刻意的。
+        self._secret = secret or secrets.token_bytes(32)
+
+    @property
+    def config(self) -> PolicyConfig:
+        return self._config
+
+    # -- 公共入口 ---------------------------------------------------------- #
+
+    def evaluate(self, command: DeviceCommand, ctx: PolicyContext) -> PolicyDecision:
+        return self._evaluate(command, ctx, batch_size=ctx.batch_size)
+
+    def evaluate_batch(
+        self,
+        commands: Sequence[DeviceCommand],
+        ctx: PolicyContext,
+    ) -> list[PolicyDecision]:
+        """批量判定。
+
+        整批共享同一个快照与批量大小——场景操作里"这批一共动 9 个点"
+        是一个整体属性，不能按单条命令逐条判断。
+        """
+        if len(commands) > self._config.max_points_per_command and not commands[
+            0
+        ].emergency:
+            reason = (
+                f"单次操作影响 {len(commands)} 个点，超过上限 "
+                f"{self._config.max_points_per_command}"
+            )
+            return [
+                PolicyDecision.deny("batch_size", reason) for _ in commands
+            ]
+        return [
+            self._evaluate(command, ctx, batch_size=len(commands))
+            for command in commands
+        ]
+
+    # -- 判定主流程 -------------------------------------------------------- #
+
+    def _evaluate(
+        self,
+        command: DeviceCommand,
+        ctx: PolicyContext,
+        *,
+        batch_size: int,
+    ) -> PolicyDecision:
+        # 1. 静态检查：设备/点存在、可写、值类型正确
+        try:
+            device = self._registry.get(command.device_id)
+            spec = device.spec(command.point)
+        except ProfileError as exc:
+            return PolicyDecision.deny("static", str(exc))
+
+        if not spec.effective_writable:
+            return PolicyDecision.deny(
+                "static", f"{command.device_id}.{command.point} 是只读点"
+            )
+        if spec.kind.is_bit != isinstance(command.value, bool):
+            kind_hint = "bool" if spec.kind.is_bit else "数值"
+            return PolicyDecision.deny(
+                "static", f"{command.point} 需要 {kind_hint} 值，收到 {command.value!r}"
+            )
+
+        # 2. 量程：档案量程与策略量程取交集，先到先拒
+        if not isinstance(command.value, bool):
+            try:
+                spec.check_range(float(command.value))
+            except ProfileError as exc:
+                return PolicyDecision.deny("range", str(exc))
+            for rule in self._rules(RangeRule):
+                if not rule.applies(command.device_id, command.point):
+                    continue
+                numeric = float(command.value)
+                if rule.min is not None and numeric < rule.min:
+                    return PolicyDecision.deny(
+                        rule.id, f"{rule.reason or ''} 值 {numeric} 低于下限 {rule.min}".strip()
+                    )
+                if rule.max is not None and numeric > rule.max:
+                    return PolicyDecision.deny(
+                        rule.id, f"{rule.reason or ''} 值 {numeric} 高于上限 {rule.max}".strip()
+                    )
+
+        # 3. 设备状态：离线或该点读数 error 时拒绝
+        if not device.connected:
+            return PolicyDecision.deny(
+                "device_state", f"设备 {command.device_id} 未连接"
+            )
+        current = ctx.snapshot.get((command.device_id, command.point))
+        if current is not None and current.quality is Quality.ERROR:
+            return PolicyDecision.deny(
+                "device_state",
+                f"{command.device_id}.{command.point} 上次读数异常，拒绝在不可信状态下写入",
+            )
+
+        # 急停跳过互锁、频率、确认——它存在的目的就是打破正常序列
+        if command.emergency:
+            return PolicyDecision.allow("急停路径")
+
+        # 4. 互锁（fail-closed）
+        for rule in self._rules(InterlockRule):
+            if not rule.deny.covers(command.device_id, command.point):
+                continue
+            trigger = ctx.snapshot.get((rule.when.device, rule.when.point))
+            if rule.when.matches(trigger):
+                state = "读不到或不可信" if trigger is None else repr(trigger.value)
+                return PolicyDecision.deny(
+                    rule.id,
+                    f"{rule.reason or '互锁'}（{rule.when.device}.{rule.when.point}={state}）",
+                )
+
+        # 5. 频率：档案 min_interval 与策略规则取更严格者
+        last = ctx.last_writes.get((command.device_id, command.point))
+        if last is not None:
+            elapsed = ctx.now - last
+            floor = spec.min_interval
+            for rule in self._rules(MinIntervalRule):
+                if rule.applies(command.device_id, command.point):
+                    floor = max(floor, rule.interval)
+            if elapsed < floor:
+                remaining = (floor - elapsed).total_seconds()
+                return PolicyDecision.deny(
+                    "min_interval",
+                    f"{command.device_id}.{command.point} 变位过快，"
+                    f"需再等 {remaining:.2f}s（保护继电器机械寿命）",
+                )
+
+        # 6. 批量规模（单条命令也走一遍，保持判定顺序一致）
+        if batch_size > self._config.max_points_per_command:
+            return PolicyDecision.deny(
+                "batch_size",
+                f"单次操作影响 {batch_size} 个点，超过上限 "
+                f"{self._config.max_points_per_command}",
+            )
+
+        # 7. 确认
+        if ctx.risk >= self._config.confirm_threshold:
+            return PolicyDecision.confirm(
+                "risk_threshold",
+                f"{ctx.risk.label}操作需要二次确认",
+                self.make_token(command, "risk_threshold"),
+            )
+        for rule in self._rules(RequireConfirmRule):
+            if rule.applies(command.device_id, command.point) and (
+                ctx.risk >= rule.risk_at_least
+            ):
+                return PolicyDecision.confirm(
+                    rule.id,
+                    rule.reason or f"{ctx.risk.label}操作需要二次确认",
+                    self.make_token(command, rule.id),
+                )
+
+        return PolicyDecision.allow()
+
+    # -- 确认 token -------------------------------------------------------- #
+
+    def make_token(self, command: DeviceCommand, rule_id: str) -> str:
+        """签发确认 token。绑定 `设备|点|值|规则|过期时刻`，任一变化即失效。"""
+        expires = int(utcnow().timestamp() + self._config.confirm_ttl_s)
+        payload = f"{command.fingerprint()}|{rule_id}|{expires}"
+        sig = hmac.new(self._secret, payload.encode(), hashlib.sha256).hexdigest()[:32]
+        return f"{rule_id}.{expires}.{sig}"
+
+    def verify_token(self, token: str, command: DeviceCommand) -> str | None:
+        """校验 token。通过返回 rule_id，失败返回 None。"""
+        parts = token.split(".")
+        if len(parts) != 3:
+            return None
+        rule_id, expires_raw, sig = parts
+        try:
+            expires = int(expires_raw)
+        except ValueError:
+            return None
+        if expires < int(utcnow().timestamp()):
+            return None
+        payload = f"{command.fingerprint()}|{rule_id}|{expires}"
+        expected = hmac.new(self._secret, payload.encode(), hashlib.sha256).hexdigest()[:32]
+        return rule_id if hmac.compare_digest(sig, expected) else None
+
+    # -- 内部 -------------------------------------------------------------- #
+
+    def _rules(self, kind: type[Any]) -> list[Any]:
+        return [rule for rule in self._config.rules if isinstance(rule, kind)]

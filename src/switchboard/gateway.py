@@ -1,0 +1,381 @@
+"""CommandGateway —— 唯一写入口。
+
+所有写到硬件的路径都必须经过这里。它把五件事绑成一个不可分割的动作：
+
+    策略判定 → 下发 → 回读 → 校验 → 入账
+
+任何一层被省略的"捷径"都是事故伏笔。特别是回读：
+工业现场最常见的事故形态是"命令发出去了，设备没动"，
+而不是"命令发不出去"。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+
+from switchboard.devices.device import Device
+from switchboard.devices.registry import DeviceRegistry
+from switchboard.errors import ProfileError, TransportError
+from switchboard.models import (
+    CommandReceipt,
+    DeviceCommand,
+    PointReading,
+    PointValue,
+    PolicyDecision,
+    PolicyVerdict,
+    Quality,
+    ReceiptStatus,
+    RiskLevel,
+    utcnow,
+)
+from switchboard.policy.audit import AuditLog
+from switchboard.policy.engine import PolicyContext, PolicyEngine
+from switchboard.state.shadow import ShadowState
+
+PointKey = tuple[str, str]
+
+
+def _values_match(spec_scale: float, expected: PointValue, actual: PointValue) -> bool:
+    """回读比对。
+
+    浮点与缩放会引入量化误差，所以按量级容差比较，不做精确相等。
+    """
+    if isinstance(expected, bool) or isinstance(actual, bool):
+        return bool(expected) == bool(actual)
+    tolerance = max(abs(spec_scale) * 0.51, 1e-6)
+    return abs(float(expected) - float(actual)) <= tolerance
+
+
+class CommandGateway:
+    def __init__(
+        self,
+        registry: DeviceRegistry,
+        policy: PolicyEngine,
+        shadow: ShadowState,
+        audit: AuditLog | None = None,
+        *,
+        verify_readback: bool = True,
+    ) -> None:
+        self._registry = registry
+        self._policy = policy
+        self._shadow = shadow
+        # 注意用 is None 判断：AuditLog 定义了 __len__，空实例是 falsy
+        self._audit = audit if audit is not None else AuditLog()
+        self._verify_readback = verify_readback
+        self._last_writes: dict[PointKey, datetime] = {}
+        self._staleness: dict[PointKey, timedelta] = {
+            (device.id, spec.name): spec.stale_after
+            for device in registry.all()
+            for spec in device.profile.points.values()
+        }
+
+    # -- 只读入口 ---------------------------------------------------------- #
+
+    @property
+    def shadow(self) -> ShadowState:
+        return self._shadow
+
+    @property
+    def registry(self) -> DeviceRegistry:
+        return self._registry
+
+    @property
+    def policy(self) -> PolicyEngine:
+        return self._policy
+
+    @property
+    def audit(self) -> AuditLog:
+        return self._audit
+
+    async def read(self, device_id: str, point: str) -> PointReading:
+        """读取一个点并刷新影子状态。
+
+        总线故障**不抛错**——返回一条 `quality=ERROR` 的读数，
+        保留上一次的值以便排查。读不到和读到错值是两件事，用 quality 区分。
+        """
+        device = self._registry.get(device_id)
+        spec = device.spec(point)  # 点位不存在是编程错误，直接抛
+        try:
+            reading = await device.read_point(point)
+        except TransportError:
+            last = self._shadow.get(device_id, point)
+            reading = PointReading(
+                device_id=device_id,
+                point=point,
+                value=last.value if last is not None else (False if spec.kind.is_bit else 0),
+                unit=spec.unit,
+                quality=Quality.ERROR,
+            )
+        self._shadow.update(reading)
+        return reading
+
+    async def refresh(self, device_id: str | None = None) -> dict[PointKey, PointReading]:
+        """把所有点（或指定设备的所有点）读一遍，预热影子状态。
+
+        为什么必须有：互锁是 **fail-closed** 的——读不到条件点就按"条件成立"处理。
+        如果不预热，启动后第一次写入会被所有互锁拦下，系统看起来是坏的，
+        实际是在正确地拒绝在"状态未知"时动手。
+
+        串行读取。点数超过几百时应改成后台轮询 + 变更事件（见 docs/architecture.md）。
+        """
+        targets = (
+            [self._registry.get(device_id)] if device_id is not None else self._registry.all()
+        )
+        result: dict[PointKey, PointReading] = {}
+        for device in targets:
+            for spec in device.profile.points.values():
+                result[(device.id, spec.name)] = await self.read(device.id, spec.name)
+        return result
+
+    # -- 写入口 ------------------------------------------------------------ #
+
+    async def write(
+        self,
+        command: DeviceCommand,
+        *,
+        risk: RiskLevel = RiskLevel.LOW,
+    ) -> CommandReceipt:
+        """单点写入。返回回执，不抛业务异常。"""
+        receipts = await self.write_many([command], risk=risk)
+        return receipts[0]
+
+    async def write_many(
+        self,
+        commands: Sequence[DeviceCommand],
+        *,
+        risk: RiskLevel = RiskLevel.LOW,
+    ) -> list[CommandReceipt]:
+        """批量写入。
+
+        整批共享同一个影子状态快照与批量规模——场景操作里
+        "这批一共动 N 个点"是一个整体属性，不能逐条判断。
+        执行是**串行**的：现场设备常有顺序依赖（先断负载再断主回路）。
+        """
+        if not commands:
+            return []
+
+        ctx = PolicyContext(
+            snapshot=self._shadow.snapshot(self._staleness),
+            last_writes=dict(self._last_writes),
+            risk=risk,
+            batch_size=len(commands),
+        )
+        decisions = self._policy.evaluate_batch(commands, ctx)
+        return [
+            await self._execute(command, decision)
+            for command, decision in zip(commands, decisions, strict=True)
+        ]
+
+    async def confirm(
+        self,
+        command: DeviceCommand,
+        token: str,
+    ) -> CommandReceipt:
+        """带确认 token 重放一次被拦下的写入。
+
+        token 绑定 `设备|点|值|规则|过期时刻`；任一变化即失效。
+        """
+        rule_id = self._policy.verify_token(token, command)
+        if rule_id is None:
+            receipt = CommandReceipt(
+                command_id=command.command_id,
+                status=ReceiptStatus.REJECTED,
+                device_id=command.device_id,
+                point=command.point,
+                requested=command.value,
+                prev=self._shadow_value(command),
+                final=self._shadow_value(command),
+                decision=PolicyDecision.deny(
+                    "confirm_token", "确认 token 无效或已过期，请重新发起操作"
+                ),
+                detail="确认 token 校验失败",
+            )
+            self._audit.record(command, receipt)
+            return receipt
+
+        return await self._execute(
+            command,
+            PolicyDecision.allow(f"已确认（{rule_id}）"),
+        )
+
+    async def emergency_stop(
+        self,
+        *,
+        device_id: str | None = None,
+        actor: str = "estop",
+        reason: str = "急停：断开全部可写输出",
+    ) -> list[CommandReceipt]:
+        """急停。
+
+        **确定性路径**：不经过 LLM、不排队、不要求确认。
+        跳过互锁与变位频率限制；仍保留设备/点存在性与量程校验。
+        """
+        targets = (
+            [self._registry.get(device_id)] if device_id is not None else self._registry.all()
+        )
+        commands = [
+            DeviceCommand(
+                device_id=device.id,
+                point=spec.name,
+                value=False,
+                actor=actor,
+                reason=reason,
+                emergency=True,
+            )
+            for device in targets
+            for spec in device.profile.writable_points()
+            if spec.kind.is_bit
+        ]
+        if not commands:
+            return []
+        return await self.write_many(commands, risk=RiskLevel.HIGH)
+
+    # -- 执行 -------------------------------------------------------------- #
+
+    async def _execute(
+        self,
+        command: DeviceCommand,
+        decision: PolicyDecision,
+    ) -> CommandReceipt:
+        device = self._registry.get(command.device_id)
+        transport_desc = device.profile.transport.describe()
+        prev_value = self._shadow_value(command)
+
+        # 影子状态里没有这个点时，先读一次。
+        # 审计必须能回答"改之前是什么"；读失败不阻断写入，但 prev 会留空。
+        if prev_value is None:
+            try:
+                pre = await device.read_point(command.point)
+                self._shadow.update(pre)
+                prev_value = pre.value
+            except TransportError:
+                prev_value = None
+
+        # --- 拒绝 --- #
+        if decision.verdict is PolicyVerdict.DENY:
+            receipt = CommandReceipt(
+                command_id=command.command_id,
+                status=ReceiptStatus.REJECTED,
+                device_id=command.device_id,
+                point=command.point,
+                requested=command.value,
+                prev=prev_value,
+                final=prev_value,
+                decision=decision,
+                transport=transport_desc,
+                detail=decision.reason,
+            )
+            self._audit.record(command, receipt)
+            return receipt
+
+        # --- 待确认 --- #
+        if decision.verdict is PolicyVerdict.CONFIRM:
+            receipt = CommandReceipt(
+                command_id=command.command_id,
+                status=ReceiptStatus.CONFIRM_PENDING,
+                device_id=command.device_id,
+                point=command.point,
+                requested=command.value,
+                prev=prev_value,
+                final=prev_value,
+                decision=decision,
+                transport=transport_desc,
+                detail=decision.reason,
+            )
+            self._audit.record(command, receipt)
+            return receipt
+
+        # --- 放行：执行 --- #
+        if not device.connected:
+            receipt = self._failed(command, device, "设备未连接", decision)
+            return receipt
+
+        try:
+            await device.write_point(command.point, command.value)
+        except (TransportError, ProfileError) as exc:
+            return self._failed(command, device, f"写入失败: {exc}", decision)
+
+        # 无论后续回读成败，硬件已经收到命令——先记下变位时刻
+        self._last_writes[(command.device_id, command.point)] = utcnow()
+
+        spec = device.spec(command.point)
+        final: PointValue | None = None
+        verified: bool | None = None
+        detail = ""
+
+        if self._verify_readback:
+            try:
+                readback = await device.read_point(command.point)
+                self._shadow.update(readback)
+                final = readback.value
+                verified = _values_match(spec.scale, command.value, final)
+                if not verified:
+                    detail = (
+                        f"回读不一致：期望 {command.value!r}，实际 {final!r}。"
+                        "设备可能未执行或存在总线干扰。"
+                    )
+            except TransportError as exc:
+                final = None
+                verified = None
+                detail = f"写入成功但回读失败：{exc}"
+        else:
+            final = command.value
+            detail = "已跳过回读校验（verify_readback=False）"
+
+        # 推进影子状态，让下一个决策看到真实世界
+        if final is not None:
+            self._shadow.update(
+                PointReading(
+                    device_id=command.device_id,
+                    point=command.point,
+                    value=final,
+                    unit=spec.unit,
+                    quality=Quality.GOOD,
+                )
+            )
+
+        status = ReceiptStatus.APPLIED if verified is not False else ReceiptStatus.VERIFY_MISMATCH
+        receipt = CommandReceipt(
+            command_id=command.command_id,
+            status=status,
+            device_id=command.device_id,
+            point=command.point,
+            requested=command.value,
+            prev=prev_value,
+            final=final,
+            verified=verified,
+            decision=decision,
+            transport=transport_desc,
+            detail=detail,
+        )
+        self._audit.record(command, receipt)
+        return receipt
+
+    # -- 辅助 -------------------------------------------------------------- #
+
+    def _shadow_value(self, command: DeviceCommand) -> PointValue | None:
+        reading = self._shadow.get(command.device_id, command.point)
+        return reading.value if reading is not None else None
+
+    def _failed(
+        self,
+        command: DeviceCommand,
+        device: Device,
+        detail: str,
+        decision: PolicyDecision,
+    ) -> CommandReceipt:
+        receipt = CommandReceipt(
+            command_id=command.command_id,
+            status=ReceiptStatus.FAILED,
+            device_id=command.device_id,
+            point=command.point,
+            requested=command.value,
+            prev=self._shadow_value(command),
+            final=self._shadow_value(command),
+            decision=decision,
+            transport=device.profile.transport.describe(),
+            detail=detail,
+        )
+        self._audit.record(command, receipt)
+        return receipt

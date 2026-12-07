@@ -1,0 +1,81 @@
+# 信号别名表：模型说的是这些名字，系统把它们解析成 (设备, 点)。
+#
+# 这是**白名单**。表里没有的名字，Skill 会直接拒绝并列出可用项，
+# 模型无法凭空构造一个地址。
+#
+# 换硬件时只改这里：把同一个信号的 device/point 指到新板子上，
+# Skill、提示词、审计口径都不用动。
+
+signals:
+  # --- 照明 ---
+  living_light:
+    device: relay_board_1
+    point: relay_1
+    label: 客厅主灯
+    aliases: [客厅灯, 主灯]
+
+  hall_light:
+    device: relay_board_1
+    point: relay_2
+    label: 走廊灯
+
+  bedroom_light:
+    device: relay_board_1
+    point: relay_3
+    label: 卧室灯
+
+  # --- 插座与动力 ---
+  kitchen_socket:
+    device: relay_board_1
+    point: relay_4
+    label: 厨房插座
+
+  workshop_socket:
+    device: relay_board_1
+    point: relay_5
+    label: 工作间插座
+
+  exhaust_fan:
+    device: relay_board_1
+    point: relay_6
+    label: 排风机
+    aliases: [风机]
+
+  water_pump:
+    device: relay_board_1
+    point: relay_7
+    label: 水泵
+
+  spare_circuit:
+    device: relay_board_1
+    point: relay_8
+    label: 备用回路
+
+  # --- 调光 ---
+  main_dimmer:
+    device: relay_board_1
+    point: dim_1
+    label: 主灯调光
+    aliases: [调光, 亮度]
+
+  # --- 计量与观测 ---
+  voltage_l_n:
+    device: energy_meter
+    point: voltage_l_n
+    label: A相电压
+
+  current_a:
+    device: energy_meter
+    point: current_a
+    label: A相电流
+
+  total_power:
+    device: energy_meter
+    point: power_total
+    label: 总有功功率
+    aliases: [总功率, 功率]
+
+  main_breaker:
+    device: energy_meter
+    point: main_breaker
+    label: 总闸

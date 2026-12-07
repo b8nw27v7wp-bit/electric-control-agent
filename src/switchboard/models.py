@@ -1,0 +1,267 @@
+"""核心领域模型。
+
+这里定义的是跨层共享的数据契约。任何一层新增的"东西"如果是别的层也要看见的，
+就应该在这里有一个模型，而不是散在各自的模块里。
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from enum import IntEnum, StrEnum
+from typing import Any, Final
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field
+
+#: 设备点的工程值。bool 用于位点，int/float 用于寄存器点。
+PointValue = bool | int | float
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid4().hex[:12]}"
+
+
+# --------------------------------------------------------------------------- #
+# 设备与点
+# --------------------------------------------------------------------------- #
+
+
+class PointKind(StrEnum):
+    """Modbus 的四类数据区。"""
+
+    COIL = "coil"
+    DISCRETE_INPUT = "discrete_input"
+    HOLDING_REGISTER = "holding_register"
+    INPUT_REGISTER = "input_register"
+
+    @property
+    def is_bit(self) -> bool:
+        return self in (PointKind.COIL, PointKind.DISCRETE_INPUT)
+
+    @property
+    def default_writable(self) -> bool:
+        """协议层面默认可写性。只读区不允许被档案改成可写。"""
+        return self in (PointKind.COIL, PointKind.HOLDING_REGISTER)
+
+
+class DataType(StrEnum):
+    """寄存器字如何解释成 Python 值。"""
+
+    BOOL = "bool"
+    INT16 = "int16"
+    UINT16 = "uint16"
+    INT32 = "int32"
+    UINT32 = "uint32"
+    FLOAT32 = "float32"
+
+    @property
+    def register_count(self) -> int:
+        """该类型占用多少个 16 位寄存器。位点固定按 1 计。"""
+        return 2 if self in (DataType.INT32, DataType.UINT32, DataType.FLOAT32) else 1
+
+
+class TransportKind(StrEnum):
+    MODBUS_TCP = "modbus_tcp"
+    MODBUS_RTU = "modbus_rtu"
+    MOCK = "mock"
+
+
+class Quality(StrEnum):
+    """读数的可信度。进 LLM 上下文的每个数值都必须带它。"""
+
+    GOOD = "good"
+    STALE = "stale"
+    ERROR = "error"
+
+
+# --------------------------------------------------------------------------- #
+# 风险等级
+# --------------------------------------------------------------------------- #
+
+
+class RiskLevel(IntEnum):
+    """操作风险。数值可直接比较，便于策略里写 `>=`。"""
+
+    READ = 0
+    LOW = 1
+    MEDIUM = 2
+    HIGH = 3
+
+    @property
+    def label(self) -> str:
+        return {
+            RiskLevel.READ: "只读",
+            RiskLevel.LOW: "低风险",
+            RiskLevel.MEDIUM: "中风险",
+            RiskLevel.HIGH: "高风险",
+        }[self]
+
+
+# --------------------------------------------------------------------------- #
+# 读数
+# --------------------------------------------------------------------------- #
+
+
+class PointReading(BaseModel):
+    """某设备某点的一次读数。"""
+
+    model_config = ConfigDict(frozen=True)
+
+    device_id: str
+    point: str
+    value: PointValue
+    unit: str | None = None
+    read_at: datetime = Field(default_factory=utcnow)
+    quality: Quality = Quality.GOOD
+    raw: list[int] | None = Field(default=None, description="原始寄存器字，排查用")
+
+    def age(self, now: datetime | None = None) -> timedelta:
+        return (now or utcnow()) - self.read_at
+
+    def with_quality(self, quality: Quality) -> PointReading:
+        return self.model_copy(update={"quality": quality})
+
+
+# --------------------------------------------------------------------------- #
+# 命令与回执
+# --------------------------------------------------------------------------- #
+
+
+class DeviceCommand(BaseModel):
+    """一次单点写入意图。
+
+    这是 agent → 硬件的**唯一**表达形式。构造后不可变：
+    命令在流水线上被改写会让审计日志和确认 token 失去意义。
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    command_id: str = Field(default_factory=lambda: new_id("cmd"))
+    device_id: str
+    point: str
+    value: PointValue
+    actor: str = Field(description="谁发起的，如 agent:session-7f2a / cli / estop")
+    reason: str = Field(default="", description="人类可读的操作理由，进审计日志")
+    requested_at: datetime = Field(default_factory=utcnow)
+    emergency: bool = Field(default=False, description="急停路径，跳过互锁/频率/确认")
+
+    def fingerprint(self) -> str:
+        """确认 token 的绑定内容。设备、点、值任一变化则 token 失效。"""
+        return f"{self.device_id}|{self.point}|{self.value!r}"
+
+
+class PolicyVerdict(StrEnum):
+    ALLOW = "allow"
+    DENY = "deny"
+    CONFIRM = "confirm"
+
+
+class PolicyDecision(BaseModel):
+    """策略引擎的判定结果。纯数据，可序列化、可回放。"""
+
+    model_config = ConfigDict(frozen=True)
+
+    verdict: PolicyVerdict
+    rule_id: str | None = Field(default=None, description="命中的规则 id")
+    reason: str = Field(default="", description="人类可读；同时进审计与 tool_result")
+    confirm_token: str | None = None
+
+    @property
+    def allowed(self) -> bool:
+        return self.verdict is PolicyVerdict.ALLOW
+
+    @classmethod
+    def allow(cls, reason: str = "") -> PolicyDecision:
+        return cls(verdict=PolicyVerdict.ALLOW, reason=reason)
+
+    @classmethod
+    def deny(cls, rule_id: str, reason: str) -> PolicyDecision:
+        return cls(verdict=PolicyVerdict.DENY, rule_id=rule_id, reason=reason)
+
+    @classmethod
+    def confirm(cls, rule_id: str, reason: str, token: str) -> PolicyDecision:
+        return cls(
+            verdict=PolicyVerdict.CONFIRM,
+            rule_id=rule_id,
+            reason=reason,
+            confirm_token=token,
+        )
+
+
+class ReceiptStatus(StrEnum):
+    """一次写操作的终态。"""
+
+    APPLIED = "applied"
+    REJECTED = "rejected"
+    CONFIRM_PENDING = "confirm_pending"
+    VERIFY_MISMATCH = "verify_mismatch"
+    FAILED = "failed"
+
+
+class CommandReceipt(BaseModel):
+    """写操作回执。无论成功失败都返回它，不抛异常。"""
+
+    model_config = ConfigDict(frozen=True)
+
+    command_id: str
+    status: ReceiptStatus
+    device_id: str
+    point: str
+    requested: PointValue
+    prev: PointValue | None = None
+    final: PointValue | None = None
+    verified: bool | None = None
+    decision: PolicyDecision | None = None
+    transport: str = Field(default="", description="命中的传输层描述，排查用")
+    detail: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.status is ReceiptStatus.APPLIED
+
+
+# --------------------------------------------------------------------------- #
+# Skill
+# --------------------------------------------------------------------------- #
+
+
+class SkillResult(BaseModel):
+    """Skill 执行结果。
+
+    `summary` 是给模型看的一句话，必须包含回读确认与部分失败信息。
+    """
+
+    ok: bool
+    summary: str
+    data: dict[str, Any] = Field(default_factory=dict)
+    receipts: list[CommandReceipt] = Field(default_factory=list)
+
+    @classmethod
+    def success(
+        cls,
+        summary: str,
+        *,
+        data: dict[str, Any] | None = None,
+        receipts: list[CommandReceipt] | None = None,
+    ) -> SkillResult:
+        return cls(ok=True, summary=summary, data=data or {}, receipts=receipts or [])
+
+    @classmethod
+    def failure(cls, summary: str, *, data: dict[str, Any] | None = None) -> SkillResult:
+        return cls(ok=False, summary=summary, data=data or {})
+
+
+#: 判定顺序里用到的常量，供文档与实现保持一致。
+POLICY_ORDER: Final[tuple[str, ...]] = (
+    "static",
+    "range",
+    "device_state",
+    "interlock",
+    "min_interval",
+    "batch_size",
+    "confirm",
+)

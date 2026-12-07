@@ -1,0 +1,64 @@
+# 三相电表。
+# 默认用 mock 便于离线演示；真实 RTU 接法见文件末尾注释。
+
+id: energy_meter
+name: 三相电表
+
+transport:
+  kind: mock
+  # initial 里写的是**工程值**，不是原始寄存器字。
+  # 装载时按点定义做 scale/类型编码。
+  initial:
+    voltage_l_n: 220.0     # V
+    current_a: 12.34       # A
+    power_total: 3.2       # kW
+    main_breaker: false
+
+points:
+  voltage_l_n:
+    kind: input_register
+    address: 0
+    dtype: uint16
+    scale: 0.1
+    unit: V
+    label: A相电压
+    stale_after: 2s
+
+  current_a:
+    kind: input_register
+    address: 1
+    dtype: uint16
+    scale: 0.01
+    unit: A
+    label: A相电流
+    stale_after: 2s
+
+  power_total:
+    kind: holding_register
+    address: 100
+    dtype: float32
+    unit: kW
+    label: 总有功功率
+    writable: false      # 读数量，只观测
+    stale_after: 2s
+
+  # 总闸只观测、不干预：agent 不应该有能力从软件侧闭合总闸。
+  # 策略里的互锁规则 IL-2 依赖它的状态。
+  main_breaker:
+    kind: coil
+    address: 0
+    dtype: bool
+    label: 总闸
+    writable: false
+    stale_after: 2s
+
+# --- 真实 RTU 接法 ---
+# transport:
+#   kind: modbus_rtu
+#   port: COM3
+#   baudrate: 9600
+#   bytesize: 8
+#   parity: E
+#   stopbits: 1
+#   unit_id: 17
+#   timeout_s: 1.0

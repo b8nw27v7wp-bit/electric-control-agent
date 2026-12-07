@@ -1,0 +1,44 @@
+# 策略规则。判定顺序见 docs/policy-spec.md，命中即短路。
+#
+# 注意：这里的范围与档案里的 min_value/max_value 取交集。
+# 两处都写是刻意的——档案描述设备能力，策略描述现场许可，二者可能不同。
+
+confirm_threshold: high     # 高风险操作需要二次确认
+max_points_per_command: 12  # 单次操作最多影响多少个点
+confirm_ttl_s: 120
+
+rules:
+  # 调光范围。物理上 0..100%，现场再确认一遍。
+  - id: R-dim
+    type: range
+    device: relay_board_1
+    points: [dim_1]
+    min: 0
+    max: 100
+
+  # 总闸闭合时禁止操作 3-8 号回路。
+  # 读不到总闸状态时按"闭合"处理（fail-closed），见 docs/policy-spec.md。
+  - id: IL-2
+    type: interlock
+    when:
+      device: energy_meter
+      point: main_breaker
+      equals: true
+    deny:
+      device: relay_board_1
+      points: [relay_3, relay_4, relay_5, relay_6, relay_7, relay_8]
+    reason: 总闸闭合时禁止操作 3-8 号大功率回路
+
+  # 继电器机械寿命保护。档案里每个点也写了 500ms，这里做统一兜底。
+  - id: MI-relay
+    type: min_interval
+    device: relay_board_1
+    points:
+      [relay_1, relay_2, relay_3, relay_4, relay_5, relay_6, relay_7, relay_8]
+    seconds: 0.5
+
+  # 高风险操作统一要求确认。
+  - id: CF-high
+    type: require_confirm
+    risk_at_least: high
+    reason: 高风险操作需要二次确认

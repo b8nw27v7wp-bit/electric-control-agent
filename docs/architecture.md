@@ -1,0 +1,140 @@
+# 架构
+
+## 1. 为什么是这个形状
+
+电控场景和聊天机器人的根本差别：**错误有物理后果，且不可撤销**。
+一次错误的寄存器写入可能烧掉设备、打断产线、或让某个回路在无人状态下带电。
+
+由此推出三个结构性约束，它们解释了所有分层：
+
+- 模型的输出不可信 → 模型只能表达**意图**（调用 Skill），不能表达**动作**（写地址）。
+- 意图到动作的翻译必须可审计 → 中间必须有显式的 `DeviceCommand` 对象。
+- 动作的执行必须可拦截 → 所有写操作汇聚到单一闸口 `CommandGateway`。
+
+## 2. 分层职责
+
+### transport/ — 字节层
+
+只认 `(kind, address, count) → list[int]`。不知道"3 号回路"是什么，也不知道单位。
+这一层唯一的职责是：把 16 位寄存器的读写做对，处理好连接、超时、重连、异常码。
+
+这一层**不应该**知道缩放、量程、业务语义。换协议（Modbus → OPC UA）只动这里。
+
+### devices/ — 工程值层
+
+设备档案（YAML）把寄存器字映射成有物理意义的点：
+
+```yaml
+relay_3:  { kind: coil, address: 2, dtype: bool }
+power_kw: { kind: holding_register, address: 100, dtype: uint32, scale: 0.001, unit: kW }
+```
+
+编解码规则：
+- `raw → value`：按 `dtype` 解释字节序 → 应用 `scale` / `offset` → 附加 `unit`。
+- `value → raw`：反解，并在**编码前**做量程检查（不要等硬件拒绝）。
+
+### state/ — 影子状态
+
+每个点保存最近一次成功读数的 `(value, read_at, quality)`。
+`quality` 三态：
+
+| 值 | 含义 |
+|---|---|
+| `good` | 在 `stale_after` 内，可直接用于决策 |
+| `stale` | 超时未刷新，必须重读 |
+| `error` | 上次读失败，硬件可能离线 |
+
+**关键规则**：LLM 上下文里出现的任何数值都必须带 `quality`。
+模型不应该看到一个没有时间戳的数字然后假设它现在是有效的。
+
+### policy/ — 判定层
+
+纯函数式：`(command, shadow_snapshot) → PolicyDecision`。
+不产生副作用，不起 IO，便于单测与回放。
+
+判定顺序（短路）：
+
+1. **硬拒绝**：点不可写、超量程、互锁条件满足、设备离线。
+2. **要求确认**：风险等级 ≥ 阈值，或单次操作影响点数超过上限。
+3. **频率限制**：距上次同点写入不足 `min_interval` → 拒绝。
+4. **放行**。
+
+### gateway.py — 唯一写入口
+
+**启动时必须先 `gateway.refresh()` 预热影子状态。**
+互锁是 fail-closed 的：读不到条件点就按"条件成立"处理。不预热的话，
+启动后第一次写入会被所有互锁拦下，看起来像系统坏了，实际是在正确地
+拒绝在"状态未知"时动手。
+
+```
+write(cmd):
+  1. 冻结影子状态快照
+  2. decision = policy.evaluate(cmd, snapshot)
+  3. deny    → 返回 rejected，记审计，不碰硬件
+     confirm → 返回 confirm_pending，等待带 token 的重放
+     allow   → 继续
+  4. device.write_point()          # 编码 + 传输
+  5. 回读 device.read_point()
+  6. 比对；不一致 → status=verify_mismatch，触发告警
+  7. shadow.update() + audit.record()
+  8. 返回 receipt
+```
+
+第 5 步不是可选项。工业现场最常见的事故形态是"命令发出去了，设备没动"。
+
+### skills/ — 意图层
+
+Skill 是**代码定义的富操作**，不是模型临时拼装的原语。一个 Skill 通常组合多个点：
+
+```python
+class SetSceneSkill(Skill):
+    """把房间切到指定场景：关主灯、开氛围灯、空调设 26℃。"""
+```
+
+为什么不让模型直接拼 `write_coil(2, 0)`：因为意图层才有语义，才能做整体校验
+（"这个场景需要 7 个点同时变化，其中一个是高风险回路"），也才能被审计成人话。
+
+### agent/ — 推理层
+
+```
+handle(user_text):
+  context = build_context(system_prompt, skills_catalog, shadow_snapshot)
+  for step in range(max_steps):
+      turn = await llm.complete(context)
+      if turn.tool_calls:
+          results = await dispatch(turn.tool_calls)   # 并发执行同轮多个调用
+          context.append(turn, results)
+          continue
+      return turn.text
+  return "达到单轮最大步数，已中止。"
+```
+
+约束：
+- `max_steps` 默认 8。电控场景不需要长链推理，步数多通常是模型在瞎试。
+- 同一轮的多个工具调用**串行**执行，结果**合并成一条** `tool_result` 消息回灌。
+  并发写同一台设备会产生不可预期的交错，而变位频率是按单个点判定的，
+  拦不住跨点的组合问题。
+- 任何一步的 `receipt.status != "applied"` 都要作为 `is_error` 结果回给模型，
+  而不是静默重试。
+
+## 3. 扩展点
+
+| 想加什么 | 动哪里 |
+|---|---|
+| 新协议（OPC UA / MQTT / KNX） | `transport/` 新增实现，`TransportKind` 加枚举 |
+| 新设备型号 | `config/devices/` 加一份 YAML，不用改代码 |
+| 新业务操作 | `skills/builtin/` 加一个 Skill 类 |
+| 新安全规则 | `policy/engine.py` 加规则类型；`config/policy.yaml` 加实例 |
+| 换模型 | `agent/llm.py` 实现 `LLMClient` 协议 |
+| 换交互形态（HTTP / 语音） | `server.py` 或 `cli.py`，`AgentSession` 不变 |
+
+## 4. 待决问题
+
+这几处骨架先给了保守默认值，实现时需要定：
+
+1. **确认 token 的时效与作用域**：单次？单点？整个会话？
+2. **影子状态的刷新策略**：订阅式（Modbus 轮询后台任务）还是按需拉取？
+   当前骨架是拉取式，实现后若点数超过 ~200 应改为后台轮询 + 变更事件。
+3. **写失败的重试语义**：传输层重试 vs 业务层重试。当前骨架规定**传输层可重试，
+   业务层不重试**——写命令重放可能导致重复动作。
+4. **多主站冲突**：若 PLC 也在写同一批寄存器，回读校验会误报。需要设备级的"我们是否独占写入权"标记。

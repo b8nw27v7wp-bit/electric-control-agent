@@ -1,0 +1,412 @@
+"""命令行入口。
+
+    switchboard devices             列出设备与点
+    switchboard read DEVICE POINT   读一个点
+    switchboard set DEVICE POINT V  写一个点（on/off 或数值）
+    switchboard stop [--device X]   急停（确定性路径）
+    switchboard audit               查看最近的操作审计
+    switchboard selftest            用 mock 跑一遍完整链路
+    switchboard chat                进入对话
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
+
+from switchboard.agent.llm import AnthropicLLM, EchoLLM
+from switchboard.agent.session import AgentSession
+from switchboard.config import Runtime, build_runtime
+from switchboard.devices.profile import PointSpec
+from switchboard.errors import PolicyConfigError, ProfileError, SwitchboardError
+from switchboard.models import (
+    DeviceCommand,
+    PointKind,
+    PointValue,
+    ReceiptStatus,
+    RiskLevel,
+)
+
+# --------------------------------------------------------------------------- #
+# 参数
+# --------------------------------------------------------------------------- #
+
+
+def _common() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument(
+        "--config", default="config", help="配置目录（默认 ./config）"
+    )
+    parser.add_argument(
+        "--no-verify", action="store_true", help="跳过写后回读校验（不推荐）"
+    )
+    return parser
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    common = _common()
+    parser = argparse.ArgumentParser(
+        prog="switchboard", description="电控智能体 harness"
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    sub.add_parser("devices", parents=[common], help="列出设备与点")
+
+    p_read = sub.add_parser("read", parents=[common], help="读取一个点")
+    p_read.add_argument("device")
+    p_read.add_argument("point")
+
+    p_set = sub.add_parser("set", parents=[common], help="写入一个点")
+    p_set.add_argument("device")
+    p_set.add_argument("point")
+    p_set.add_argument("value", help="on/off，或数值")
+    p_set.add_argument("--confirm", default=None, help="待确认操作的 token")
+    p_set.add_argument("--reason", default="CLI 手动操作")
+
+    p_stop = sub.add_parser("stop", parents=[common], help="急停")
+    p_stop.add_argument("--device", default=None, help="只停这台设备")
+
+    sub.add_parser("audit", parents=[common], help="查看审计记录")
+
+    sub.add_parser("selftest", parents=[common], help="用 mock 跑一遍完整链路")
+
+    p_chat = sub.add_parser("chat", parents=[common], help="进入对话")
+    p_chat.add_argument("--model", default=None)
+    p_chat.add_argument("--effort", default="medium")
+    p_chat.add_argument(
+        "--offline", action="store_true", help="不调用模型，只验证循环与分发"
+    )
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "command", None):
+        parser.print_help()
+        return 2
+
+    try:
+        return asyncio.run(_dispatch(args))
+    except KeyboardInterrupt:
+        print("\n已中断。", file=sys.stderr)
+        return 130
+    except (ProfileError, PolicyConfigError) as exc:
+        print(f"配置错误：{exc}", file=sys.stderr)
+        return 2
+    except SwitchboardError as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 1
+
+
+async def _dispatch(args: argparse.Namespace) -> int:
+    match args.command:
+        case "devices":
+            return await _devices(args)
+        case "read":
+            return await _read(args)
+        case "set":
+            return await _set(args)
+        case "stop":
+            return await _stop(args)
+        case "audit":
+            return await _audit(args)
+        case "selftest":
+            return await _selftest(args)
+        case "chat":
+            return await _chat(args)
+        case _:  # pragma: no cover
+            print(f"未知命令 {args.command}", file=sys.stderr)
+            return 2
+
+
+# --------------------------------------------------------------------------- #
+# 运行时
+# --------------------------------------------------------------------------- #
+
+
+async def _prepare(args: argparse.Namespace) -> Runtime:
+    rt = build_runtime(args.config, verify_readback=not args.no_verify)
+    results = await rt.start()
+    for device_id, error in results.items():
+        if error:
+            print(f"[warn] {device_id} 连接失败：{error}", file=sys.stderr)
+    return rt
+
+
+# --------------------------------------------------------------------------- #
+# 命令实现
+# --------------------------------------------------------------------------- #
+
+
+async def _devices(args: argparse.Namespace) -> int:
+    rt = await _prepare(args)
+    print(rt.registry.describe())
+    await rt.stop()
+    return 0
+
+
+async def _read(args: argparse.Namespace) -> int:
+    rt = await _prepare(args)
+    reading = await rt.gateway.read(args.device, args.point)
+    unit = f" {reading.unit}" if reading.unit else ""
+    print(f"{reading.device_id}.{reading.point} = {reading.value}{unit}  [{reading.quality}]")
+    await rt.stop()
+    return 0
+
+
+async def _set(args: argparse.Namespace) -> int:
+    rt = await _prepare(args)
+    device = rt.registry.get(args.device)
+    spec = device.spec(args.point)
+    value = _parse_value(args.value, spec)
+
+    command = DeviceCommand(
+        device_id=args.device,
+        point=args.point,
+        value=value,
+        actor="cli",
+        reason=args.reason,
+    )
+
+    if args.confirm:
+        receipt = await rt.gateway.confirm(command, args.confirm)
+    else:
+        receipt = await rt.gateway.write(command, risk=RiskLevel.LOW)
+
+    _print_receipt(receipt)
+    await rt.stop()
+    return 0 if receipt.status is ReceiptStatus.APPLIED else 1
+
+
+async def _stop(args: argparse.Namespace) -> int:
+    rt = await _prepare(args)
+    receipts = await rt.gateway.emergency_stop(device_id=args.device, actor="cli-estop")
+    if not receipts:
+        print("没有可断开的开关点。")
+        await rt.stop()
+        return 1
+    for receipt in receipts:
+        _print_receipt(receipt)
+    ok = all(r.ok for r in receipts)
+    print(f"\n共 {len(receipts)} 个回路，成功 {sum(r.ok for r in receipts)} 个。")
+    await rt.stop()
+    return 0 if ok else 1
+
+
+async def _audit(args: argparse.Namespace) -> int:
+    rt = await _prepare(args)
+    records = rt.audit.recent(50)
+    if not records:
+        print("（暂无审计记录）")
+    for record in records:
+        print(record.to_jsonl())
+    await rt.stop()
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# selftest
+# --------------------------------------------------------------------------- #
+
+
+async def _selftest(args: argparse.Namespace) -> int:
+    """用 mock 跑一遍完整链路，覆盖：读取、合闸、越界拒绝、跨设备读数、
+    互锁拦截、急停。不连硬件、不调模型。"""
+    rt = build_runtime(args.config)
+    await rt.start()
+    checks: list[tuple[str, bool, str]] = []
+
+    def check(name: str, condition: bool, detail: str = "") -> None:
+        checks.append((name, bool(condition), detail))
+
+    # 1. 初始状态
+    initial = await rt.gateway.read("relay_board_1", "relay_3")
+    check(
+        "读取初始状态",
+        initial.value is False and initial.quality.value == "good",
+        f"relay_3={initial.value} [{initial.quality.value}]",
+    )
+
+    # 2. 合闸并回读
+    switched = await rt.gateway.write(
+        DeviceCommand(
+            device_id="relay_board_1",
+            point="relay_3",
+            value=True,
+            actor="selftest",
+            reason="selftest 合闸",
+        )
+    )
+    check(
+        "写后回读校验",
+        switched.status is ReceiptStatus.APPLIED and switched.verified is True,
+        f"status={switched.status.value} verified={switched.verified}",
+    )
+
+    # 3. 越界拒绝
+    over_range = await rt.gateway.write(
+        DeviceCommand(
+            device_id="relay_board_1",
+            point="dim_1",
+            value=150,
+            actor="selftest",
+            reason="selftest 故意越界",
+        )
+    )
+    check(
+        "越界被策略拒绝",
+        over_range.status is ReceiptStatus.REJECTED,
+        f"rule={over_range.decision.rule_id if over_range.decision else None}",
+    )
+
+    # 4. 跨设备读数（float32 + 缩放）
+    voltage = await rt.gateway.read("energy_meter", "voltage_l_n")
+    power = await rt.gateway.read("energy_meter", "power_total")
+    check(
+        "电表读数与缩放",
+        abs(float(voltage.value) - 220.0) < 1e-6 and abs(float(power.value) - 3.2) < 1e-4,
+        f"电压={voltage.value}V 功率={power.value}kW",
+    )
+
+    # 5. 互锁：模拟外部闭合总闸，随后 3-8 号回路应被拦下
+    meter_transport = rt.registry.get("energy_meter").transport
+    seed = getattr(meter_transport, "seed_words", None)
+    if seed is not None:
+        seed(PointKind.COIL, 0, [1])
+    await rt.gateway.read("energy_meter", "main_breaker")
+    blocked = await rt.gateway.write(
+        DeviceCommand(
+            device_id="relay_board_1",
+            point="relay_4",
+            value=True,
+            actor="selftest",
+            reason="selftest 互锁验证",
+        )
+    )
+    check(
+        "互锁拦截",
+        blocked.status is ReceiptStatus.REJECTED
+        and (blocked.decision.rule_id == "IL-2" if blocked.decision else False),
+        f"rule={blocked.decision.rule_id if blocked.decision else None}",
+    )
+
+    # 6. 急停：跳过互锁，断开全部可写输出
+    stops = await rt.gateway.emergency_stop(actor="selftest-estop")
+    after = await rt.gateway.read("relay_board_1", "relay_3")
+    check(
+        "急停断开全部输出",
+        bool(stops) and all(r.ok for r in stops) and after.value is False,
+        f"{len(stops)} 个回路，relay_3={after.value}",
+    )
+
+    # 7. 审计完整性
+    check("审计记录完整", len(rt.audit) >= 6, f"{len(rt.audit)} 条记录")
+
+    await rt.stop()
+
+    print("\nswitchboard selftest\n" + "-" * 48)
+    for name, ok, detail in checks:
+        mark = "[ok]  " if ok else "[FAIL]"
+        line = f"{mark} {name}"
+        if detail:
+            line += f"  —— {detail}"
+        print(line)
+    failures = sum(1 for _, ok, _ in checks if not ok)
+    print("-" * 48)
+    print(f"{len(checks) - failures}/{len(checks)} 通过")
+    return 0 if failures == 0 else 1
+
+
+# --------------------------------------------------------------------------- #
+# chat
+# --------------------------------------------------------------------------- #
+
+
+async def _chat(args: argparse.Namespace) -> int:
+    rt = await _prepare(args)
+
+    if args.offline:
+        llm = EchoLLM()
+    else:
+        options: dict[str, str] = {"effort": args.effort}
+        if args.model:
+            options["model"] = args.model
+        llm = AnthropicLLM(**options)
+    session = AgentSession(
+        llm=llm,
+        skills=rt.skills,
+        registry=rt.registry,
+        resolver=rt.resolver,
+        gateway=rt.gateway,
+        shadow=rt.shadow,
+    )
+
+    mode = "离线回显" if args.offline else "Claude"
+    print(f"switchboard chat（{mode}，会话 {session.session_id}）。输入 exit 退出。")
+    while True:
+        try:
+            line = input("> ").strip()
+        except EOFError:
+            break
+        if not line:
+            continue
+        if line in {"exit", "quit", "退出"}:
+            break
+        try:
+            reply = await session.send(line)
+        except Exception as exc:  # noqa: BLE001 - 交互模式不应崩掉
+            print(f"[error] {type(exc).__name__}: {exc}")
+            continue
+        print(reply)
+
+    await rt.stop()
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# 工具函数
+# --------------------------------------------------------------------------- #
+
+
+def _parse_value(raw: str, spec: PointSpec) -> PointValue:
+    if spec.kind.is_bit:
+        lowered = raw.strip().lower()
+        if lowered in {"on", "true", "1", "yes", "开", "打开"}:
+            return True
+        if lowered in {"off", "false", "0", "no", "关", "关闭"}:
+            return False
+        raise ProfileError(f"无法把 {raw!r} 解析为开关值（on / off）")
+    try:
+        text = raw.strip()
+        return int(text) if text.lstrip("-").isdigit() else float(text)
+    except ValueError:
+        raise ProfileError(f"无法把 {raw!r} 解析为数值") from None
+
+
+def _print_receipt(receipt) -> None:  # noqa: ANN001 - 仅内部使用
+    status = {
+        ReceiptStatus.APPLIED: "已执行",
+        ReceiptStatus.REJECTED: "被拒绝",
+        ReceiptStatus.CONFIRM_PENDING: "待确认",
+        ReceiptStatus.VERIFY_MISMATCH: "回读不一致",
+        ReceiptStatus.FAILED: "执行失败",
+    }[receipt.status]
+    print(f"{receipt.device_id}.{receipt.point}: {status}")
+    print(f"  {receipt.prev} -> {receipt.final}（请求 {receipt.requested}）")
+    if receipt.verified is not None:
+        print(f"  回读校验：{'通过' if receipt.verified else '不一致'}")
+    if receipt.detail:
+        print(f"  {receipt.detail}")
+    if (
+        receipt.status is ReceiptStatus.CONFIRM_PENDING
+        and receipt.decision
+        and receipt.decision.confirm_token
+    ):
+        print(f"  重新执行：switchboard set ... --confirm {receipt.decision.confirm_token}")
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())
