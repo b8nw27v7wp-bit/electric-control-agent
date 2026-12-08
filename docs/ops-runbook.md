@@ -10,7 +10,7 @@
 pip install switchboard-0.1.0-py3-none-any.whl
 
 # 现场需要的 extras（从索引安装同版本；离线环境先准备 wheelhouse）
-pip install "switchboard[modbus,http,llm-openai]==0.1.0"
+pip install "switchboard[modbus,http,llm,llm-openai]==0.1.0"
 ```
 
 | extra | 用途 |
@@ -60,6 +60,22 @@ switchboard serve --config config
 
 停止：Ctrl+C 或终止进程。`Runtime.stop()` 会停止 poller、排空审计队列、关闭串口/TCP。
 
+### 二次确认（CLI）
+
+CLI 写入默认 `risk=low`；要触发策略里的确认规则，显式提高风险等级：
+
+```powershell
+# 两端必须使用同一个密钥，token 才能跨进程校验
+$env:SWITCHBOARD_CONFIRM_SECRET = "现场约定的长随机串"
+
+switchboard set relay_board_1 relay_3 on --risk high
+# → 待确认，打印 token
+switchboard set relay_board_1 relay_3 on --confirm <token>
+```
+
+未设置 `SWITCHBOARD_CONFIRM_SECRET` 时，token 只在本进程内有效，
+CLI 会直接提示，而不是打印一条必然失败的重跑命令。
+
 ## 4. 审计
 
 - 默认路径：`audit/audit.jsonl`，按大小轮转（`runtime.yaml` 的 `rotate_mb`，默认 32MB），
@@ -74,16 +90,23 @@ switchboard audit --file audit/audit.jsonl --export audit/export.jsonl
 
 - 轮转文件 `audit-*.jsonl` 可分别用 `--file` 查询。
 - 回执 `audit_ok=false` 或日志「审计降级」：检查目录权限、磁盘空间；
-  已经发生的硬件动作不会回滚。
+  已经发生的硬件动作不会回滚。writer 会按退避（0.5s → 10s）自动重试，
+  磁盘/权限恢复后 `degraded` 自动清除并补写队列中的记录，不需要重启进程。
 
 ## 5. 安全
 
 - `server.bind` 默认 `127.0.0.1`；改成非回环地址时必须设置
   `SWITCHBOARD_TOKEN`（`server.token_env`），否则拒绝启动。
+  鉴权按**实际**监听地址判定（`serve --host` 也算），页面顶栏的 Token 输入框
+  会让 `/api/*` 请求带上 `Authorization: Bearer`。
+- 确认 token 的跨进程密钥是 `SWITCHBOARD_CONFIRM_SECRET`；不设置则每个进程随机。
+  密钥只放环境变量，不要写进配置文件或仓库。
 - 所有写入必须经过 `CommandGateway`：策略 → 下发 → 回读 → 审计。
   不要为“快”关闭 `verify_readback`。
 - 急停三条路径：物理按钮、`switchboard stop`、`POST /api/estop`；
-  都不经过模型、不排队、不要求确认。
+  都不经过模型、不排队、不要求确认。急停覆盖全部可写输出：开关断开，
+  模拟量写档案的 `emergency_value`（默认 `min_value`/0）；
+  `emergency_stop: false` 的点不参与。
 - 信号白名单（`signals.yaml`）是模型能力的边界；不要给模型开放未确认的点。
 
 ## 6. 常见故障
@@ -96,6 +119,7 @@ switchboard audit --file audit/audit.jsonl --export audit/export.jsonl
 | `warning`（非独占） | PLC 并发写；只告警，不判故障；记录现场现象 |
 | 审计降级 | 目录权限、磁盘空间；回执 `audit_ok=false` |
 | 缺 pyserial | `pip install "switchboard[modbus]"` |
+| 确认 token 无效/已过期 | token 单次、单点、120s；值或点变了要重新发起；跨进程要同一 `SWITCHBOARD_CONFIRM_SECRET` |
 | 模型调用失败 | `llm.yaml` 的 provider、环境变量 key、网络；失败会作为 `is_error` 回灌 |
 | 服务启动被拒 | 非回环 bind 但未设置 token |
 

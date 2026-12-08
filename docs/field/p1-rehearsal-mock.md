@@ -29,6 +29,9 @@ python scripts/hardware_check.py --config config `
 结果：`relay_8` 写入 `applied`、`verified=true`、`audit_ok=true`；急停 8 个回路全部
 `applied`、`final=false`；18 项检查全部 PASS。
 
+> 注：这是 P2.2 之前的原始报告，按归档规则未重跑。当前急停已覆盖可写模拟量，
+> 同一命令会产生 9 个回执（8 路继电器 + `dim_1` 归零）。
+
 ## 2. MockTransport：字序探针
 
 ```powershell

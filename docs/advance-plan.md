@@ -257,7 +257,7 @@ P0.1 解除条件：配置任一支持 tools 的 provider key（推荐 DeepSeek 
 | P3.1 打包与安装 | 完成（离线） | wheel/sdist 构建；干净 venv 安装后 `--help`、`selftest` 8/8；[`docs/field/p3-packaging.md`](field/p3-packaging.md) |
 | P3.2 运维手册 | 完成 | [`docs/ops-runbook.md`](ops-runbook.md)：安装、启停、审计、故障、回滚 |
 | P3.3 交付评审 | 完成（离线部分） | [`docs/v1-delivery-review.md`](v1-delivery-review.md)；现场项未关闭 |
-| P3.4 归档脚本 | 完成 | `scripts/archive_release.py`；`tests/test_p3_delivery.py` 1 项；43 文件归档演练 |
+| P3.4 归档脚本 | 完成 | `scripts/archive_release.py`；`tests/test_p3_delivery.py` 1 项；`--no-dist` 演练 41 文件（含 `docs/completion-plan.md`） |
 | 现场交付动作 | **待现场** | 真机安装、验收签字、最终归档与 v1.0.0 tag |
 
 评审结论：离线部分可交付；真模型、真 TCP/RTU、8h、物理急停与验收记录仍未完成，

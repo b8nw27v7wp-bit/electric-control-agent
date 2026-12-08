@@ -1,9 +1,8 @@
 # v1 交付评审（离线部分）
 
-- 日期：2026-12-08
-- 分支：`claude/suspicious-swirles-b8d17b`
-- 基线 tag：`v0.9.0-m6-offline`
-- 质量门：`scripts/check.py --full` → pytest 175 passed / ruff 通过 / mypy 41 文件 0 错误 / selftest 8/8
+- 日期：2026-12-08（P1/P2 收口后复核）
+- 分支：`main`（基线 tag `v0.9.0-m6-offline` 已合入）
+- 质量门：`scripts/check.py --full` → pytest 200 passed / ruff 通过 / mypy 41 文件 0 错误 / selftest 8/8
 - 结论：**代码、工具与模拟证据已就绪；现场验收未完成，不能宣布 v1 交付。**
 
 ## 1. 对照 `docs/advance-plan.md` §2 完成定义
@@ -17,8 +16,8 @@
 | 5 | 8h 连续运行（含 poller）无泄漏、审计轮转正常 | **未完成** | 60s 加速浸泡无 Task 泄漏、轮转 2 文件 60 条；8h 未跑 |
 | 6 | 多主站最小方案：回读不一致只出 `warning` | **未完成** | TCP 模拟多主站告警通过；现场 PLC 并发未验证 |
 | 7 | 审计可导出，抽查 10 条对得上；落盘失败 `audit_ok=False` | **部分完成** | 导出/抽查/降级语义有测试；现场 10 条未对 |
-| 8 | 急停：物理按钮、CLI、HTTP 三条路径 | **部分完成** | CLI 8/8、HTTP 端点测试通过；物理按钮未验证 |
-| 9 | `check.py --full` 全绿；README/规格/计划与代码一致 | **完成** | 175 passed；文档已同步 |
+| 8 | 急停：物理按钮、CLI、HTTP 三条路径 | **部分完成** | CLI 9/9（含模拟量归零）、HTTP 端点测试通过；物理按钮未验证 |
+| 9 | `check.py --full` 全绿；README/规格/计划与代码一致 | **完成** | 200 passed；文档已同步 |
 | 10 | 一份现场验收记录归档 | **部分完成** | 模板与归档脚本就绪；记录未填写 |
 
 ## 2. 离线交付物清单
@@ -36,6 +35,7 @@
 | 打包与安装记录 | [`field/p3-packaging.md`](field/p3-packaging.md) |
 | 运维手册 | [`docs/ops-runbook.md`](ops-runbook.md) |
 | 验收记录模板 | [`docs/acceptance-record-template.md`](acceptance-record-template.md) |
+| 完善计划与 P2 收尾证据 | [`docs/completion-plan.md`](completion-plan.md) |
 
 ## 3. 阻塞项（现场交付前必须解决）
 
@@ -65,6 +65,9 @@
 
 ## 6. 评审结论
 
-离线部分（代码、测试、模拟、工具、文档、打包、归档）已经达到可交付状态；
-现场部分（真模型、真 TCP/RTU、8h、物理急停、验收记录）仍有明确缺口。
-在缺口关闭前，版本保持 `0.1.0` / tag `v0.9.0-m6-offline`，不宣称 v1 交付完成。
+P1/P2 收口后重新复核：写入语义（确认复核、unverified、重复点）、急停安全值、
+鉴权与运维项（审计恢复、会话释放、poller 退避、token 配置）均已进入主线；
+wheel/sdist 在干净 venv 重新安装并通过 `selftest` 8/8；归档演练 41 文件。
+离线部分已经达到可交付状态；现场部分（真模型、真 TCP/RTU、8h、物理急停、
+验收记录）仍有明确缺口。在缺口关闭前，版本保持 `0.1.0` / tag
+`v0.9.0-m6-offline`，不宣称 v1 交付完成。

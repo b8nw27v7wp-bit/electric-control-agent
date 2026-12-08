@@ -171,7 +171,7 @@ switchboard/
 ## 快速开始
 
 ```powershell
-pip install -e ".[dev,modbus,llm-openai,http]"
+pip install -e ".[dev,modbus,llm,llm-openai,http]"
 ```
 
 离线跑通一次控制（Mock 传输层，不接硬件）：

@@ -69,7 +69,7 @@ switchboard audit --file docs/field/evidence/soak-mock-audit.jsonl `
 | 路径 | 模拟状态 | 证据 |
 |---|---|---|
 | 物理按钮 | **仅现场** | 无法模拟 |
-| CLI `switchboard stop` | 通过 | `tests/test_p2_drills.py::test_cli_estop_opens_every_writable_output`：8 个回路全部 `applied` |
+| CLI `switchboard stop` | 通过 | `tests/test_p2_drills.py::test_cli_estop_opens_every_writable_output`：9 个回路（8 路继电器 + 调光归零）全部 `applied` |
 | HTTP `POST /api/estop` | 通过 | `tests/test_server.py::test_estop_works_without_any_model`：回执全部 `verified`、`final=false`，审计含 `emergency` |
 
 三条路径的共同要求：不调模型、不排队、不要求确认。CLI/HTTP 已由测试覆盖；
