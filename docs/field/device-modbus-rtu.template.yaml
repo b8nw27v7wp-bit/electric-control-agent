@@ -1,0 +1,69 @@
+# 现场接入模板：Modbus RTU（串口）。
+#
+# 用法：复制到 config/devices/<现场设备>.yaml，按设备手册与串口参数填写。
+#
+# 同一 COM 口上的多个从站：
+# - 串口参数必须**完全一致**（port / baudrate / bytesize / parity / stopbits / timeout_s）；
+#   不一致会在装载期报错，因为总线按这些参数复用同一个 client。
+# - 用 unit_id 区分从站；每个从站一份档案，各自写自己的 points。
+# - 断线重连：读失败会重连并重试；写命令**不重放**。
+
+id: energy_meter                # 全局唯一；必须与注册键一致
+name: 三相电表
+
+word_order: big                 # 32 位点字序：big（默认）| little
+exclusive_write: true           # PLC 也写同一批寄存器时改 false
+
+transport:
+  kind: modbus_rtu
+  port: COM3                    # ← 现场填写；Linux 如 /dev/ttyUSB0
+  baudrate: 9600                # ← 现场填写
+  bytesize: 8                   # ← 现场填写
+  parity: E                     # N / E / O ← 现场填写
+  stopbits: 1                   # ← 现场填写
+  unit_id: 17                   # ← 现场填写（同口不同从站的关键）
+  timeout_s: 1.0                # ← 现场填写；同一 COM 口必须一致
+  retries: 1                    # 只影响读；写命令绝不重放
+
+points:
+  voltage_l_n:
+    kind: input_register
+    address: 0                  # 0-based 协议地址；手册 30001 → 0
+    dtype: uint16
+    scale: 0.1                  # 工程值 = raw * scale + offset
+    unit: V
+    label: A相电压
+    stale_after: 2s
+
+  current_a:
+    kind: input_register
+    address: 1
+    dtype: uint16
+    scale: 0.01
+    unit: A
+    label: A相电流
+    stale_after: 2s
+
+  power_total:
+    kind: holding_register
+    address: 100
+    dtype: float32
+    unit: kW
+    label: 总有功功率
+    writable: false
+    stale_after: 2s
+
+  main_breaker:
+    kind: coil
+    address: 0
+    dtype: bool
+    label: 总闸
+    writable: false
+    stale_after: 2s
+
+# 现场核对（只读）：
+#   switchboard read <id> <point> --raw
+#   python scripts/hardware_check.py --config config --device <id>
+#   python scripts/hardware_check.py --config config \
+#       --expect-raw <id>.power_total=0x404C,0xCCCD \
+#       --expect <id>.voltage_l_n=220.0

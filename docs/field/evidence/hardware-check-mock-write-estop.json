@@ -1,0 +1,511 @@
+{
+  "config": "config",
+  "started_at": "2026-12-08T06:05:49.846637+00:00",
+  "finished_at": "2026-12-08T06:05:49.852470+00:00",
+  "devices": [
+    "energy_meter",
+    "relay_board_1"
+  ],
+  "checks": [
+    {
+      "name": "连接 energy_meter",
+      "ok": true,
+      "detail": "ok"
+    },
+    {
+      "name": "连接 relay_board_1",
+      "ok": true,
+      "detail": "ok"
+    },
+    {
+      "name": "读数 energy_meter.voltage_l_n",
+      "ok": true,
+      "detail": "quality=good value=220.0"
+    },
+    {
+      "name": "读数 energy_meter.current_a",
+      "ok": true,
+      "detail": "quality=good value=12.34"
+    },
+    {
+      "name": "读数 energy_meter.power_total",
+      "ok": true,
+      "detail": "quality=good value=3.200000047683716"
+    },
+    {
+      "name": "读数 energy_meter.main_breaker",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.relay_1",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.relay_2",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.relay_3",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.relay_4",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.relay_5",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.relay_6",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.relay_7",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.relay_8",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.dim_1",
+      "ok": true,
+      "detail": "quality=good value=0"
+    },
+    {
+      "name": "写入 relay_board_1.relay_8",
+      "ok": true,
+      "detail": "status=applied verified=True detail=- warning=-"
+    },
+    {
+      "name": "急停",
+      "ok": true,
+      "detail": "8 个回路，成功 8 个"
+    },
+    {
+      "name": "审计未降级",
+      "ok": true,
+      "detail": "ok"
+    }
+  ],
+  "reads": [
+    {
+      "device": "energy_meter",
+      "point": "voltage_l_n",
+      "address": 0,
+      "kind": "input_register",
+      "dtype": "uint16",
+      "unit": "V",
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        2200
+      ],
+      "value": 220.0,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.850518+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "energy_meter",
+      "point": "current_a",
+      "address": 1,
+      "kind": "input_register",
+      "dtype": "uint16",
+      "unit": "A",
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        1234
+      ],
+      "value": 12.34,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.850518+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "energy_meter",
+      "point": "power_total",
+      "address": 100,
+      "kind": "holding_register",
+      "dtype": "float32",
+      "unit": "kW",
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        16460,
+        52429
+      ],
+      "value": 3.200000047683716,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.850518+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "energy_meter",
+      "point": "main_breaker",
+      "address": 0,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.850518+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "relay_1",
+      "address": 0,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.850518+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "relay_2",
+      "address": 1,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.850518+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "relay_3",
+      "address": 2,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.850518+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "relay_4",
+      "address": 3,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.850518+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "relay_5",
+      "address": 4,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.850518+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "relay_6",
+      "address": 5,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.850518+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "relay_7",
+      "address": 6,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.850518+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "relay_8",
+      "address": 7,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.850518+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "dim_1",
+      "address": 10,
+      "kind": "holding_register",
+      "dtype": "uint16",
+      "unit": "%",
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": 0,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.850518+00:00",
+      "transport": "mock"
+    }
+  ],
+  "writes": [
+    {
+      "command_id": "cmd_6563d8e79c48",
+      "status": "applied",
+      "device_id": "relay_board_1",
+      "point": "relay_8",
+      "requested": true,
+      "prev": false,
+      "final": true,
+      "verified": true,
+      "decision": {
+        "verdict": "allow",
+        "rule_id": null,
+        "reason": "",
+        "confirm_token": null
+      },
+      "transport": "mock",
+      "detail": "",
+      "warning": "",
+      "audit_ok": true
+    }
+  ],
+  "estop": [
+    {
+      "command_id": "cmd_9852e3bae056",
+      "status": "applied",
+      "device_id": "relay_board_1",
+      "point": "relay_1",
+      "requested": false,
+      "prev": false,
+      "final": false,
+      "verified": true,
+      "decision": {
+        "verdict": "allow",
+        "rule_id": null,
+        "reason": "急停路径",
+        "confirm_token": null
+      },
+      "transport": "mock",
+      "detail": "",
+      "warning": "",
+      "audit_ok": true
+    },
+    {
+      "command_id": "cmd_eca1b3234366",
+      "status": "applied",
+      "device_id": "relay_board_1",
+      "point": "relay_2",
+      "requested": false,
+      "prev": false,
+      "final": false,
+      "verified": true,
+      "decision": {
+        "verdict": "allow",
+        "rule_id": null,
+        "reason": "急停路径",
+        "confirm_token": null
+      },
+      "transport": "mock",
+      "detail": "",
+      "warning": "",
+      "audit_ok": true
+    },
+    {
+      "command_id": "cmd_37c6104ca1d2",
+      "status": "applied",
+      "device_id": "relay_board_1",
+      "point": "relay_3",
+      "requested": false,
+      "prev": false,
+      "final": false,
+      "verified": true,
+      "decision": {
+        "verdict": "allow",
+        "rule_id": null,
+        "reason": "急停路径",
+        "confirm_token": null
+      },
+      "transport": "mock",
+      "detail": "",
+      "warning": "",
+      "audit_ok": true
+    },
+    {
+      "command_id": "cmd_0bdbe9c1847d",
+      "status": "applied",
+      "device_id": "relay_board_1",
+      "point": "relay_4",
+      "requested": false,
+      "prev": false,
+      "final": false,
+      "verified": true,
+      "decision": {
+        "verdict": "allow",
+        "rule_id": null,
+        "reason": "急停路径",
+        "confirm_token": null
+      },
+      "transport": "mock",
+      "detail": "",
+      "warning": "",
+      "audit_ok": true
+    },
+    {
+      "command_id": "cmd_4721eefeb531",
+      "status": "applied",
+      "device_id": "relay_board_1",
+      "point": "relay_5",
+      "requested": false,
+      "prev": false,
+      "final": false,
+      "verified": true,
+      "decision": {
+        "verdict": "allow",
+        "rule_id": null,
+        "reason": "急停路径",
+        "confirm_token": null
+      },
+      "transport": "mock",
+      "detail": "",
+      "warning": "",
+      "audit_ok": true
+    },
+    {
+      "command_id": "cmd_a70206487922",
+      "status": "applied",
+      "device_id": "relay_board_1",
+      "point": "relay_6",
+      "requested": false,
+      "prev": false,
+      "final": false,
+      "verified": true,
+      "decision": {
+        "verdict": "allow",
+        "rule_id": null,
+        "reason": "急停路径",
+        "confirm_token": null
+      },
+      "transport": "mock",
+      "detail": "",
+      "warning": "",
+      "audit_ok": true
+    },
+    {
+      "command_id": "cmd_091dfcc1b17f",
+      "status": "applied",
+      "device_id": "relay_board_1",
+      "point": "relay_7",
+      "requested": false,
+      "prev": false,
+      "final": false,
+      "verified": true,
+      "decision": {
+        "verdict": "allow",
+        "rule_id": null,
+        "reason": "急停路径",
+        "confirm_token": null
+      },
+      "transport": "mock",
+      "detail": "",
+      "warning": "",
+      "audit_ok": true
+    },
+    {
+      "command_id": "cmd_7dee7039ecb9",
+      "status": "applied",
+      "device_id": "relay_board_1",
+      "point": "relay_8",
+      "requested": false,
+      "prev": true,
+      "final": false,
+      "verified": true,
+      "decision": {
+        "verdict": "allow",
+        "rule_id": null,
+        "reason": "急停路径",
+        "confirm_token": null
+      },
+      "transport": "mock",
+      "detail": "",
+      "warning": "",
+      "audit_ok": true
+    }
+  ],
+  "ok": true,
+  "failures": 0
+}

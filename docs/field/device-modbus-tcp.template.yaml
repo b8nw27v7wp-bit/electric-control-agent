@@ -1,0 +1,76 @@
+# 现场接入模板：Modbus TCP。
+#
+# 用法：复制到 config/devices/<现场设备>.yaml，按设备手册填写后删除本段说明。
+# 不要直接把这个文件放进 config/devices/：模板里的示例地址不是现场地址。
+#
+# 核对顺序：先只读跑 hardware_check --expect-raw，全部 PASS 之后才允许写。
+
+id: relay_board_1              # 全局唯一；必须与注册键一致，Skill/策略/审计都按它引用
+name: 8路继电器板               # 人类可读名，进 LLM 上下文
+
+# 32 位点（int32 / uint32 / float32）的高低字顺序：big（默认）| little。
+# 写错不会报错，只会让读数差几个数量级。用已知寄存器核对后再改。
+word_order: big
+
+# true：这批寄存器只有本系统写；false：PLC 等其他主站也可能写。
+# false 时回读不一致降级为 warning，不判设备故障（不做仲裁）。
+exclusive_write: true
+
+transport:
+  kind: modbus_tcp
+  host: 192.168.1.50          # ← 现场填写
+  port: 502                   # ← 现场填写
+  unit_id: 1                  # ← 现场填写
+  timeout_s: 1.0
+  retries: 1                  # 只影响读；写命令绝不重放
+
+points:
+  # --- 可写位（coil） ---
+  relay_1:
+    kind: coil
+    address: 0                # 0-based 协议地址；手册 40001 → 0，40003 → 2
+    dtype: bool
+    label: 1号照明回路
+    min_interval: 500ms       # 继电器机械寿命保护
+
+  relay_8:
+    kind: coil
+    address: 7
+    dtype: bool
+    label: 8号备用回路          # 建议作为现场安全测试点
+    min_interval: 500ms
+
+  # --- 可写寄存器（holding_register） ---
+  dim_1:
+    kind: holding_register
+    address: 10
+    dtype: uint16
+    label: 主灯调光
+    unit: "%"
+    min_value: 0
+    max_value: 100
+    min_interval: 200ms
+
+  # --- 32 位只读量：字序与缩放都要核对 ---
+  power_total:
+    kind: holding_register
+    address: 100
+    dtype: float32
+    unit: kW
+    label: 总有功功率
+    writable: false           # 只观测，不干预
+    stale_after: 2s
+
+  # --- 只读位（discrete_input） ---
+  main_breaker:
+    kind: discrete_input
+    address: 0
+    dtype: bool
+    label: 总闸
+    stale_after: 2s
+
+# 现场核对（只读）：
+#   switchboard read <id> <point> --raw
+#   python scripts/hardware_check.py --config config \
+#       --expect-raw <id>.<point>=0x1234,0x5678 \
+#       --expect <id>.<point>=<工程值>

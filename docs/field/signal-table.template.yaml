@@ -1,0 +1,44 @@
+# 现场信号表模板：模型说的名字 → (设备, 点)。
+#
+# 用法：复制到 config/signals.yaml，按现场点表填写。
+#
+# 这是**白名单**：表里没有的名字，Skill 会直接拒绝并列出可用项，
+# 模型无法凭空构造一个地址。只把现场允许模型操作的信号放进来。
+#
+# 换硬件时只改这里：同一个信号指向新板子的 device/point，
+# Skill、提示词、审计口径都不用动。
+
+signals:
+  # --- 照明 ---
+  living_light:
+    device: relay_board_1       # ← 与设备档案 id 一致
+    point: relay_1              # ← 与设备档案点名一致
+    label: 客厅主灯
+    aliases: [客厅灯, 主灯]      # 可选；只用于解析，不改变审计口径
+
+  hall_light:
+    device: relay_board_1
+    point: relay_2
+    label: 走廊灯
+
+  # --- 调光 ---
+  main_dimmer:
+    device: relay_board_1
+    point: dim_1
+    label: 主灯调光
+    aliases: [调光, 亮度]
+
+  # --- 计量与观测 ---
+  total_power:
+    device: energy_meter
+    point: power_total
+    label: 总有功功率
+    aliases: [总功率, 功率]
+
+  main_breaker:
+    device: energy_meter
+    point: main_breaker
+    label: 总闸
+
+# 场景步骤只写信号名，不写设备/地址（见 config/scenes.yaml）。
+# 现场确认：每个场景用到的信号都必须在这张表里。

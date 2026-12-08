@@ -1,0 +1,23 @@
+#!/bin/sh
+# pre-push：推送前跑完整质量门（pytest → ruff → mypy → selftest）。
+#
+# 一次性启用（仓库级）：
+#   git config core.hooksPath .githooks
+#
+# 临时跳过（仅在明确知道原因时）：
+#   git push --no-verify
+#
+# 为什么是钩子而不是 CI：当前仓库没有托管远端，钩子是唯一能在推送前
+# 自动拦住失败提交的入口。接上 CI 后可以保留它作为本地兜底。
+set -e
+
+PY=".venv/Scripts/python.exe"
+if [ ! -x "$PY" ]; then
+    PY=".venv/bin/python"
+fi
+if [ ! -x "$PY" ]; then
+    PY="python"
+fi
+
+echo "[pre-push] $PY scripts/check.py --full"
+exec "$PY" scripts/check.py --full

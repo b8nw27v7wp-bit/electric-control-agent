@@ -1,0 +1,329 @@
+{
+  "config": "config",
+  "started_at": "2026-12-08T06:05:49.452823+00:00",
+  "finished_at": "2026-12-08T06:05:49.457369+00:00",
+  "devices": [
+    "energy_meter",
+    "relay_board_1"
+  ],
+  "checks": [
+    {
+      "name": "连接 energy_meter",
+      "ok": true,
+      "detail": "ok"
+    },
+    {
+      "name": "连接 relay_board_1",
+      "ok": true,
+      "detail": "ok"
+    },
+    {
+      "name": "读数 energy_meter.voltage_l_n",
+      "ok": true,
+      "detail": "quality=good value=220.0"
+    },
+    {
+      "name": "读数 energy_meter.current_a",
+      "ok": true,
+      "detail": "quality=good value=12.34"
+    },
+    {
+      "name": "读数 energy_meter.power_total",
+      "ok": true,
+      "detail": "quality=good value=3.200000047683716"
+    },
+    {
+      "name": "读数 energy_meter.main_breaker",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.relay_1",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.relay_2",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.relay_3",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.relay_4",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.relay_5",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.relay_6",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.relay_7",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.relay_8",
+      "ok": true,
+      "detail": "quality=good value=False"
+    },
+    {
+      "name": "读数 relay_board_1.dim_1",
+      "ok": true,
+      "detail": "quality=good value=0"
+    },
+    {
+      "name": "原始字 energy_meter.power_total",
+      "ok": true,
+      "detail": "期望 ['0x404c', '0xcccd']，实际 ['0x404c', '0xcccd']"
+    },
+    {
+      "name": "工程值 energy_meter.voltage_l_n",
+      "ok": true,
+      "detail": "期望 220.0，实际 220.0"
+    },
+    {
+      "name": "审计未降级",
+      "ok": true,
+      "detail": "ok"
+    }
+  ],
+  "reads": [
+    {
+      "device": "energy_meter",
+      "point": "voltage_l_n",
+      "address": 0,
+      "kind": "input_register",
+      "dtype": "uint16",
+      "unit": "V",
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        2200
+      ],
+      "value": 220.0,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.456851+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "energy_meter",
+      "point": "current_a",
+      "address": 1,
+      "kind": "input_register",
+      "dtype": "uint16",
+      "unit": "A",
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        1234
+      ],
+      "value": 12.34,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.456851+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "energy_meter",
+      "point": "power_total",
+      "address": 100,
+      "kind": "holding_register",
+      "dtype": "float32",
+      "unit": "kW",
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        16460,
+        52429
+      ],
+      "value": 3.200000047683716,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.456851+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "energy_meter",
+      "point": "main_breaker",
+      "address": 0,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.456851+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "relay_1",
+      "address": 0,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.456851+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "relay_2",
+      "address": 1,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.456851+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "relay_3",
+      "address": 2,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.456851+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "relay_4",
+      "address": 3,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.456851+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "relay_5",
+      "address": 4,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.456851+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "relay_6",
+      "address": 5,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.456851+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "relay_7",
+      "address": 6,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.456851+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "relay_8",
+      "address": 7,
+      "kind": "coil",
+      "dtype": "bool",
+      "unit": null,
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": false,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.456851+00:00",
+      "transport": "mock"
+    },
+    {
+      "device": "relay_board_1",
+      "point": "dim_1",
+      "address": 10,
+      "kind": "holding_register",
+      "dtype": "uint16",
+      "unit": "%",
+      "word_order": "big",
+      "exclusive_write": true,
+      "raw": [
+        0
+      ],
+      "value": 0,
+      "quality": "good",
+      "read_at": "2026-12-08T06:05:49.456851+00:00",
+      "transport": "mock"
+    }
+  ],
+  "writes": [],
+  "estop": [],
+  "ok": true,
+  "failures": 0
+}
