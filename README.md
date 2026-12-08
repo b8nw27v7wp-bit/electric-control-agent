@@ -103,7 +103,12 @@ switchboard/
 │   ├── architecture.md             # 分层、时序、扩展点
 │   ├── harness-plan.md             # 搭建计划：里程碑、任务、测试矩阵、风险
 │   ├── advance-plan.md             # 推进排期：M6 收尾、真机接入与 v1 交付
-│   ├── p1-runbook.md               # P1 现场接入执行手册与验收记录模板
+│   ├── p1-runbook.md               # P1 现场接入执行手册
+│   ├── p1-checklist.md             # P1.1–P1.6 逐项执行清单
+│   ├── ops-runbook.md              # 安装、启停、审计、故障与回滚
+│   ├── v1-delivery-review.md       # 对照 v1 完成定义的交付评审
+│   ├── acceptance-record-template.md
+│   ├── field/                      # 现场接入包、模拟演练与证据
 │   ├── device-profile-spec.md      # 设备档案 YAML 规格
 │   ├── skill-spec.md               # Skill 契约与风险分级
 │   └── policy-spec.md              # 策略规则类型与判定顺序
@@ -274,10 +279,15 @@ HTTP API + 极简 Web（对话、设备状态、急停、审计、确认弹窗�
 采样 Task 数、内存与审计文件轮转；P2 离线演练记录见
 [`docs/field/p2-simulation.md`](docs/field/p2-simulation.md)。
 
+`scripts/archive_release.py` 把配置、文档、证据与构建产物打成带 SHA256 manifest 的
+zip；运维步骤见 [`docs/ops-runbook.md`](docs/ops-runbook.md)，交付评审见
+[`docs/v1-delivery-review.md`](docs/v1-delivery-review.md)。
+
 `switchboard selftest` 覆盖 8 个环节：初始读取、写后回读、越界拒绝、
 跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性——当前 8/8 通过；
-`tests/` 174 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
-非独占告警用例、`hardware_check.py` / `word_order_probe.py` / `soak.py` 的现场工具回归），
+`tests/` 175 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
+非独占告警用例、`hardware_check.py` / `word_order_probe.py` / `soak.py` /
+`archive_release.py` 的交付工具回归），
 `scripts/check.py --full` 一条命令跑完 pytest → ruff → mypy → selftest。
 
 Modbus TCP 已用进程内 pymodbus 从站做过回环验证：连接、写入、回读校验、

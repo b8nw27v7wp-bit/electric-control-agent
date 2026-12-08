@@ -1,0 +1,124 @@
+# 运维手册
+
+> 适用：v1 部署与日常运维。现场接入步骤见 [`p1-runbook.md`](p1-runbook.md)，
+> 验收记录模板见 [`acceptance-record-template.md`](acceptance-record-template.md)。
+
+## 1. 安装与升级
+
+```powershell
+# 核心（Mock / 配置解析 / CLI）
+pip install switchboard-0.1.0-py3-none-any.whl
+
+# 现场需要的 extras
+pip install "switchboard-0.1.0-py3-none-any.whl[modbus,http,llm-openai]"
+```
+
+| extra | 用途 |
+|---|---|
+| `modbus` | pymodbus + pyserial（TCP/RTU 现场） |
+| `http` | FastAPI + uvicorn（Web 与 `/api/estop`） |
+| `llm` / `llm-openai` | Anthropic / OpenAI 兼容模型 |
+| `dev` | pytest / ruff / mypy |
+
+升级：停服务 → 备份 `config/` 与 `audit/` → 安装新 wheel → `switchboard selftest` →
+启动。回滚见 §7。
+
+## 2. 配置目录
+
+```
+config/
+├── devices/*.yaml     # 设备档案（地址、类型、缩放、字序、传输层）
+├── signals.yaml       # 信号白名单：模型说的名字 → 设备/点
+├── policy.yaml        # 量程 / 互锁 / 频率 / 确认
+├── scenes.yaml        # 场景
+├── llm.yaml           # 模型提供方（key 只从环境变量读）
+└── runtime.yaml       # 刷新模式、审计、Web 监听
+```
+
+修改配置后需要重启进程；当前 v1 **不支持策略热更新**。
+
+## 3. 启动与停止
+
+```powershell
+# 查看配置解析出的设备与点
+switchboard devices --config config
+
+# 离线自检（mock，不接硬件）
+switchboard selftest --config config
+
+# Web 界面
+switchboard serve --config config
+# 默认 http://127.0.0.1:8080/
+```
+
+| 检查 | 命令 / 地址 |
+|---|---|
+| 健康 | `GET /api/health`（`ok=true`、审计未降级） |
+| 状态 | `GET /api/state`（每点 `quality`、`read_at`） |
+| 急停 | `POST /api/estop` 或 `switchboard stop` |
+| 审计 | `GET /api/audit` 或 `switchboard audit --file ...` |
+
+停止：Ctrl+C 或终止进程。`Runtime.stop()` 会停止 poller、排空审计队列、关闭串口/TCP。
+
+## 4. 审计
+
+- 默认路径：`audit/audit.jsonl`，按大小轮转（`runtime.yaml` 的 `rotate_mb`，默认 32MB），
+  保留 `keep` 个文件（默认 10）。
+- 查询历史：
+
+```powershell
+switchboard audit --file audit/audit.jsonl --tail 20
+switchboard audit --file audit/audit.jsonl --since 2026-12-08T00:00:00Z --json
+switchboard audit --file audit/audit.jsonl --export audit/export.jsonl
+```
+
+- 轮转文件 `audit-*.jsonl` 可分别用 `--file` 查询。
+- 回执 `audit_ok=false` 或日志「审计降级」：检查目录权限、磁盘空间；
+  已经发生的硬件动作不会回滚。
+
+## 5. 安全
+
+- `server.bind` 默认 `127.0.0.1`；改成非回环地址时必须设置
+  `SWITCHBOARD_TOKEN`（`server.token_env`），否则拒绝启动。
+- 所有写入必须经过 `CommandGateway`：策略 → 下发 → 回读 → 审计。
+  不要为“快”关闭 `verify_readback`。
+- 急停三条路径：物理按钮、`switchboard stop`、`POST /api/estop`；
+  都不经过模型、不排队、不要求确认。
+- 信号白名单（`signals.yaml`）是模型能力的边界；不要给模型开放未确认的点。
+
+## 6. 常见故障
+
+| 现象 | 优先检查 |
+|---|---|
+| `连接失败` / `TransportUnavailable` | 网线/串口、IP/端口、`unit_id`、串口是否被占用 |
+| 读 `quality=error` | 连接、地址、从站异常码；看审计与 `/api/state` |
+| `verify_mismatch` | 设备是否执行、是否多主站；`exclusive_write` 设置 |
+| `warning`（非独占） | PLC 并发写；只告警，不判故障；记录现场现象 |
+| 审计降级 | 目录权限、磁盘空间；回执 `audit_ok=false` |
+| 缺 pyserial | `pip install "switchboard[modbus]"` |
+| 模型调用失败 | `llm.yaml` 的 provider、环境变量 key、网络；失败会作为 `is_error` 回灌 |
+| 服务启动被拒 | 非回环 bind 但未设置 token |
+
+## 7. 备份、回滚与归档
+
+1. 备份 `config/`、`audit/` 与当前 wheel/tag。
+2. 回滚配置：恢复备份，或把设备 `transport.kind` 改回 `mock`。
+3. 回滚版本：停止服务 → 安装上一个 wheel → `selftest` → 启动。
+4. 保留现场 `hardware_check --json` 报告与审计文件，不要覆盖。
+5. 交付归档：
+
+```powershell
+python scripts/archive_release.py --include-audit
+```
+
+归档包含配置、文档、审计样例、构建产物与带 SHA256 的 `manifest.json`。
+
+## 8. 交付检查
+
+- [ ] `scripts/check.py --full` 全绿
+- [ ] `switchboard selftest` 8/8
+- [ ] `switchboard devices` 与现场点表一致
+- [ ] `hardware_check --expect-raw` 全部 PASS
+- [ ] 审计可查、可导出，抽查 10 条对得上
+- [ ] 三条急停路径验证（物理按钮由现场确认）
+- [ ] 验收记录按模板签字

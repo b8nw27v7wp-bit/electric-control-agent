@@ -19,6 +19,7 @@ import socket
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 import pytest
@@ -90,6 +91,20 @@ async def _start_slave(
 async def _stop_slave(server: Any, task: asyncio.Task[None]) -> None:
     await server.shutdown()
     await asyncio.wait_for(task, timeout=2)
+
+
+async def wait_port_closed(port: int, timeout: float = 2.0) -> None:
+    """等服务端监听真正关闭，避免「离线」测试撞上关闭中的 socket。"""
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        try:
+            _, writer = await asyncio.open_connection("127.0.0.1", port)
+        except OSError:
+            return
+        writer.close()
+        await writer.wait_closed()
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"端口 {port} 仍未关闭")
 
 
 @asynccontextmanager
@@ -332,7 +347,8 @@ async def test_tcp_slave_exception_marks_quality_error(tmp_path) -> None:
 async def test_tcp_offline_marks_quality_error(tmp_path) -> None:
     async with slave(hr_values=seeded_hr()) as port:
         config_dir = make_config(tmp_path, port, little=False)
-    # 从站已停止，端口关闭
+    # 从站已停止，确认端口不再监听后再检查
+    await wait_port_closed(port)
     proc = await run_script("hardware_check.py", "--config", str(config_dir), "--json")
     report = report_of(proc)
 
