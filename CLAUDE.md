@@ -22,7 +22,8 @@
 
 ## 实现顺序
 
-骨架里 `raise NotImplementedError` 的地方按这个顺序补（1–5 已落地；剩下的都是现场项，见 `docs/harness-plan.md` 的 M6）：
+骨架里的 1–5 已全部落地；剩余为现场项（见 `docs/harness-plan.md` 的 M6）。
+实现顺序保留作回顾：
 
 1. `transport/modbus_tcp.py` → `transport/modbus_rtu.py`
 2. `skills/builtin/*`
@@ -42,7 +43,11 @@
 - 地址基准核对入口：`switchboard read DEVICE POINT --raw`；
   `scripts/hardware_check.py`（默认只读，`--expect-raw` / `--expect` / `--write` /
   `--estop` / `--json`；写入一律经 `CommandGateway`，没有跳过回读的开关）。
-- `switchboard selftest` 8/8；`tests/` 136 项；pytest / ruff / mypy 全绿。
+- 现场/交付工具：`scripts/word_order_probe.py`（字序判定）、`scripts/soak.py`
+  （稳定性浸泡）、`scripts/archive_release.py`（带 SHA256 manifest 的归档）。
+- 模拟证据：`tests/test_p1_simulation.py` 6 项（真实 pymodbus TCP）、
+  `tests/test_p1_rtu_simulation.py` 3 项（假串口 client）、`tests/test_p2_drills.py` 3 项。
+- `switchboard selftest` 8/8；`tests/` 175 项；pytest / ruff / mypy 全绿。
 - Mock 初值预置与 `/api/mock/seed` 都按档案 `word_order` 编码。
 
 仍需现场或真实 key，不得写成已完成：
@@ -52,6 +57,7 @@
 
 ## 测试
 
-- `tests/` 用 Mock 传输层，不连真实硬件。
+- `tests/` 不连真实硬件：默认 Mock 传输层；TCP 用进程内 pymodbus 从站，
+  RTU 用假串口 client。
 - 每个策略规则至少一条正例、一条反例。
 - 回读不一致的场景必须有测试（模拟写入成功但回读值未变）。

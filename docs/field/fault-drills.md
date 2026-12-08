@@ -22,7 +22,7 @@ pytest tests/test_fault_drills.py -q
 6 passed
 ```
 
-全量质量门（同日）：`pytest 156 passed`、ruff 通过、mypy 41 文件 0 错误、selftest 8/8。
+全量质量门（同日）：`pytest 175 passed`、ruff 通过、mypy 41 文件 0 错误、selftest 8/8。
 
 ## 3. 现场怎么用这张表
 

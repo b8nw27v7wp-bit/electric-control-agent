@@ -9,8 +9,8 @@
 # 核心（Mock / 配置解析 / CLI）
 pip install switchboard-0.1.0-py3-none-any.whl
 
-# 现场需要的 extras
-pip install "switchboard-0.1.0-py3-none-any.whl[modbus,http,llm-openai]"
+# 现场需要的 extras（从索引安装同版本；离线环境先准备 wheelhouse）
+pip install "switchboard[modbus,http,llm-openai]==0.1.0"
 ```
 
 | extra | 用途 |

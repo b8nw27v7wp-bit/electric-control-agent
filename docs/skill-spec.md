@@ -130,7 +130,7 @@ class SkillResult(BaseModel):
 急停是唯一**不注册给模型**的 Skill。它只通过确定性入口暴露：
 
 - CLI：`switchboard stop [--device X]`
-- HTTP：`POST /estop`
+- HTTP：`POST /api/estop`
 - 硬件：外部急停按钮直连（不经本系统）
 
 理由见 `README.md` 设计立场第 4 条。任何"让模型决定要不要急停"的设计都是错的——

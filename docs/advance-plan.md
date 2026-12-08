@@ -15,21 +15,21 @@
 | 维度 | 状态 | 证据 |
 |---|---|---|
 | 核心链路 | 完成 | Mock 全链路、设备档案编解码、策略四类规则、`CommandGateway` 回读与审计 |
-| 传输层 | TCP/RTU 协议实现完成 | TCP 进程内回环通过；RTU 只有假 client 单测，**未上真实串口** |
-| 字序 | 档案级 `word_order: big\|little` | `tests/test_word_order.py` 7 项；**真机字序未核对** |
-| 多主站 | 最小方案完成 | `exclusive_write: false` 时回读不一致为 `verify_mismatch` + `warning`，审计与 CLI 可见；不做仲裁 |
-| 现场工具 | `scripts/hardware_check.py` 完成 | 默认只读；`--expect-raw` / `--expect` / `--write` / `--estop` / `--json`；5 项子进程回归；**未在真机运行** |
-| selftest | 8/8 | 新增「场景批量执行」环节 |
-| 测试 | 136 项全绿 | `scripts/check.py --full`：pytest 136、ruff、mypy 41 文件、selftest 8/8 |
-| 真模型 | 未冒烟 | 目前只有 Echo 与假网关验证协议 |
-| 审计 | 内存 + JSONL 落盘完成 | 轮转、降级、`warning` 已测；**CLI 只能查内存，不能查历史文件** |
-| 工作区 | M6 离线改动未提交 | 提交前先跑一次 `scripts/check.py --full` |
+| 传输层 | TCP/RTU 协议实现完成 | TCP 真实协议模拟 6 项、RTU 运行时模拟 3 项通过；两者均**未上真实硬件** |
+| 字序 | 档案级 `word_order: big\|little` | `tests/test_word_order.py` 7 项、`word_order_probe.py` 6 项；**真机字序未核对** |
+| 多主站 | 最小方案完成 | `exclusive_write: false` 时回读不一致为 `verify_mismatch` + `warning`，审计与 CLI 可见；TCP 模拟已覆盖，不做仲裁 |
+| 现场工具 | `scripts/hardware_check.py` 等完成 | `hardware_check.py` 5 项、`word_order_probe.py` 6 项、`soak.py` 3 项（P2 演练）、`archive_release.py` 1 项；**未在真机运行** |
+| selftest | 8/8 | 含「场景批量执行」环节 |
+| 测试 | 175 项全绿 | `scripts/check.py --full`：pytest 175、ruff、mypy 41 文件、selftest 8/8 |
+| 真模型 | 未冒烟 | 目前只有 Echo 与假网关验证协议；无厂商 key |
+| 审计 | 内存 + JSONL 落盘完成 | 轮转、降级、`warning` 已测；`audit --file/--tail/--since/--json/--export` 可查历史文件 |
+| 工作区 | 离线改动已提交 | 基线 tag `v0.9.0-m6-offline`；P0.2–P3 提交见 §11；现场项未关闭 |
 
 **当前质量门**
 
 ```powershell
 .venv/Scripts/python scripts/check.py --full
-# pytest 136 passed / ruff 通过 / mypy 41 文件 0 错误 / selftest 8/8
+# pytest 175 passed / ruff 通过 / mypy 41 文件 0 错误 / selftest 8/8
 ```
 
 ---
@@ -45,9 +45,12 @@
 - [ ] 8h 连续运行（含 poller）无内存/Task 泄漏，审计轮转正常。
 - [ ] 多主站场景按最小方案记录：回读不一致只出 `warning`，不误判设备故障。
 - [ ] 审计可导出，抽查 10 条与操作日志对得上；落盘失败时回执 `audit_ok=False`。
+      （离线：导出/抽查/降级已测；现场 10 条未对）
 - [ ] 急停：物理按钮、CLI `stop`、HTTP `/api/estop` 三条路径均验证。
-- [ ] `scripts/check.py --full` 全绿；README/规格/计划与代码一致。
+      （离线：CLI/HTTP 已测；物理按钮未验证）
+- [x] `scripts/check.py --full` 全绿；README/规格/计划与代码一致。（175 passed）
 - [ ] 一份现场验收记录（设备型号、地址、参数、结果、异常）归档。
+      （模板与归档脚本就绪；记录未填）
 
 **不在 v1 范围**：账号体系、策略热更新、多主站仲裁、OPC UA/MQTT、跨设备事务回滚、高可用。
 
@@ -189,6 +192,9 @@ Day 5  验收记录、遗留项、回滚与运维交接
 
 ## 10. 本周立即行动（Top 3）
 
+> 2026-12-08：以下三项已完成离线部分（P0.0、P0.2、P0.3、P0.4），P0.1 因无厂商 key 阻塞；
+> P1/P2/P3 的离线准备也已推进。执行记录见 §11。
+
 1. **P0.0**：评审并提交当前 M6 离线改动，打 `v0.9.0-m6-offline`，让后续现场改动有干净基线。
 2. **P0.1 或 P0.2**：有厂商 key 就先做真模型冒烟；没有就先做审计文件查询 CLI（纯离线，可测）。
 3. **P0.3 + P0.4**：准备现场接入包，并在 mock 上跑一遍故障演练与 `hardware_check --json`，把现场第一天压缩成只读核对。
@@ -251,7 +257,7 @@ P0.1 解除条件：配置任一支持 tools 的 provider key（推荐 DeepSeek 
 | P3.1 打包与安装 | 完成（离线） | wheel/sdist 构建；干净 venv 安装后 `--help`、`selftest` 8/8；[`docs/field/p3-packaging.md`](field/p3-packaging.md) |
 | P3.2 运维手册 | 完成 | [`docs/ops-runbook.md`](ops-runbook.md)：安装、启停、审计、故障、回滚 |
 | P3.3 交付评审 | 完成（离线部分） | [`docs/v1-delivery-review.md`](v1-delivery-review.md)；现场项未关闭 |
-| P3.4 归档脚本 | 完成 | `scripts/archive_release.py`；`tests/test_p3_delivery.py` 1 项；37 文件归档演练 |
+| P3.4 归档脚本 | 完成 | `scripts/archive_release.py`；`tests/test_p3_delivery.py` 1 项；43 文件归档演练 |
 | 现场交付动作 | **待现场** | 真机安装、验收签字、最终归档与 v1.0.0 tag |
 
 评审结论：离线部分可交付；真模型、真 TCP/RTU、8h、物理急停与验收记录仍未完成，

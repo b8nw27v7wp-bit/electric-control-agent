@@ -5,8 +5,8 @@
 并把所有执行收敛到一条可审计、可拦截、可回读校验的通道上。
 
 这个仓库当前是**规格 + 可运行实现**：接口契约、数据模型、示例配置已定稿，
-Mock 链路完整跑通，Modbus TCP/RTU 协议实现已接通（TCP 做过进程内回环验证，
-两者都尚未在真机现场验收）。
+Mock 链路完整跑通，Modbus TCP/RTU 协议实现完成（TCP 有进程内回环与真实协议模拟，
+两者均尚未在真机现场验收）。
 
 ---
 
@@ -155,9 +155,12 @@ switchboard/
 │   └── cli.py
 ├── scripts/
 │   ├── check.py                    # 一条命令跑完 pytest → ruff → mypy（--full 加 selftest）
-│   └── hardware_check.py           # 现场验收：读点核对、可选写入与急停（默认只读）
+│   ├── hardware_check.py           # 现场验收：读点核对、可选写入与急停（默认只读）
+│   ├── word_order_probe.py         # 只读核对 32 位点 big/little 字序
+│   ├── soak.py                     # 稳定性浸泡：Task / 内存 / 审计轮转采样
+│   └── archive_release.py          # 交付归档 + SHA256 manifest
 ├── uv.lock                         # 依赖锁定
-└── tests/                          # 136 项，全走 Mock 传输层
+└── tests/                          # 175 项：Mock + 真实 TCP 模拟 + 假串口
 ```
 
 ---
@@ -290,9 +293,9 @@ zip；运维步骤见 [`docs/ops-runbook.md`](docs/ops-runbook.md)，交付评�
 `archive_release.py` 的交付工具回归），
 `scripts/check.py --full` 一条命令跑完 pytest → ruff → mypy → selftest。
 
-Modbus TCP 已用进程内 pymodbus 从站做过回环验证：连接、写入、回读校验、
-量程拒绝、变位频率拒绝全部走通；`tests/test_p1_simulation.py` 进一步用真实
-TCP 客户端/服务端模拟了 P1 只读核对、安全点写入与急停、big/little 字序判定、
+Modbus TCP 已用进程内 pymodbus 从站做过回环验证：连接、写入、回读校验走通；
+量程拒绝与变位频率拒绝由策略层测试覆盖（与传输层无关）。`tests/test_p1_simulation.py`
+进一步用真实 TCP 客户端/服务端模拟了 P1 只读核对、安全点写入与急停、big/little 字序判定、
 从站异常码、设备离线与多主站告警。RTU 的帧收发、同口多从站、读超时重连与写不重放
 有传输层与运行时级测试覆盖（`tests/test_p1_rtu_simulation.py`），
 但尚未在真实串口/RS-485 总线上联调。
