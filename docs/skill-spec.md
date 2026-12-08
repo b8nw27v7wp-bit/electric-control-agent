@@ -116,13 +116,14 @@ class SkillResult(BaseModel):
 |---|---|---|---|
 | `set_switch` | LOW | `target`, `on` | 开关单个信号 |
 | `set_level` | LOW | `target`, `percent` | 调光/调速，0–100% |
+| `set_scene` | MEDIUM | `scene` | 场景：一组信号切到预设状态 |
 | `read_meter` | READ | `targets` | 读取一组信号的当前值 |
-| `list_devices` | READ | — | 列出设备与信号名（供模型自查） |
+| `list_devices` | READ | — | 列出设备、信号与场景名（供模型自查） |
 | `emergency_stop` | HIGH | `device_id?` | 急停。**不在模型可调用列表内**，见下 |
 
-`set_scene`（组合场景）尚未实现。实现时它同样只认信号名，
-并把整组 `DeviceCommand` 一次交给 `gateway.write_many()`，
-让策略看到「这批一共动 N 个点」这个整体属性。
+`set_scene` 只认信号名，把整组 `DeviceCommand` 一次交给 `gateway.write_many()`，
+让策略看到「这批一共动 N 个点」这个整体属性。执行语义是尽力而为 + 如实报告，
+不回滚（见 `docs/policy-spec.md` §待决）。
 
 ### 关于 emergency_stop
 

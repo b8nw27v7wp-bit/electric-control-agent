@@ -1,0 +1,43 @@
+# 场景：一组“信号 → 目标值”的组合操作。
+#
+# - 步骤只写信号名，不写设备/地址；换硬件不用改这里。
+# - 每一步只能二选一：state（开关状态）或 percent（百分比）。
+# - 场景执行是尽力而为：被策略拒绝的步骤跳过，其余照做，summary 如实报告。
+
+scenes:
+  away:
+    label: 离家
+    description: 关闭照明与风机，调光归零
+    steps:
+      - signal: living_light
+        state: false
+      - signal: hall_light
+        state: false
+      - signal: bedroom_light
+        state: false
+      - signal: main_dimmer
+        percent: 0
+      - signal: exhaust_fan
+        state: false
+
+  home:
+    label: 回家
+    description: 打开客厅与走廊照明，主灯调到 60%
+    steps:
+      - signal: living_light
+        state: true
+      - signal: hall_light
+        state: true
+      - signal: main_dimmer
+        percent: 60
+
+  work:
+    label: 工作模式
+    description: 打开工作间插座与排风机，主灯调到 80%
+    steps:
+      - signal: workshop_socket
+        state: true
+      - signal: exhaust_fan
+        state: true
+      - signal: main_dimmer
+        percent: 80

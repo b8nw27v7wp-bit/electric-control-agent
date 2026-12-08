@@ -11,7 +11,7 @@ from enum import IntEnum, StrEnum
 from typing import Any, Final
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 #: 设备点的工程值。bool 用于位点，int/float 用于寄存器点。
 PointValue = bool | int | float
@@ -269,3 +269,73 @@ POLICY_ORDER: Final[tuple[str, ...]] = (
     "batch_size",
     "confirm",
 )
+
+
+# --------------------------------------------------------------------------- #
+# 场景
+# --------------------------------------------------------------------------- #
+
+
+class SceneStep(BaseModel):
+    """场景里的一步：按信号名设置开关状态或百分比。
+
+    只认信号名，不认设备地址；`(device, point)` 由 `DeviceResolver` 翻译。
+    字段用 `state` 而不是 `on`：YAML 1.1 会把裸 `on` 解析成布尔键。
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    signal: str
+    state: bool | None = None
+    percent: float | None = Field(default=None, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> SceneStep:
+        if (self.state is None) == (self.percent is None):
+            raise ValueError(
+                f"场景步骤 {self.signal!r} 必须且只能指定 state 或 percent 之一"
+            )
+        return self
+
+
+class Scene(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    label: str = ""
+    description: str = ""
+    steps: list[SceneStep] = Field(min_length=1)
+
+
+class SceneConfig(BaseModel):
+    """`config/scenes.yaml` 的模型。缺文件时为空。"""
+
+    model_config = ConfigDict(frozen=True)
+
+    scenes: dict[str, Scene] = Field(default_factory=dict)
+
+    def names(self) -> list[str]:
+        return sorted(self.scenes)
+
+    def get(self, name: str) -> Scene | None:
+        return self.scenes.get(name)
+
+
+# --------------------------------------------------------------------------- #
+# 待确认操作
+# --------------------------------------------------------------------------- #
+
+
+class PendingConfirmation(BaseModel):
+    """一次等待人工确认的操作。
+
+    **只在服务端/人工界面流转，不进入 tool_result**。
+    token 绑定 `设备|点|值`，确认时必须拿同一组值重放。
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    token: str
+    command: DeviceCommand
+    rule_id: str | None = None
+    reason: str = ""
+

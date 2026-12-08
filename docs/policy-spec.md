@@ -113,10 +113,9 @@ write(cmd) → decision.verdict == "confirm", token = <sig>
 调用方带着 token 重放同一条件 → gw.confirm(token, cmd) → 再次判定 → allow
 ```
 
-token 绑定的内容：`device_id + point + value + 快照摘要`。
-任一变化则 token 失效。默认有效期 120 秒。
-
-待决：token 作用域（单点 / 单次 / 会话），见 `docs/architecture.md` §4。
+token 绑定的内容：`device_id + point + value`。
+任一变化则 token 失效。默认有效期 120 秒。**单次使用**：确认成功后立即作废，
+重放同一 token 返回 rejected（`rule_id=confirm_token`）。
 
 ## 紧急路径
 

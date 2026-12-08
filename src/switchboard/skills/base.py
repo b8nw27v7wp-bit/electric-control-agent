@@ -23,7 +23,7 @@ from switchboard.devices.profile import PointSpec
 from switchboard.devices.registry import DeviceRegistry
 from switchboard.devices.resolver import DeviceResolver
 from switchboard.gateway import CommandGateway
-from switchboard.models import PointReading, RiskLevel, SkillResult
+from switchboard.models import PointReading, RiskLevel, SceneConfig, SkillResult
 from switchboard.state.shadow import ShadowState
 
 
@@ -43,12 +43,14 @@ class SkillContext:
         registry: DeviceRegistry,
         resolver: DeviceResolver,
         *,
+        scenes: SceneConfig | None = None,
         session_id: str = "local",
     ) -> None:
         self.gateway = gateway
         self.shadow = shadow
         self.registry = registry
         self.resolver = resolver
+        self.scenes = scenes or SceneConfig()
         self.session_id = session_id
 
     @property

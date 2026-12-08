@@ -49,6 +49,7 @@ class StatePoller:
         self._max_errors = max_consecutive_errors
         self._task: asyncio.Task[None] | None = None
         self._stopping = asyncio.Event()
+        self._paused = False
         self._consecutive_error_ticks = 0
         self.ticks = 0
 
@@ -69,6 +70,16 @@ class StatePoller:
     @property
     def consecutive_error_ticks(self) -> int:
         return self._consecutive_error_ticks
+
+    def pause(self) -> None:
+        """暂停下一轮刷新。急停在写之前调用，避免轮询抢总线。
+
+        已经发出的一帧无法取消，所以急停最多等一个在途读；这不是排队。
+        """
+        self._paused = True
+
+    def resume(self) -> None:
+        self._paused = False
 
     # -- 生命周期 ---------------------------------------------------------- #
 
@@ -98,10 +109,14 @@ class StatePoller:
                 await asyncio.wait_for(self._stopping.wait(), timeout=self._interval)
 
     async def _tick(self) -> None:
+        if self._paused:
+            return
         self.ticks += 1
         errored = 0
         last_error: Exception | None = None
         for device_id, point in self._points:
+            if self._paused:
+                return
             try:
                 reading = await self._gateway.read(device_id, point)
             except Exception as exc:  # noqa: BLE001 - 单点配置错误不能打死轮询

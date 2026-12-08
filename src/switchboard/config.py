@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -18,13 +18,14 @@ from switchboard.devices.registry import DeviceRegistry
 from switchboard.devices.resolver import DeviceResolver, SignalConfig, empty_resolver
 from switchboard.errors import PolicyConfigError, ProfileError, SignalError
 from switchboard.gateway import CommandGateway
-from switchboard.models import TransportKind
+from switchboard.models import SceneConfig, TransportKind
 from switchboard.policy.audit import AuditLog, JsonlSink
 from switchboard.policy.engine import PolicyConfig, PolicyEngine
 from switchboard.settings import RuntimeSettings, load_runtime_settings
 from switchboard.skills.base import Skill
 from switchboard.skills.builtin.emergency import EmergencyStopSkill
 from switchboard.skills.builtin.meter import ListDevicesSkill, ReadMeterSkill
+from switchboard.skills.builtin.scene import SetSceneSkill
 from switchboard.skills.builtin.switch import SetLevelSkill, SetSwitchSkill
 from switchboard.skills.registry import SkillRegistry
 from switchboard.state.poller import StatePoller
@@ -35,6 +36,7 @@ from switchboard.transport.mock import MockTransport
 DEVICES_DIRNAME = "devices"
 POLICY_FILENAME = "policy.yaml"
 SIGNALS_FILENAME = "signals.yaml"
+SCENES_FILENAME = "scenes.yaml"
 
 logger = logging.getLogger(__name__)
 
@@ -50,28 +52,47 @@ class Runtime:
     shadow: ShadowState
     audit: AuditLog
     skills: SkillRegistry
+    scenes: SceneConfig
     config_dir: Path
     settings: RuntimeSettings
     poller: StatePoller | None = None
+    _started: bool = field(default=False, repr=False)
+    _start_results: dict[str, str | None] = field(default_factory=dict, repr=False)
 
     async def start(self) -> dict[str, str | None]:
-        """连接全部设备并预热影子状态。
+        """连接全部设备并预热影子状态。可重复调用（HTTP 生命周期与测试共用）。
 
         预热不是可选项：互锁 fail-closed，没有初始读数会拒绝一切写入。
         `state_refresh.mode == "poll"` 时在预热后启动后台刷新。
         """
+        if self._started:
+            return dict(self._start_results)
         results = await self.registry.connect_all()
         await self.audit.start()
         await self.gateway.refresh()
         if self.poller is not None:
             await self.poller.start()
+        self._started = True
+        self._start_results = dict(results)
         return results
 
     async def stop(self) -> None:
+        if not self._started:
+            return
+        self._started = False
         if self.poller is not None:
             await self.poller.stop()
         await self.audit.stop()
         await self.registry.close_all()
+
+    def pause_refresh(self) -> None:
+        """急停前暂停后台刷新；在途读帧仍会完成，最多等一帧。"""
+        if self.poller is not None:
+            self.poller.pause()
+
+    def resume_refresh(self) -> None:
+        if self.poller is not None:
+            self.poller.resume()
 
 
 # --------------------------------------------------------------------------- #
@@ -153,6 +174,30 @@ def load_policy(path: Path) -> PolicyConfig:
         raise PolicyConfigError(f"{path.name} 策略非法: {exc}") from exc
 
 
+def load_scenes(path: Path) -> SceneConfig:
+    """装载场景表。文件缺失时返回空配置（模型只会看到没有场景）。"""
+    if not path.exists():
+        return SceneConfig()
+    raw = _read_yaml(path)
+    try:
+        return SceneConfig.model_validate(raw)
+    except Exception as exc:
+        raise ProfileError(f"{path.name} 场景非法: {exc}") from exc
+
+
+def validate_scenes(config: SceneConfig, resolver: DeviceResolver) -> None:
+    """装载期校验场景引用的信号都存在。
+
+    不做这一步的话，模型第一次调用 set_scene 才会发现拼错的信号名。
+    """
+    for name, scene in config.scenes.items():
+        for step in scene.steps:
+            try:
+                resolver.resolve(step.signal)
+            except SignalError as exc:
+                raise ProfileError(f"场景 {name!r}：{exc}") from exc
+
+
 # --------------------------------------------------------------------------- #
 # 传输层
 # --------------------------------------------------------------------------- #
@@ -184,6 +229,7 @@ def default_skills() -> list[Skill]:
         ReadMeterSkill(),
         SetSwitchSkill(),
         SetLevelSkill(),
+        SetSceneSkill(),
         EmergencyStopSkill(),
     ]
 
@@ -204,6 +250,8 @@ def build_runtime(
 
     registry = DeviceRegistry.build(profiles, factory or default_transport_factory)
     resolver = load_signals(root / SIGNALS_FILENAME, registry)
+    scenes = load_scenes(root / SCENES_FILENAME)
+    validate_scenes(scenes, resolver)
     policy = PolicyEngine(policy_config, registry)
     shadow = ShadowState()
 
@@ -254,6 +302,7 @@ def build_runtime(
         shadow=shadow,
         audit=audit,
         skills=skill_registry,
+        scenes=scenes,
         config_dir=root,
         settings=runtime_settings,
         poller=poller,

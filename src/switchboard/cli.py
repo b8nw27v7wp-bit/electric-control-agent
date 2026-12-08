@@ -17,7 +17,7 @@ import os
 import sys
 
 from switchboard.agent.factory import build_llm, describe_llm
-from switchboard.agent.llm import EchoLLM
+from switchboard.agent.llm import EchoLLM, LLMClient
 from switchboard.agent.session import AgentSession
 from switchboard.config import Runtime, build_runtime
 from switchboard.devices.profile import PointSpec
@@ -28,6 +28,7 @@ from switchboard.errors import (
     SwitchboardError,
 )
 from switchboard.models import (
+    CommandReceipt,
     DeviceCommand,
     PointKind,
     PointValue,
@@ -88,6 +89,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("models", parents=[common], help="列出已配置的模型提供方")
 
+    p_serve = sub.add_parser("serve", parents=[common], help="启动 Web 界面")
+    p_serve.add_argument("--host", default=None, help="覆盖 runtime.yaml 的 bind")
+    p_serve.add_argument("--port", type=int, default=None, help="覆盖 runtime.yaml 的 port")
+
     return parser
 
 
@@ -129,6 +134,8 @@ async def _dispatch(args: argparse.Namespace) -> int:
             return await _chat(args)
         case "models":
             return await _models(args)
+        case "serve":
+            return await _serve(args)
         case _:  # pragma: no cover
             print(f"未知命令 {args.command}", file=sys.stderr)
             return 2
@@ -190,11 +197,12 @@ async def _set(args: argparse.Namespace) -> int:
 
     _print_receipt(receipt)
     await rt.stop()
-    return 0 if receipt.status is ReceiptStatus.APPLIED else 1
+    return 0 if receipt.status is ReceiptStatus.APPLIED and receipt.audit_ok else 1
 
 
 async def _stop(args: argparse.Namespace) -> int:
     rt = await _prepare(args)
+    rt.pause_refresh()
     receipts = await rt.gateway.emergency_stop(device_id=args.device, actor="cli-estop")
     if not receipts:
         print("没有可断开的开关点。")
@@ -215,7 +223,11 @@ async def _audit(args: argparse.Namespace) -> int:
         print("（暂无审计记录）")
     for record in records:
         print(record.to_jsonl())
+    degraded = rt.audit.degraded
     await rt.stop()
+    if degraded:
+        print(f"审计降级：{rt.audit.last_error}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -341,6 +353,7 @@ async def _chat(args: argparse.Namespace) -> int:
     rt = await _prepare(args)
     llm_config = load_llm_config(args.config)
 
+    llm: LLMClient
     if args.offline:
         llm = EchoLLM()
         mode = "离线回显"
@@ -355,6 +368,7 @@ async def _chat(args: argparse.Namespace) -> int:
         resolver=rt.resolver,
         gateway=rt.gateway,
         shadow=rt.shadow,
+        scenes=rt.scenes,
     )
 
     print(f"switchboard chat（{mode}，会话 {session.session_id}）。输入 exit 退出。")
@@ -399,6 +413,30 @@ async def _models(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _serve(args: argparse.Namespace) -> int:
+    from switchboard.server import create_app, require_startable
+
+    runtime = build_runtime(args.config)
+    llm_config = load_llm_config(args.config)
+    host = args.host or runtime.settings.server.bind
+    port = args.port or runtime.settings.server.port
+    require_startable(runtime, host=host)
+
+    try:
+        import uvicorn
+    except ImportError as exc:  # pragma: no cover - 可选依赖
+        print("需要 fastapi 与 uvicorn：pip install -e '.[http]'", file=sys.stderr)
+        raise SettingsError(str(exc)) from exc
+
+    app = create_app(runtime, llm_config)
+    print(f"switchboard Web：http://{host}:{port}/  （Ctrl+C 退出）")
+    server = uvicorn.Server(
+        uvicorn.Config(app, host=host, port=port, log_level="info")
+    )
+    await server.serve()
+    return 0
+
+
 # --------------------------------------------------------------------------- #
 # 工具函数
 # --------------------------------------------------------------------------- #
@@ -419,7 +457,7 @@ def _parse_value(raw: str, spec: PointSpec) -> PointValue:
         raise ProfileError(f"无法把 {raw!r} 解析为数值") from None
 
 
-def _print_receipt(receipt) -> None:  # noqa: ANN001 - 仅内部使用
+def _print_receipt(receipt: CommandReceipt) -> None:
     status = {
         ReceiptStatus.APPLIED: "已执行",
         ReceiptStatus.REJECTED: "被拒绝",

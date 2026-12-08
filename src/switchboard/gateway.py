@@ -64,6 +64,7 @@ class CommandGateway:
         self._audit = audit if audit is not None else AuditLog()
         self._verify_readback = verify_readback
         self._last_writes: dict[PointKey, datetime] = {}
+        self._used_tokens: dict[str, float] = {}
         self._staleness: dict[PointKey, timedelta] = {
             (device.id, spec.name): spec.stale_after
             for device in registry.all()
@@ -175,8 +176,14 @@ class CommandGateway:
         """带确认 token 重放一次被拦下的写入。
 
         token 绑定 `设备|点|值|规则|过期时刻`；任一变化即失效。
+        token **单次使用**：确认成功后立即作废，重放返回 rejected。
         """
-        rule_id = self._policy.verify_token(token, command)
+        self._prune_used_tokens()
+        rule_id = (
+            None
+            if token in self._used_tokens
+            else self._policy.verify_token(token, command)
+        )
         if rule_id is None:
             receipt = CommandReceipt(
                 command_id=command.command_id,
@@ -187,12 +194,13 @@ class CommandGateway:
                 prev=self._shadow_value(command),
                 final=self._shadow_value(command),
                 decision=PolicyDecision.deny(
-                    "confirm_token", "确认 token 无效或已过期，请重新发起操作"
+                    "confirm_token", "确认 token 无效、已过期或已使用，请重新发起操作"
                 ),
                 detail="确认 token 校验失败",
             )
             return self._record(command, receipt)
 
+        self._mark_token_used(token)
         return await self._execute(
             command,
             PolicyDecision.allow(f"已确认（{rule_id}）"),
@@ -353,6 +361,20 @@ class CommandGateway:
     def _shadow_value(self, command: DeviceCommand) -> PointValue | None:
         reading = self._shadow.get(command.device_id, command.point)
         return reading.value if reading is not None else None
+
+    def _prune_used_tokens(self) -> None:
+        now = utcnow().timestamp()
+        for token in [t for t, expires in self._used_tokens.items() if expires <= now]:
+            del self._used_tokens[token]
+
+    def _mark_token_used(self, token: str) -> None:
+        """记录 token 已用；过期时间从 token 自带的时间段解析。"""
+        parts = token.split(".")
+        try:
+            expires = float(parts[1])
+        except (IndexError, ValueError):
+            expires = utcnow().timestamp() + self._policy.config.confirm_ttl_s
+        self._used_tokens[token] = expires
 
     def _failed(
         self,

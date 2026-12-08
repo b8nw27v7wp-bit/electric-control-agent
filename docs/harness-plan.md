@@ -66,29 +66,39 @@
 
 ---
 
-## 2. 当前基线（2026-12-07 实测）
+## 2. 当前基线（2026-12-08 实测）
 
 | 层 | 状态 | 证据 / 缺口 |
 |---|---|---|
-| `transport/` | Mock、TCP、RTU 已实现 | 57 项测试通过；TCP 用进程内 pymodbus 从站做过回环 + 全链路 gateway 验证；RTU 仅假 client 单测，未上真实串口 |
+| `transport/` | Mock、TCP、RTU 已实现 | 24 项假 client 测试；TCP 回环 + 全链路 gateway 验证；RTU 未上真实串口 |
 | `devices/` | 档案编解码、点表、resolver 完成 | 缺 `word_order` 开关（float32 只支持 big-endian） |
-| `state/` | 影子状态 + quality 完成 | 只有按需拉取，无订阅 / 后台刷新 |
-| `policy/` | 四类规则、短路判定、确认 token、fail-closed 完成 | 互锁每次判定读快照；无状态订阅 |
-| `gateway.py` | 单点/批量写、回读校验、confirm、急停完成 | `write_many` 部分失败语义已有，缺场景层测试 |
-| `skills/` | set_switch / set_level / read_meter / list_devices / emergency_stop | 缺 `set_scene`；`meter` 无专门测试 |
-| `agent/` | 循环、会话、上下文、Anthropic + EchoLLM 完成 | 无脚本化 LLM 测试；确认 token 的人工回路缺失 |
-| `audit.py` | 内存环形缓冲（2000 条） | 无持久化、无导出、无落盘失败语义 |
-| `cli.py` | 7 个子命令 | `audit` 只读内存；`chat` 无确认交互 |
-| 工程基线 | git 已初始化，基线提交 `dd3a32b`；`.venv`（Python 3.12）可用 | 本轮 transport 改动未提交；`mypy src/switchboard` 有 26 个历史错误 |
+| `state/` | 影子状态 + quality + 后台 poll | 默认 1s 刷新全部点，`mode: pull` 可切；急停前可 pause |
+| `policy/` | 四类规则、短路判定、fail-closed | 确认 token 已改为单次使用；`watch_points()` 提供互锁条件点 |
+| `gateway.py` | 单点/批量写、回读、confirm、急停 | 审计降级时回执 `audit_ok=False`；场景层缺正式测试 |
+| `skills/` | 5 个内置 Skill + `set_scene` | 场景走 `write_many`，尽力而为 + 如实报告；缺正式测试 |
+| `agent/` | 循环、会话、Anthropic + OpenAI 兼容 + Echo | 待确认操作走会话侧通道，token 不进 tool_result；缺脚本化 LLM 测试 |
+| `audit.py` | 内存 + JSONL 落盘 | 异步写、32MB 轮转留 10 份、打开/队列/写失败均标 degraded |
+| `server.py` + `web/` | HTTP API + 极简页面 | 对话、状态、急停、审计、确认、场景、虚拟设备控制；本机无鉴权 |
+| `cli.py` | 9 个子命令 | `models`、`serve` 新增；`audit` 仍只读内存 |
+| 工程基线 | git 提交 `dd3a32b` / `a805b9c` / 框架批次 | 新模块尚无正式测试；全量 mypy 仍有历史错误 |
 
 **当前一键验证结果**
 
 ```
 .venv/Scripts/python -m pytest -q                57 passed
 .venv/Scripts/python -m ruff check src tests     All checks passed
-.venv/Scripts/python -m mypy src/switchboard/transport/   6 files, no issues
+.venv/Scripts/python -m mypy <改动模块>          no issues
 .venv/Scripts/switchboard.exe selftest           7/7 通过
 ```
+
+**已手工走通（不是推断）**
+
+- OpenAI 假网关两轮：tools 转换 → `set_switch` → tool_result 回灌 → 最终答复
+- `set_scene home`：3/3 applied，影子状态 relay_1/relay_2=开、dim_1=60
+- 确认 token：单次生效，重放 rejected；tool_result 中不含 token
+- 审计：两次 selftest 文件从 11 行增到 22 行；路径不可写时写入仍 applied、`audit_ok=False`
+- Web：`serve` 启动后 `/`、`/api/state`、`/api/scenes/home`、`/api/estop`、
+  `/api/mock/*`、`/api/audit` 全部通过；页面在 1440×1000 下三区完整可见
 
 ---
 

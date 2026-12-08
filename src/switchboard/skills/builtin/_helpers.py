@@ -34,8 +34,7 @@ def summarize_receipts(
         if receipt.status is ReceiptStatus.APPLIED:
             parts.append(f"{head}：成功，回读 {describe_value(receipt.final)}")
         elif receipt.status is ReceiptStatus.CONFIRM_PENDING:
-            token = receipt.decision.confirm_token if receipt.decision else None
-            parts.append(f"{head}：需要二次确认（token={token}）")
+            parts.append(f"{head}：需要二次确认（请在操作界面确认）")
         elif receipt.status is ReceiptStatus.VERIFY_MISMATCH:
             parts.append(f"{head}：执行后回读不一致 —— {receipt.detail}")
         elif receipt.status is ReceiptStatus.REJECTED:

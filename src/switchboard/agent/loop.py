@@ -23,7 +23,13 @@ from switchboard.agent.llm import LLMClient
 from switchboard.devices.registry import DeviceRegistry
 from switchboard.devices.resolver import DeviceResolver
 from switchboard.gateway import CommandGateway
-from switchboard.models import SkillResult
+from switchboard.models import (
+    DeviceCommand,
+    PendingConfirmation,
+    ReceiptStatus,
+    SceneConfig,
+    SkillResult,
+)
 from switchboard.skills.base import SkillContext
 from switchboard.skills.registry import SkillRegistry
 from switchboard.state.shadow import ShadowState
@@ -42,9 +48,11 @@ class TurnDeps:
     gateway: CommandGateway
     shadow: ShadowState
     system_prompt: str
+    scenes: SceneConfig = field(default_factory=SceneConfig)
     session_id: str = "local"
     max_steps: int = MAX_STEPS
     transcript: list[dict[str, Any]] = field(default_factory=list)
+    pending: list[PendingConfirmation] = field(default_factory=list)
 
 
 async def run_turn(deps: TurnDeps, user_text: str) -> str:
@@ -98,6 +106,7 @@ async def _dispatch(call: Any, deps: TurnDeps) -> dict[str, Any]:
         shadow=deps.shadow,
         registry=deps.registry,
         resolver=deps.resolver,
+        scenes=deps.scenes,
         session_id=deps.session_id,
     )
 
@@ -106,7 +115,39 @@ async def _dispatch(call: Any, deps: TurnDeps) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - 工具内部异常不能击穿循环
         return _error(call.id, f"工具执行异常：{type(exc).__name__}: {exc}")
 
+    _collect_pending(result, ctx, deps)
     return _result(call.id, result)
+
+
+def _collect_pending(result: SkillResult, ctx: SkillContext, deps: TurnDeps) -> None:
+    """把待确认回执收进会话侧通道。
+
+    这些信息**不会**进 tool_result：模型看不到 token，也就不可能自己确认。
+    """
+    seen = {item.token for item in deps.pending}
+    for receipt in result.receipts:
+        if receipt.status is not ReceiptStatus.CONFIRM_PENDING:
+            continue
+        decision = receipt.decision
+        token = decision.confirm_token if decision is not None else None
+        if not token or token in seen:
+            continue
+        command = DeviceCommand(
+            device_id=receipt.device_id,
+            point=receipt.point,
+            value=receipt.requested,
+            actor=ctx.actor,
+            reason=f"人工确认：{decision.reason if decision else ''}",
+        )
+        deps.pending.append(
+            PendingConfirmation(
+                token=token,
+                command=command,
+                rule_id=decision.rule_id if decision else None,
+                reason=decision.reason if decision else "",
+            )
+        )
+        seen.add(token)
 
 
 def _result(tool_use_id: str, result: SkillResult) -> dict[str, Any]:

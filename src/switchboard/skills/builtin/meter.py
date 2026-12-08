@@ -30,17 +30,24 @@ class ListDevicesSkill(Skill):
             f"（{len(device.profile.points)} 个点，{device.profile.transport.describe()}）"
             for device in ctx.registry.all()
         ]
+        scene_lines = [
+            f"- {name}  {scene.label or name}：{scene.description or '无描述'}"
+            for name, scene in sorted(ctx.scenes.scenes.items())
+        ]
         summary = (
             "## 设备\n"
             + "\n".join(device_lines)
             + "\n\n## 信号\n"
             + ctx.resolver.catalog()
+            + "\n\n## 场景\n"
+            + ("\n".join(scene_lines) if scene_lines else "（未配置场景）")
         )
         return SkillResult.success(
             summary,
             data={
                 "devices": ctx.registry.ids(),
                 "signals": ctx.resolver.names(),
+                "scenes": ctx.scenes.names(),
             },
         )
 

@@ -94,7 +94,10 @@ switchboard/
 │   │   ├── relay_board_8ch.yaml    # 8 路继电器板
 │   │   └── energy_meter.yaml       # 三相电表
 │   ├── signals.yaml                # 信号别名表：模型说的名字 → (设备, 点)
-│   └── policy.yaml                 # 量程 / 互锁 / 频率 / 确认规则
+│   ├── policy.yaml                 # 量程 / 互锁 / 频率 / 确认规则
+│   ├── scenes.yaml                 # 场景：一组信号 → 目标值
+│   ├── llm.yaml                    # 模型提供方（key 只从环境变量读）
+│   └── runtime.yaml                # 状态刷新 / 审计 / Web 监听
 ├── docs/
 │   ├── architecture.md             # 分层、时序、扩展点
 │   ├── harness-plan.md             # 搭建计划：里程碑、任务、测试矩阵、风险
@@ -105,7 +108,9 @@ switchboard/
 │   ├── models.py                   # 全部核心 pydantic 模型
 │   ├── errors.py
 │   ├── config.py                   # YAML 装载与校验
+│   ├── settings.py                 # llm.yaml / runtime.yaml 模型与装载
 │   ├── gateway.py                  # ★ CommandGateway
+│   ├── server.py                   # HTTP API + 静态页面托管
 │   ├── transport/
 │   │   ├── base.py                 # Transport 协议 + 只认裸寄存器的边界
 │   │   ├── mock.py                 # 内存实现（测试与离线演示用）
@@ -118,7 +123,8 @@ switchboard/
 │   │   ├── resolver.py             # 信号别名 → (设备, 点)，白名单
 │   │   └── registry.py
 │   ├── state/
-│   │   └── shadow.py
+│   │   ├── shadow.py
+│   │   └── poller.py               # 后台按周期刷新影子状态
 │   ├── policy/
 │   │   ├── engine.py
 │   │   └── audit.py
@@ -128,12 +134,16 @@ switchboard/
 │   │   └── builtin/
 │   │       ├── switch.py
 │   │       ├── meter.py
+│   │       ├── scene.py
 │   │       └── emergency.py
 │   ├── agent/
 │   │   ├── llm.py                  # LLMClient 协议 + Anthropic 实现
+│   │   ├── openai_compat.py        # OpenAI 兼容适配器（多厂商）
+│   │   ├── factory.py              # 按 llm.yaml 构造客户端
 │   │   ├── context.py
 │   │   ├── session.py
 │   │   └── loop.py
+│   ├── web/                        # 极简单页（无构建链）
 │   └── cli.py
 └── tests/
 ```
@@ -143,7 +153,7 @@ switchboard/
 ## 快速开始
 
 ```powershell
-pip install -e ".[dev,modbus,llm]"
+pip install -e ".[dev,modbus,llm-openai,http]"
 ```
 
 离线跑通一次控制（Mock 传输层，不接硬件）：
@@ -153,6 +163,8 @@ switchboard devices
 switchboard read relay_board_1 relay_3
 switchboard set relay_board_1 relay_3 on
 switchboard selftest
+switchboard models                  # 查看已配置的模型提供方
+switchboard serve                   # Web 界面，默认 http://127.0.0.1:8080/
 ```
 
 接真实硬件时，把 `config/devices/*.yaml` 里的 `transport` 段改成实际地址即可，
@@ -208,12 +220,15 @@ if receipt.status != "applied":
 
 ---
 
-## 本轮边界
+## 当前边界
 
-已经落地并且跑通的：核心模型、设备档案编解码、Mock 传输层、真实 Modbus
-TCP/RTU 传输层（pymodbus 3.x，含串口总线复用与错误归一化）、策略引擎与四类规则、
-`CommandGateway`（含回读校验、确认 token、急停路径）、全部内置 Skill、
-Agent 循环与工具分发、示例配置、CLI 七个子命令。
+已经落地并且跑通的：核心模型、设备档案编解码、Mock / Modbus TCP / RTU 传输层、
+策略引擎与四类规则、`CommandGateway`（回读校验、确认 token 单次使用、急停路径）、
+全部内置 Skill（含 `set_scene`）、Agent 循环与工具分发、多厂商 LLM 适配
+（OpenAI 兼容 + Anthropic，按 `config/llm.yaml` 切换）、后台状态刷新
+（默认 poll 1s，可切 pull）、审计 JSONL 落盘（轮转与降级标记）、
+HTTP API + 极简 Web（对话、设备状态、急停、审计、确认弹窗、场景按钮、
+虚拟设备初值与故障注入）、CLI 九个子命令。
 
 `switchboard selftest` 覆盖 7 个环节：初始读取、写后回读、越界拒绝、
 跨设备缩放读数、互锁拦截、急停、审计完整性——当前 7/7 通过；`tests/` 57 项全绿。
@@ -222,8 +237,10 @@ Modbus TCP 已用进程内 pymodbus 从站做过回环验证：连接、写入�
 量程拒绝、变位频率拒绝全部走通。RTU 的帧收发与总线复用有单元测试覆盖，
 但尚未在真实串口/RS-485 总线上联调。
 
-**还没有实现**（按 `docs/architecture.md` 的优先级顺序填）：
+**还没有实现**：
 
-1. `set_scene` 组合场景 Skill（整组命令一次交给 `gateway.write_many()`）
-2. 互锁规则的状态订阅（当前按需读取影子状态）
-3. 审计日志的持久化后端（当前是内存环形缓冲）
+1. 新模块的正式测试矩阵（框架优先，测试后置）
+2. 真实厂商的模型冒烟（需要对应 key；目前用 echo 与假网关验证协议）
+3. `word_order` 与真实 RTU 现场联调
+4. 策略热更新（当前改 `policy.yaml` 需重启）
+
