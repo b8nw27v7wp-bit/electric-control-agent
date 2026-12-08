@@ -117,6 +117,10 @@ RTU 的写同样走 `CommandGateway`；读失败会重连并重试，写命令**
 
 ```powershell
 switchboard read energy_meter power_total --raw --config config
+
+# 已知工程值时，让脚本判定 big / little
+python scripts/word_order_probe.py --config config `
+    --point energy_meter.power_total --expect 3.2
 ```
 
 - 原始字与手册一致、工程值不对 → 查 `scale` / `offset`。

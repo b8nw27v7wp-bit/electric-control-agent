@@ -209,3 +209,22 @@ Day 5  验收记录、遗留项、回滚与运维交接
 
 P0.1 解除条件：配置任一支持 tools 的 provider key（推荐 DeepSeek / 通义 / OpenAI），
 然后按 P0.1 记录日期、provider/model、工具调用序列与回读结果。
+
+### P1 离线准备（2026-12-08）
+
+| 项目 | 状态 | 证据 |
+|---|---|---|
+| P1 执行清单 | 完成 | [`docs/p1-checklist.md`](p1-checklist.md)（P1.1–P1.6 逐项命令、通过标准、证据命名） |
+| 字序核对工具 | 完成 | `scripts/word_order_probe.py`；`tests/test_word_order_probe.py` 6 项 |
+| 流程 mock 演练 | 完成 | [`docs/field/p1-rehearsal-mock.md`](field/p1-rehearsal-mock.md)；`docs/field/evidence/` |
+| P1.1–P1.6 现场任务 | **待硬件** | 现场证据缺失，不得标记完成 |
+
+现场开始前需要提供：
+
+1. 设备型号与传输方式（TCP `host:port` / RTU `COMx` + 串口参数）。
+2. `unit_id` 与点表（手册编号、kind、dtype、scale、是否 32 位）。
+3. 安全测试点与现场配合人。
+4. 是否多主站（PLC 是否写同一批寄存器）。
+5. 允许的现场窗口。
+
+在硬件与参数到位前，P1.1–P1.6 保持未关闭；mock 演练结果不用于验收。

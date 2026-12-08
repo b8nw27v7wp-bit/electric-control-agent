@@ -266,10 +266,14 @@ HTTP API + 极简 Web（对话、设备状态、急停、审计、确认弹窗�
 核对地址基准与工程值，`--write` 的写入一律经 `CommandGateway` 且强制写后回读，
 `--estop` 可选，报告支持文本与 `--json`；尚未在真机运行。
 
+`scripts/word_order_probe.py` 用于现场字序核对：只读一个 32 位点，按 big / little
+分别解码，与已知工程值比对后给出建议；P1 执行清单见
+[`docs/p1-checklist.md`](docs/p1-checklist.md)。
+
 `switchboard selftest` 覆盖 8 个环节：初始读取、写后回读、越界拒绝、
 跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性——当前 8/8 通过；
-`tests/` 136 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
-非独占告警用例、`hardware_check.py` 的只读/期望值/写入急停/little 字序回归），
+`tests/` 162 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
+非独占告警用例、`hardware_check.py` 与 `word_order_probe.py` 的现场工具回归），
 `scripts/check.py --full` 一条命令跑完 pytest → ruff → mypy → selftest。
 
 Modbus TCP 已用进程内 pymodbus 从站做过回环验证：连接、写入、回读校验、

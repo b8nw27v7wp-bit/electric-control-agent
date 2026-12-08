@@ -1,0 +1,26 @@
+{
+  "device": "energy_meter",
+  "point": "power_total",
+  "address": 100,
+  "kind": "holding_register",
+  "dtype": "float32",
+  "unit": "kW",
+  "raw": [
+    16460,
+    52429
+  ],
+  "raw_hex": "0x404C 0xCCCD",
+  "read_at": "2026-12-08T06:22:36.087743+00:00",
+  "quality": "good",
+  "profile_word_order": "big",
+  "decoded": {
+    "big": 3.200000047683716,
+    "little": -107610720.0
+  },
+  "expected": 3.2,
+  "matches": {
+    "big": true,
+    "little": false
+  },
+  "recommended": "big"
+}
