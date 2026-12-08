@@ -63,9 +63,9 @@ python scripts/archive_release.py --include-audit
 可选的 `audit/*.jsonl` 与 `dist/` 构建产物，以及 `manifest.json`（git 提交/描述、
 每个文件的 SHA256 与大小）。
 
-演练结果：37 个文件，git 描述 `v0.9.0-m6-offline-8-gc58081a`，
-manifest 与文件清单一致。归档 zip 在 `dist/`（git 忽略），manifest 格式由
-`tests/test_p3_delivery.py` 回归。
+演练结果：43 个文件（含 `audit/` 样例与 `dist/` 构建产物），zip 约 383 KiB；
+manifest 记录归档时的 git describe、分支与每个文件的 SHA256，与清单一致。
+归档 zip 在 `dist/`（git 忽略），manifest 格式由 `tests/test_p3_delivery.py` 回归。
 
 ## 5. 未覆盖
 
