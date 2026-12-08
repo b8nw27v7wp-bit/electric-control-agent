@@ -212,6 +212,7 @@ class ReceiptStatus(StrEnum):
     REJECTED = "rejected"
     CONFIRM_PENDING = "confirm_pending"
     VERIFY_MISMATCH = "verify_mismatch"
+    UNVERIFIED = "unverified"
     FAILED = "failed"
 
 

@@ -52,7 +52,8 @@ button, input, select {
 
 .controls { display: flex; align-items: center; gap: 12px; }
 .field { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
-.field select {
+.field select,
+.field input {
   border: 1px solid var(--line);
   background: var(--panel);
   border-radius: 8px;
@@ -234,7 +235,7 @@ button.ghost:hover { background: var(--soft); color: var(--text); }
 .audit-row .why { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status-applied { color: var(--good); }
 .status-rejected, .status-verify_mismatch, .status-failed { color: var(--bad); }
-.status-confirm_pending { color: var(--warn); }
+.status-unverified, .status-confirm_pending { color: var(--warn); }
 
 .modal {
   position: fixed;

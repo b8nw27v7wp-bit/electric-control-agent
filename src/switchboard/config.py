@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,10 @@ DEVICES_DIRNAME = "devices"
 POLICY_FILENAME = "policy.yaml"
 SIGNALS_FILENAME = "signals.yaml"
 SCENES_FILENAME = "scenes.yaml"
+
+#: 确认 token 的签名密钥环境变量。设置后，同一密钥的多个进程（CLI `set` 与
+#: `set --confirm`）可以互相校验 token；不设置则每个进程随机生成，进程退出即失效。
+CONFIRM_SECRET_ENV = "SWITCHBOARD_CONFIRM_SECRET"
 
 logger = logging.getLogger(__name__)
 
@@ -252,7 +257,12 @@ def build_runtime(
     resolver = load_signals(root / SIGNALS_FILENAME, registry)
     scenes = load_scenes(root / SCENES_FILENAME)
     validate_scenes(scenes, resolver)
-    policy = PolicyEngine(policy_config, registry)
+    secret_text = os.environ.get(CONFIRM_SECRET_ENV)
+    policy = PolicyEngine(
+        policy_config,
+        registry,
+        secret=secret_text.encode("utf-8") if secret_text else None,
+    )
     shadow = ShadowState()
 
     audit_settings = runtime_settings.audit

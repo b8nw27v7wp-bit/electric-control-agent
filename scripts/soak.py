@@ -168,8 +168,10 @@ async def _run(args: argparse.Namespace) -> int:
 
     records, problems = _audit_stats(audit_path)
     audit_files = 1 + len(list(audit_path.parent.glob(f"{audit_path.stem}-*{audit_path.suffix}")))
-    failed = receipts.get(ReceiptStatus.FAILED.value, 0) + receipts.get(
-        ReceiptStatus.VERIFY_MISMATCH.value, 0
+    failed = (
+        receipts.get(ReceiptStatus.FAILED.value, 0)
+        + receipts.get(ReceiptStatus.VERIFY_MISMATCH.value, 0)
+        + receipts.get(ReceiptStatus.UNVERIFIED.value, 0)
     )
     ok = not leaked and not problems and not runtime.audit.degraded and failed == 0
 

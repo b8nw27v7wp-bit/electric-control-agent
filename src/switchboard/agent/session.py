@@ -63,6 +63,12 @@ class AgentSession:
         self.messages.clear()
         self._pending.clear()
 
+    async def aclose(self) -> None:
+        """释放模型客户端等外部资源。可重复调用；客户端没有 `aclose` 时是空操作。"""
+        close = getattr(self._deps.llm, "aclose", None)
+        if close is not None:
+            await close()
+
     async def send(self, text: str) -> str:
         """处理一次用户输入。
 

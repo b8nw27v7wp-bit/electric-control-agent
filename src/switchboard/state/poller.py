@@ -26,6 +26,9 @@ if TYPE_CHECKING:
 
 PointKey = tuple[str, str]
 
+#: 单台设备持续读失败时的最大退避（秒）。掉线的设备不应该拖慢每个 tick。
+_BACKOFF_MAX_S = 60.0
+
 logger = logging.getLogger(__name__)
 
 
@@ -51,6 +54,9 @@ class StatePoller:
         self._stopping = asyncio.Event()
         self._paused = False
         self._consecutive_error_ticks = 0
+        #: 每台设备的连续失败周期数与下次允许重试的时刻（loop.time）。
+        self._failures: dict[str, int] = {}
+        self._next_attempt: dict[str, float] = {}
         self.ticks = 0
 
     # -- 元信息 ------------------------------------------------------------ #
@@ -112,19 +118,46 @@ class StatePoller:
         if self._paused:
             return
         self.ticks += 1
+        now = asyncio.get_running_loop().time()
         errored = 0
         last_error: Exception | None = None
+        device_errors: dict[str, int] = {}
+        device_seen: dict[str, int] = {}
+
         for device_id, point in self._points:
             if self._paused:
                 return
+            if self._next_attempt.get(device_id, 0.0) > now:
+                continue
+            device_seen[device_id] = device_seen.get(device_id, 0) + 1
             try:
                 reading = await self._gateway.read(device_id, point)
             except Exception as exc:  # noqa: BLE001 - 单点配置错误不能打死轮询
                 errored += 1
                 last_error = exc
+                device_errors[device_id] = device_errors.get(device_id, 0) + 1
                 continue
             if reading.quality is Quality.ERROR:
                 errored += 1
+                device_errors[device_id] = device_errors.get(device_id, 0) + 1
+
+        # 按设备退避：连续失败的设备从第 max_consecutive_errors 个周期起
+        # 指数拉长重试间隔，避免掉线设备把每个 tick 都拖到超时。
+        for device_id in device_seen:
+            if device_errors.get(device_id, 0):
+                streak = self._failures.get(device_id, 0) + 1
+                self._failures[device_id] = streak
+                if streak >= self._max_errors:
+                    factor = 2 ** (streak - self._max_errors + 1)
+                    backoff = min(self._interval * factor, _BACKOFF_MAX_S)
+                    self._next_attempt[device_id] = now + backoff
+            else:
+                self._failures.pop(device_id, None)
+                self._next_attempt.pop(device_id, None)
+
+        if not device_seen:
+            # 整轮都在退避：这一轮没有拿到新证据，不能把「连续失败」计数清零
+            return
 
         if errored:
             self._consecutive_error_ticks += 1

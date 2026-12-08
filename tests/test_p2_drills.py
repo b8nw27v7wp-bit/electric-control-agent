@@ -156,5 +156,5 @@ def test_cli_estop_opens_every_writable_output(tmp_path) -> None:
     proc = run(["-m", "switchboard.cli", "stop", "--config", str(config_dir)])
 
     assert proc.returncode == 0, proc.stderr
-    assert "共 8 个回路，成功 8 个" in proc.stdout
-    assert proc.stdout.count("已执行") == 8
+    assert "共 9 个回路，成功 9 个" in proc.stdout
+    assert proc.stdout.count("已执行") == 9

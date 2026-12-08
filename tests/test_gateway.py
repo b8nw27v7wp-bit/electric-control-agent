@@ -10,7 +10,8 @@ from support import (
     make_rig,
 )
 
-from switchboard.models import ReceiptStatus
+from switchboard.errors import TransportError
+from switchboard.models import PointKind, PointReading, Quality, ReceiptStatus
 from switchboard.policy.engine import PolicyConfig
 from switchboard.skills.base import SkillContext
 from switchboard.skills.builtin.emergency import EmergencyStopSkill
@@ -121,7 +122,10 @@ async def test_emergency_stop_skips_readonly_points() -> None:
 
     receipts = await gateway.emergency_stop(actor="estop")
 
-    assert {r.point for r in receipts} == {"r1", "r2"}
+    # 可写位点与可写模拟量都纳入急停；只读的 gate 不在内
+    assert {r.point for r in receipts} == {"r1", "r2", "dim"}
+    dim = next(r for r in receipts if r.point == "dim")
+    assert dim.final == 0, "模拟量输出回到安全值（下限）"
 
 
 async def test_confirm_token_roundtrip() -> None:
@@ -205,3 +209,150 @@ async def test_emergency_stop_skips_interlock() -> None:
     assert all(r.status is ReceiptStatus.APPLIED for r in receipts)
     r1 = next(r for r in receipts if r.point == "r1")
     assert r1.final is False, "互锁条件成立时急停仍要真的断开回路"
+
+
+# --------------------------------------------------------------------------- #
+# 确认后复核（P1.1）
+# --------------------------------------------------------------------------- #
+
+
+def _confirm_and_interlock_config() -> PolicyConfig:
+    return PolicyConfig.model_validate(
+        {
+            "confirm_threshold": "low",
+            "rules": [
+                {
+                    "id": "IL-gate",
+                    "type": "interlock",
+                    "when": {"device": "board", "point": "gate", "equals": True},
+                    "deny": {"device": "board", "points": ["r1"]},
+                    "reason": "总闸闭合",
+                }
+            ],
+        }
+    )
+
+
+async def test_confirm_rechecks_interlock_after_state_change() -> None:
+    """签发 token 之后总闸闭合：确认不能再按旧判定放行。"""
+    profile = {
+        **PROFILE,
+        "transport": {
+            **PROFILE["transport"],
+            "initial": {"r1": False, "r2": False, "gate": False},
+        },
+    }
+    gateway, registry, factory = make_rig(
+        _confirm_and_interlock_config(), profile=profile
+    )
+    await registry.connect_all()
+    await gateway.read("board", "gate")  # 总闸断开，互锁不成立
+
+    pending = await gateway.write(command("r1", True))
+    assert pending.status is ReceiptStatus.CONFIRM_PENDING
+    assert pending.decision is not None
+    token = pending.decision.confirm_token
+    assert token
+
+    # 签发之后世界变了：另一个主站/人把总闸合上
+    factory.created[0].seed_words(PointKind.COIL, 5, [1])
+    await gateway.read("board", "gate")
+
+    blocked = await gateway.confirm(command("r1", True), token)
+
+    assert blocked.status is ReceiptStatus.REJECTED
+    assert blocked.decision is not None
+    assert blocked.decision.rule_id == "IL-gate"
+    assert "复核" in blocked.detail
+    assert factory.created[0].write_log == [], "复核未通过时一条命令都不能下发"
+
+
+async def test_confirm_keeps_rule_id_for_audit() -> None:
+    gateway, registry, _ = make_rig(PolicyConfig.model_validate({"confirm_threshold": "low"}))
+    await registry.connect_all()
+
+    pending = await gateway.write(command("r1", True))
+    assert pending.decision is not None and pending.decision.confirm_token
+    applied = await gateway.confirm(command("r1", True), pending.decision.confirm_token)
+
+    assert applied.status is ReceiptStatus.APPLIED
+    assert applied.decision is not None
+    assert applied.decision.rule_id == "risk_threshold"
+    assert gateway.audit.recent()[-1].rule_id == "risk_threshold", (
+        "确认后的审计仍要能回答「被哪条规则要求确认」"
+    )
+
+
+# --------------------------------------------------------------------------- #
+# 急停与设备状态（P1.2）
+# --------------------------------------------------------------------------- #
+
+
+async def test_emergency_stop_attempts_write_when_state_is_error() -> None:
+    """读数异常不是急停拒绝下发的理由：应当尽力下发，再如实报告结果。"""
+    gateway, registry, factory = make_rig()
+    await registry.connect_all()
+    for point in ("r1", "r2"):
+        gateway.shadow.update(
+            PointReading(device_id="board", point=point, value=False, quality=Quality.ERROR)
+        )
+
+    receipts = await gateway.emergency_stop(actor="estop")
+
+    assert receipts
+    assert all(r.status is ReceiptStatus.APPLIED for r in receipts)
+    assert len(factory.created[0].write_log) == len(receipts)
+
+
+async def test_emergency_stop_offline_reports_failed_not_rejected() -> None:
+    gateway, registry, factory = make_rig()
+    await registry.connect_all()
+    factory.created[0].offline = True
+
+    receipts = await gateway.emergency_stop(actor="estop")
+
+    assert receipts
+    assert all(r.status is ReceiptStatus.FAILED for r in receipts)
+    assert all(r.decision is not None and r.decision.allowed for r in receipts)
+
+
+# --------------------------------------------------------------------------- #
+# 批量重复点（P1.3）
+# --------------------------------------------------------------------------- #
+
+
+async def test_batch_rejects_duplicate_point() -> None:
+    gateway, registry, factory = make_rig()
+    await registry.connect_all()
+
+    receipts = await gateway.write_many([command("r1", True), command("r1", False)])
+
+    assert receipts[0].status is ReceiptStatus.APPLIED
+    assert receipts[1].status is ReceiptStatus.REJECTED
+    assert receipts[1].decision is not None
+    assert receipts[1].decision.rule_id == "duplicate_point"
+    assert len(factory.created[0].write_log) == 1, "重复命令不能真的下发第二次"
+
+
+# --------------------------------------------------------------------------- #
+# 回读失败语义（P1.4）
+# --------------------------------------------------------------------------- #
+
+
+async def test_readback_failure_is_unverified(monkeypatch) -> None:
+    gateway, registry, _ = make_rig()
+    await registry.connect_all()
+    device = registry.get("board")
+
+    async def boom(point: str) -> PointReading:
+        raise TransportError("总线超时")
+
+    monkeypatch.setattr(device, "read_point", boom)
+
+    receipt = await gateway.write(command("r1", True))
+
+    assert receipt.status is ReceiptStatus.UNVERIFIED
+    assert receipt.ok is False, "没有回读证据不能算成功"
+    assert receipt.verified is None
+    assert "回读失败" in receipt.detail
+    assert gateway.audit.recent()[-1].status is ReceiptStatus.UNVERIFIED

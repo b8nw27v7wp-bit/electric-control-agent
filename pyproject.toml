@@ -27,6 +27,8 @@ dev = [
     "pytest-asyncio>=0.23",
     "mypy>=1.10",
     "ruff>=0.4",
+    # mypy strict 会分析 `import yaml`；缺 stubs 时干净环境的质量门会失败
+    "types-PyYAML>=6.0",
 ]
 
 [project.scripts]

@@ -78,6 +78,18 @@ class PointSpec(BaseModel):
     min_value: float | None = None
     max_value: float | None = None
 
+    emergency_value: PointValue | None = Field(
+        default=None,
+        description=(
+            "急停时写入的目标值。留空按类型取安全值：开关点 False，"
+            "模拟量取 min_value（未配置则 0）"
+        ),
+    )
+    emergency_stop: bool = Field(
+        default=True,
+        description="是否纳入急停范围。false 表示急停不碰这个点（如保持型设定值）",
+    )
+
     stale_after: timedelta = Field(default=timedelta(seconds=5))
     min_interval: timedelta = Field(
         default=MIN_INTERVAL_FLOOR,
@@ -118,6 +130,27 @@ class PointSpec(BaseModel):
         if self.kind.is_bit and (self.min_value is not None or self.max_value is not None):
             # 位点的量程就是 {False, True}，显式量程只会造成困惑
             raise ValueError(f"{self.name}: 位区点不支持 min_value / max_value")
+        if self.emergency_value is not None:
+            if self.kind.is_bit != isinstance(self.emergency_value, bool):
+                expected = "bool" if self.kind.is_bit else "数值"
+                raise ValueError(
+                    f"{self.name}: emergency_value 必须是 {expected}，"
+                    f"收到 {self.emergency_value!r}"
+                )
+            if not self.kind.is_bit:
+                numeric = float(self.emergency_value)
+                if self.min_value is not None and numeric < self.min_value:
+                    raise ValueError(
+                        f"{self.name}: emergency_value({numeric}) 低于下限 {self.min_value}"
+                    )
+                if self.max_value is not None and numeric > self.max_value:
+                    raise ValueError(
+                        f"{self.name}: emergency_value({numeric}) 高于上限 {self.max_value}"
+                    )
+        if not self.emergency_stop and self.emergency_value is not None:
+            raise ValueError(
+                f"{self.name}: emergency_stop=false 时不应配置 emergency_value"
+            )
         return self
 
     # -- 派生属性 ---------------------------------------------------------- #
@@ -132,6 +165,19 @@ class PointSpec(BaseModel):
         if self.writable is None:
             return self.kind.default_writable
         return self.writable
+
+    @property
+    def emergency_safe_value(self) -> PointValue:
+        """急停时该点应写入的值。
+
+        优先级：显式 `emergency_value` > 开关点 False > 模拟量 `min_value` > 0。
+        取 `min_value` 而不是 0，是为了避免把"下限非 0"的设定值写成越界值。
+        """
+        if self.emergency_value is not None:
+            return self.emergency_value
+        if self.kind.is_bit:
+            return False
+        return self.min_value if self.min_value is not None else 0
 
     @property
     def occupied(self) -> tuple[int, int]:

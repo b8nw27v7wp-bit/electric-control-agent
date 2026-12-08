@@ -102,6 +102,8 @@ points:
     min_interval: 500ms      # 可选；同点两次写的最小间隔
     min_value: 0             # 可选；写入前量程检查
     max_value: 100
+    emergency_value: 0       # 可选；急停时写入的值，必须在量程内
+    emergency_stop: true     # 可选；false 表示急停不碰这个点（默认 true）
     stale_after: 5s          # 可选；默认 5s
     scale: 1.0               # 可选；工程值 = raw * scale + offset
     offset: 0.0
@@ -219,4 +221,19 @@ points:
 - `dtype: bool` 配寄存器 kind
 - `scale == 0`
 - `min_interval` 小于 100ms（低于继电器机械寿命保护下限）
+- `emergency_value` 类型与点不符（位点要 bool，寄存器点要数值）
+- `emergency_value` 超出 `min_value` / `max_value`
+- `emergency_stop: false` 却配置了 `emergency_value`
 - `word_order` 不是 `big` / `little`
+
+### 急停安全值
+
+`CommandGateway.emergency_stop()` 会把**全部可写输出**推到安全状态：
+
+| 点类型 | 未配置 `emergency_value` 时 |
+|---|---|
+| 开关位点（coil） | `false`（断开） |
+| 模拟量（holding_register） | `min_value`；未配置则 `0` |
+
+需要特殊语义时显式写 `emergency_value`（如保持型设定值要求回到某个非 0 下限）；
+确实不应被急停触碰的点写 `emergency_stop: false`。

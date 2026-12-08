@@ -195,7 +195,7 @@ async def _run(args: argparse.Namespace) -> int:
                 actor="hardware_check",
                 reason="hardware_check 现场验收写入",
             ),
-            risk=RiskLevel.LOW,
+            risk=RiskLevel[args.risk.upper()],
         )
         writes.append(receipt.model_dump(mode="json"))
         check(
@@ -311,6 +311,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="DEVICE.POINT=VALUE",
         help="验收写入一个点（显式给出才会写）",
+    )
+    parser.add_argument(
+        "--risk",
+        choices=["low", "medium", "high"],
+        default="low",
+        help="--write 的风险等级，影响确认规则（默认 low）",
     )
     parser.add_argument(
         "--estop", action="store_true", help="写完后执行急停（显式给出才会断输出）"

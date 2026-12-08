@@ -6,7 +6,7 @@
 它只通过确定性入口调用：
 
     CLI     switchboard stop [--device X]
-    HTTP    POST /estop
+    HTTP    POST /api/estop
     外部    急停按钮直连（不经本系统）
 
 放在 skills 包里的唯一目的是复用统一的回执与摘要逻辑，
@@ -25,14 +25,14 @@ from switchboard.skills.builtin._helpers import summarize_receipts
 class EmergencyStopArgs(BaseModel):
     device_id: str | None = Field(
         default=None,
-        description="只停这台设备；留空表示停全部可写输出",
+        description="只停这台设备；留空表示停全部可写开关位点",
     )
     reason: str = Field(default="急停", description="触发原因，进审计日志")
 
 
 class EmergencyStopSkill(Skill[EmergencyStopArgs]):
     name = "emergency_stop"
-    description = "断开全部可写输出。仅限确定性入口调用，不对模型开放。"
+    description = "断开全部可写开关位点。仅限确定性入口调用，不对模型开放。"
     risk = RiskLevel.HIGH
     args_model = EmergencyStopArgs
 

@@ -41,6 +41,16 @@ from switchboard.transport.mock import MockTransport
 
 WEB_DIR = Path(__file__).parent / "web"
 
+#: 同时保留的会话上限。超出的按插入顺序淘汰，并关闭其模型客户端。
+MAX_SESSIONS = 32
+
+#: 这些地址视为本机；其余地址一律要求 token。只认字面值，不做 DNS 解析。
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def _is_loopback(host: str) -> bool:
+    return host in _LOOPBACK_HOSTS
+
 
 # --------------------------------------------------------------------------- #
 # 会话
@@ -142,23 +152,41 @@ def _reading(data: Any) -> dict[str, Any] | None:
 # --------------------------------------------------------------------------- #
 
 
-def create_app(runtime: Runtime, llm_config: LLMConfig) -> FastAPI:
+def create_app(
+    runtime: Runtime,
+    llm_config: LLMConfig,
+    *,
+    bind: str | None = None,
+) -> FastAPI:
+    """构造 ASGI 应用。
+
+    `bind` 是**实际**监听地址（CLI 的 `--host` 可能覆盖 `runtime.yaml` 的 `server.bind`）。
+    鉴权与启动检查都以它为准——否则 `--host 0.0.0.0` 会在配置仍写 `127.0.0.1` 时
+    把服务暴露到局域网却完全不鉴权。
+    """
+    effective_bind = bind or runtime.settings.server.bind
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         server = runtime.settings.server
-        if not server.is_loopback and not os.environ.get(server.token_env):
+        if not _is_loopback(effective_bind) and not os.environ.get(server.token_env):
             raise RuntimeError(
-                f"bind={server.bind} 不是本机地址，必须设置环境变量 {server.token_env}"
+                f"bind={effective_bind} 不是本机地址，"
+                f"必须设置环境变量 {server.token_env}"
             )
         await runtime.start()
         try:
             yield
         finally:
+            for state in list(app.state.sessions.values()):
+                await state.session.aclose()
+            app.state.sessions.clear()
             await runtime.stop()
 
     app = FastAPI(title="switchboard", lifespan=lifespan)
     app.state.runtime = runtime
     app.state.llm_config = llm_config
+    app.state.bind = effective_bind
     app.state.sessions = {}
     app.state.chat_lock = asyncio.Lock()
 
@@ -167,7 +195,7 @@ def create_app(runtime: Runtime, llm_config: LLMConfig) -> FastAPI:
     @app.middleware("http")
     async def _auth(request: Request, call_next: Any) -> Response:
         server = runtime.settings.server
-        if not server.is_loopback and request.url.path.startswith("/api"):
+        if not _is_loopback(effective_bind) and request.url.path.startswith("/api"):
             expected = os.environ.get(server.token_env, "")
             if not expected:
                 return JSONResponse({"detail": "服务未配置 token"}, status_code=503)
@@ -178,7 +206,14 @@ def create_app(runtime: Runtime, llm_config: LLMConfig) -> FastAPI:
 
     # -- 会话 -------------------------------------------------------------- #
 
-    def new_session(provider: str | None, model: str | None) -> SessionState:
+    async def _evict_sessions() -> None:
+        """超出上限时淘汰最旧的会话，并关闭其模型客户端（避免连接泄漏）。"""
+        while len(app.state.sessions) > MAX_SESSIONS:
+            oldest_id = next(iter(app.state.sessions))
+            oldest = app.state.sessions.pop(oldest_id)
+            await oldest.session.aclose()
+
+    async def new_session(provider: str | None, model: str | None) -> SessionState:
         name = llm_config.resolve_name(provider)
         spec = llm_config.provider(name)
         chosen = model or spec.model
@@ -194,16 +229,21 @@ def create_app(runtime: Runtime, llm_config: LLMConfig) -> FastAPI:
         )
         state = SessionState(session=session, provider=name, model=chosen)
         app.state.sessions[session.session_id] = state
+        await _evict_sessions()
         return state
 
-    def session_for(body: ChatRequest) -> tuple[SessionState, bool]:
+    async def session_for(body: ChatRequest) -> tuple[SessionState, bool]:
         current = app.state.sessions.get(body.session_id) if body.session_id else None
         switched = current is not None and (
             (body.provider is not None and body.provider != current.provider)
             or (body.model is not None and body.model != current.model)
         )
-        if current is None or switched:
-            return new_session(body.provider, body.model), current is not None
+        if current is None:
+            return await new_session(body.provider, body.model), False
+        if switched:
+            app.state.sessions.pop(current.session.session_id, None)
+            await current.session.aclose()
+            return await new_session(body.provider, body.model), True
         return current, False
 
     # -- 基础 -------------------------------------------------------------- #
@@ -330,7 +370,7 @@ def create_app(runtime: Runtime, llm_config: LLMConfig) -> FastAPI:
 
     @app.post("/api/chat")
     async def chat(body: ChatRequest) -> dict[str, Any]:
-        state_obj, reset = session_for(body)
+        state_obj, reset = await session_for(body)
         async with app.state.chat_lock:
             try:
                 reply = await state_obj.session.send(body.message)
@@ -460,8 +500,7 @@ def require_startable(runtime: Runtime, *, host: str | None = None) -> None:
     """启动前的 fail-closed 检查，供 CLI 在拉起 uvicorn 前调用。"""
     server = runtime.settings.server
     effective = host or server.bind
-    loopback = effective in {"127.0.0.1", "::1", "localhost"}
-    if not loopback and not os.environ.get(server.token_env):
+    if not _is_loopback(effective) and not os.environ.get(server.token_env):
         raise SettingsError(
             f"监听地址 {effective} 不是本机；"
             f"必须设置环境变量 {server.token_env} 才能启动"

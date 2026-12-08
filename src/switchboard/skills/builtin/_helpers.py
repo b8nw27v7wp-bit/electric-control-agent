@@ -38,6 +38,8 @@ def summarize_receipts(
         elif receipt.status is ReceiptStatus.VERIFY_MISMATCH:
             note = receipt.warning or receipt.detail
             parts.append(f"{head}：执行后回读不一致 —— {note}")
+        elif receipt.status is ReceiptStatus.UNVERIFIED:
+            parts.append(f"{head}：写入已发出但回读未校验 —— {receipt.detail}")
         elif receipt.status is ReceiptStatus.REJECTED:
             parts.append(f"{head}：被拒绝 —— {receipt.detail}")
         else:

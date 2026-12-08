@@ -7,12 +7,14 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
 from switchboard.config import build_runtime
 from switchboard.errors import SettingsError
-from switchboard.server import create_app, require_startable
+from switchboard.server import MAX_SESSIONS, create_app, require_startable
 from switchboard.settings import (
     AuditSettings,
     LLMConfig,
@@ -106,7 +108,11 @@ def test_estop_works_without_any_model(client: TestClient) -> None:
 
     assert body["count"] > 0
     assert all(receipt["verified"] for receipt in body["receipts"])
-    assert all(receipt["final"] is False for receipt in body["receipts"])
+    finals = {receipt["point"]: receipt["final"] for receipt in body["receipts"]}
+    assert all(
+        finals[point] is False for point in finals if point.startswith("relay_")
+    ), "开关位点在急停后必须断开"
+    assert finals["dim_1"] == 0, "可写模拟量在急停后回到安全值"
 
     records = client.get("/api/audit").json()["records"]
     assert len(records) > before
@@ -225,3 +231,57 @@ def test_non_loopback_requires_bearer_token(monkeypatch) -> None:
             ).status_code
             == 200
         )
+
+
+def test_host_override_uses_effective_bind_for_auth(monkeypatch) -> None:
+    """CLI `--host 0.0.0.0` 覆盖配置时，鉴权必须按**实际**监听地址判定。
+
+    配置仍写 127.0.0.1 时，若按配置判断就会把服务暴露到 0.0.0.0 却完全不鉴权。
+    """
+    monkeypatch.setenv("SWITCHBOARD_TOKEN", "s3cret")
+    app = create_app(make_runtime(), LLMConfig(), bind="0.0.0.0")
+
+    with TestClient(app) as client:
+        assert client.get("/api/health").status_code == 401
+        assert (
+            client.get(
+                "/api/health", headers={"authorization": "Bearer s3cret"}
+            ).status_code
+            == 200
+        )
+
+
+def test_host_override_without_token_refuses_to_start(monkeypatch) -> None:
+    monkeypatch.delenv("SWITCHBOARD_TOKEN", raising=False)
+    app = create_app(make_runtime(), LLMConfig(), bind="0.0.0.0")
+
+    with pytest.raises(RuntimeError), TestClient(app):
+        pass
+
+
+# --------------------------------------------------------------------------- #
+# 会话生命周期与页面鉴权
+# --------------------------------------------------------------------------- #
+
+
+def test_sessions_are_capped() -> None:
+    """不带 session_id 的请求每次都建新会话；超过上限要淘汰旧会话。"""
+    app = create_app(make_runtime(), LLMConfig())
+
+    with TestClient(app) as client:
+        for _ in range(MAX_SESSIONS + 3):
+            assert client.post("/api/chat", json={"message": "你好"}).status_code == 200
+
+        assert len(app.state.sessions) <= MAX_SESSIONS
+
+
+def test_web_ui_can_send_bearer_token() -> None:
+    """非本机监听时页面必须能带 Authorization，否则整个 UI 都是 401。"""
+    web = Path(__file__).resolve().parent.parent / "src" / "switchboard" / "web"
+
+    html = (web / "index.html").read_text(encoding="utf-8")
+    script = (web / "app.js").read_text(encoding="utf-8")
+
+    assert 'id="token"' in html
+    assert "Authorization" in script
+    assert "Bearer" in script

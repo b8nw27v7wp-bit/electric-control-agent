@@ -47,7 +47,16 @@
   （稳定性浸泡）、`scripts/archive_release.py`（带 SHA256 manifest 的归档）。
 - 模拟证据：`tests/test_p1_simulation.py` 6 项（真实 pymodbus TCP）、
   `tests/test_p1_rtu_simulation.py` 3 项（假串口 client）、`tests/test_p2_drills.py` 3 项。
-- `switchboard selftest` 8/8；`tests/` 175 项；pytest / ruff / mypy 全绿。
+- `switchboard selftest` 8/8；`tests/` 200 项；pytest / ruff / mypy 全绿。
+- 写入语义收口（2026-12-08）：`gateway.confirm()` 按**最新**影子状态复核策略
+  （互锁/设备状态/量程仍生效）；回读抛错时回执为 `unverified` 而非 `applied`；
+  同一批次重复写同一个点返回 `rejected`/`duplicate_point`。
+- 急停跳过设备状态拒绝（读数 error 也尽力下发），只保留静态与量程检查；
+  覆盖全部可写输出：开关断开、模拟量写 `emergency_value`（默认 `min_value`/0），
+  可用 `emergency_stop: false` 逐点排除。
+- 运维语义：审计落盘失败后按退避自动重试并清除 `degraded`；确认 token 的跨进程
+  密钥由 `SWITCHBOARD_CONFIRM_SECRET` 提供；CLI `set --risk` 可触发确认规则；
+  Web 页面可携带 Bearer token；poller 对掉线设备按设备退避。
 - Mock 初值预置与 `/api/mock/seed` 都按档案 `word_order` 编码。
 
 仍需现场或真实 key，不得写成已完成：

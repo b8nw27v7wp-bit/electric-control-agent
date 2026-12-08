@@ -326,7 +326,14 @@ class PolicyEngine:
                         rule.id, f"{rule.reason or ''} 值 {numeric} 高于上限 {rule.max}".strip()
                     )
 
-        # 3. 设备状态：离线或该点读数 error 时拒绝
+        # 3. 急停：只保留静态与量程检查，跳过设备状态、互锁、频率、确认。
+        #    设备离线或读数异常时不在这里拒绝——急停应当尽力下发，
+        #    由执行层如实返回 failed，而不是连尝试都不做。
+        #    量程仍保留：越界的值不可能是合法的断开命令。
+        if command.emergency:
+            return PolicyDecision.allow("急停路径")
+
+        # 4. 设备状态：离线或该点读数 error 时拒绝
         if not device.connected:
             return PolicyDecision.deny(
                 "device_state", f"设备 {command.device_id} 未连接"
@@ -338,11 +345,7 @@ class PolicyEngine:
                 f"{command.device_id}.{command.point} 上次读数异常，拒绝在不可信状态下写入",
             )
 
-        # 急停跳过互锁、频率、确认——它存在的目的就是打破正常序列
-        if command.emergency:
-            return PolicyDecision.allow("急停路径")
-
-        # 4. 互锁（fail-closed）
+        # 5. 互锁（fail-closed）
         for rule in self._rules(InterlockRule):
             if not rule.deny.covers(command.device_id, command.point):
                 continue
@@ -354,7 +357,7 @@ class PolicyEngine:
                     f"{rule.reason or '互锁'}（{rule.when.device}.{rule.when.point}={state}）",
                 )
 
-        # 5. 频率：档案 min_interval 与策略规则取更严格者
+        # 6. 频率：档案 min_interval 与策略规则取更严格者
         last = ctx.last_writes.get((command.device_id, command.point))
         if last is not None:
             elapsed = ctx.now - last
@@ -370,7 +373,7 @@ class PolicyEngine:
                     f"需再等 {remaining:.2f}s（保护继电器机械寿命）",
                 )
 
-        # 6. 批量规模（单条命令也走一遍，保持判定顺序一致）
+        # 7. 批量规模（单条命令也走一遍，保持判定顺序一致）
         if batch_size > self._config.max_points_per_command:
             return PolicyDecision.deny(
                 "batch_size",
@@ -378,7 +381,7 @@ class PolicyEngine:
                 f"{self._config.max_points_per_command}",
             )
 
-        # 7. 确认
+        # 8. 确认
         if ctx.risk >= self._config.confirm_threshold:
             return PolicyDecision.confirm(
                 "risk_threshold",

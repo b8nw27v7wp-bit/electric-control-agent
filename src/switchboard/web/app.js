@@ -5,14 +5,17 @@ const state = {
   providers: [],
   pending: [],
   mockDevice: null,
+  token: localStorage.getItem("switchboard.token") || "",
 };
 
 const $ = (id) => document.getElementById(id);
 
 async function api(path, options = {}) {
+  const headers = { "Content-Type": "application/json" };
+  if (state.token) headers.Authorization = `Bearer ${state.token}`;
   const response = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
     ...options,
+    headers: { ...headers, ...(options.headers || {}) },
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -528,6 +531,12 @@ $("chat-form").onsubmit = (event) => {
   sendChat($("chat-input").value);
 };
 $("estop").onclick = estop;
+$("token").value = state.token;
+$("token").oninput = (event) => {
+  state.token = event.target.value.trim();
+  if (state.token) localStorage.setItem("switchboard.token", state.token);
+  else localStorage.removeItem("switchboard.token");
+};
 $("modal-cancel").onclick = closeModal;
 $("new-session").onclick = () => {
   state.sessionId = null;

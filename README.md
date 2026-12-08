@@ -30,7 +30,10 @@ Skill 的参数是**信号名**（`living_light`），不是设备 id + 点位�
 
 **4. 急停不走模型。**
 急停是确定性代码路径：不进 LLM 决策、不排队、不等待确认。
-`CommandGateway.emergency_stop()` 绕过策略引擎的 confirm 判定，只受硬件量程约束。
+`CommandGateway.emergency_stop()` 跳过设备状态、互锁、频率与确认判定，
+只保留静态可写性与量程检查；设备离线或读数异常时不拦截，由执行层如实返回失败。
+急停覆盖**全部可写输出**：开关位点断开，模拟量回到安全值（档案 `emergency_value`，
+未配置时取 `min_value`，再退回 0）；个别点可用 `emergency_stop: false` 排除。
 
 **5. 状态是缓存，不是事实。**
 `ShadowState` 的每条读数都带时间戳与 `quality`。
@@ -160,7 +163,7 @@ switchboard/
 │   ├── soak.py                     # 稳定性浸泡：Task / 内存 / 审计轮转采样
 │   └── archive_release.py          # 交付归档 + SHA256 manifest
 ├── uv.lock                         # 依赖锁定
-└── tests/                          # 175 项：Mock + 真实 TCP 模拟 + 假串口
+└── tests/                          # 200 项：Mock + 真实 TCP 模拟 + 假串口
 ```
 
 ---
@@ -182,6 +185,7 @@ switchboard audit                   # 当前进程内存里的最近 50 条
 switchboard audit --file audit/audit.jsonl --tail 20
 switchboard audit --file audit/audit.jsonl --since 2026-12-08T00:00:00Z --json
 switchboard audit --file audit/audit.jsonl --export audit/export.jsonl
+switchboard set relay_board_1 relay_3 on --risk high   # 触发二次确认规则
 switchboard models                  # 查看已配置的模型提供方
 switchboard serve                   # Web 界面，默认 http://127.0.0.1:8080/
 ```
@@ -189,6 +193,13 @@ switchboard serve                   # Web 界面，默认 http://127.0.0.1:8080/
 `audit --file` 直接读历史 JSONL，不装配运行时、不需要设备在线；`--tail N` 取最后 N 条
 （`0` 为不限制），`--since` 不带时区按 UTC，`--json` 输出数组，`--export` 另存为 JSONL。
 轮转出的 `audit-*.jsonl` 可分别用 `--file` 查询。
+
+确认 token 默认由进程内随机密钥签发，跨进程重放会失败。需要「一个进程产生待确认、
+另一个进程带 token 执行」时，先设置同一个密钥：
+
+```powershell
+$env:SWITCHBOARD_CONFIRM_SECRET = "现场约定的长随机串"
+```
 
 一条命令跑完全部检查（pytest → ruff → mypy → selftest）：
 
@@ -261,8 +272,8 @@ if receipt.status != "applied":
 
 已经落地并且跑通的：核心模型、设备档案编解码与档案级字序
 （`word_order: big|little`，只影响 int32/uint32/float32）、Mock / Modbus TCP / RTU 传输层、
-策略引擎与四类规则、`CommandGateway`（回读校验、确认 token 单次使用、急停路径、
-非独占设备回读不一致降级为 `warning` 并写入审计）、
+策略引擎与四类规则、`CommandGateway`（回读校验、确认 token 单次使用且确认时按最新状态复核、
+回读失败单列 `unverified` 终态、急停路径、非独占设备回读不一致降级为 `warning` 并写入审计）、
 全部内置 Skill（含 `set_scene`）、Agent 循环与工具分发、多厂商 LLM 适配
 （OpenAI 兼容 + Anthropic，按 `config/llm.yaml` 切换）、后台状态刷新
 （默认 poll 1s，可切 pull）、审计 JSONL 落盘（轮转、降级标记、`warning` 字段、
@@ -288,7 +299,7 @@ zip；运维步骤见 [`docs/ops-runbook.md`](docs/ops-runbook.md)，交付评�
 
 `switchboard selftest` 覆盖 8 个环节：初始读取、写后回读、越界拒绝、
 跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性——当前 8/8 通过；
-`tests/` 175 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
+`tests/` 200 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
 非独占告警用例、`hardware_check.py` / `word_order_probe.py` / `soak.py` /
 `archive_release.py` 的交付工具回归），
 `scripts/check.py --full` 一条命令跑完 pytest → ruff → mypy → selftest。

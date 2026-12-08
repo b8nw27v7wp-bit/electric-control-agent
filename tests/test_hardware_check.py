@@ -117,9 +117,13 @@ def test_write_and_estop_are_explicit_and_applied(tmp_path) -> None:
     assert write["verified"] is True
     assert write["final"] is True
 
-    assert len(report["estop"]) == 8, "急停只断开可写位点（8 路继电器）"
+    assert len(report["estop"]) == 9, "急停覆盖 8 路继电器与 1 路调光输出"
     assert all(receipt["status"] == "applied" for receipt in report["estop"])
-    assert all(receipt["final"] is False for receipt in report["estop"])
+    finals = {receipt["point"]: receipt["final"] for receipt in report["estop"]}
+    assert all(
+        finals[f"relay_{index}"] is False for index in range(1, 9)
+    ), "开关位点在急停后必须断开"
+    assert finals["dim_1"] == 0, "调光输出在急停后归零"
 
 
 def test_little_word_order_device_is_checked_correctly(tmp_path) -> None:

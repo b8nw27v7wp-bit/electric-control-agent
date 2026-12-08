@@ -93,7 +93,7 @@
 
 ```
 .venv/Scripts/python scripts/check.py --full
-  pytest      175 passed
+  pytest      200 passed
   ruff        All checks passed
   mypy        Success: no issues found in 41 source files
   selftest    8/8 通过
@@ -113,7 +113,8 @@
 | M2.1–M2.4 审计 sink / 生命周期 / 降级 / 轮转 | 关闭 | `tests/test_audit.py` 8 项（含非独占 `warning` 落盘） |
 | M2.5 CLI 查询 | 关闭 | `tests/test_audit_cli.py` 14 项：`audit --file/--tail/--since/--json/--export`，坏行与坏参数有回归 |
 | M3.2–M3.5 场景组装 / 部分失败 / 整批边界 / 回读不一致 | 关闭 | `tests/test_scene.py` 6 项 |
-| M4.1–M4.5 假模型 / 错误回灌 / 串行 / 上下文质量 / 确认回路 | 关闭 | `tests/test_agent.py` 14 项 |
+| M4.1–M4.4 假模型 / 错误回灌 / 串行 / 上下文质量 | 关闭 | `tests/test_agent.py` 14 项 |
+| M4.5 确认回路 | 部分 | HTTP `/api/confirm` + token 单次/单点/120s 已实现；CLI 仍是 `set ... --confirm TOKEN` 重跑，**没有**交互式 y/n。见 `docs/completion-plan.md` P2.1 |
 | M4.6 真模型冒烟 | 未做 | 需要厂商 key，见 README「当前边界 · 还没有实现」 |
 | M5.5 HTTP 端点与鉴权 | 关闭 | `tests/test_server.py` 12 项（含 little 字序档案经 `/api/mock/seed` 写入后回读、echo 密钥元数据） |
 | M6.1 `word_order` | 关闭（离线） | 档案级 `big|little`；`tests/test_word_order.py` 7 项：float32/int32/uint32 往返、16 位不受影响、`Device` 读写传递、mock 初值预置、默认 big；另有 `tests/test_server.py` 的 `/api/mock/seed` 字序回归。编解码与调用点已覆盖，真机字序未核对 |

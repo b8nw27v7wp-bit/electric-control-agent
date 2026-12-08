@@ -168,9 +168,27 @@ class CommandGateway:
             batch_size=len(commands),
         )
         decisions = self._policy.evaluate_batch(commands, ctx)
+        # 同一批次里重复写同一个点时，后续命令没有独立的目标状态可判定
+        # （快照是写前的，频率检查也看不到同批前面的写入）。直接拒绝，
+        # 而不是让第二条靠共享快照绕过 min_interval。
+        seen: set[PointKey] = set()
+        final_decisions: list[PolicyDecision] = []
+        for command, decision in zip(commands, decisions, strict=True):
+            key = (command.device_id, command.point)
+            if key in seen:
+                final_decisions.append(
+                    PolicyDecision.deny(
+                        "duplicate_point",
+                        f"同一批次里重复写 {command.device_id}.{command.point}；"
+                        "一次操作对一个点只能有一个目标值",
+                    )
+                )
+                continue
+            seen.add(key)
+            final_decisions.append(decision)
         return [
             await self._execute(command, decision)
-            for command, decision in zip(commands, decisions, strict=True)
+            for command, decision in zip(commands, final_decisions, strict=True)
         ]
 
     async def confirm(
@@ -205,10 +223,38 @@ class CommandGateway:
             )
             return self._record(command, receipt)
 
+        # 复核：确认只解除「需要二次确认」这一条，其余规则仍按**当前**状态判定。
+        # 签发 token 之后世界可能变了（总闸闭合、设备掉线、值越界），
+        # 不能拿旧判定当通行证。风险按 LOW 传入，避免复核时再次要求确认。
+        ctx = PolicyContext(
+            snapshot=self._shadow.snapshot(self._staleness),
+            last_writes=dict(self._last_writes),
+            risk=RiskLevel.LOW,
+            batch_size=1,
+        )
+        recheck = self._policy.evaluate(command, ctx)
+        if recheck.verdict is PolicyVerdict.DENY:
+            receipt = CommandReceipt(
+                command_id=command.command_id,
+                status=ReceiptStatus.REJECTED,
+                device_id=command.device_id,
+                point=command.point,
+                requested=command.value,
+                prev=self._shadow_value(command),
+                final=self._shadow_value(command),
+                decision=recheck,
+                detail=f"确认后复核未通过：{recheck.reason}",
+            )
+            return self._record(command, receipt)
+
         self._mark_token_used(token)
         return await self._execute(
             command,
-            PolicyDecision.allow(f"已确认（{rule_id}）"),
+            PolicyDecision(
+                verdict=PolicyVerdict.ALLOW,
+                rule_id=rule_id,
+                reason=f"已确认（{rule_id}）",
+            ),
         )
 
     async def emergency_stop(
@@ -216,7 +262,7 @@ class CommandGateway:
         *,
         device_id: str | None = None,
         actor: str = "estop",
-        reason: str = "急停：断开全部可写输出",
+        reason: str = "急停：断开全部可写开关位点",
     ) -> list[CommandReceipt]:
         """急停。
 
@@ -230,14 +276,14 @@ class CommandGateway:
             DeviceCommand(
                 device_id=device.id,
                 point=spec.name,
-                value=False,
+                value=spec.emergency_safe_value,
                 actor=actor,
                 reason=reason,
                 emergency=True,
             )
             for device in targets
             for spec in device.profile.writable_points()
-            if spec.kind.is_bit
+            if spec.emergency_stop
         ]
         if not commands:
             return []
@@ -312,6 +358,7 @@ class CommandGateway:
         spec = device.spec(command.point)
         final: PointValue | None = None
         verified: bool | None = None
+        readback_failed = False
         detail = ""
         warning = ""
 
@@ -335,13 +382,17 @@ class CommandGateway:
             except TransportError as exc:
                 final = None
                 verified = None
+                readback_failed = True
                 detail = f"写入成功但回读失败：{exc}"
         else:
             final = command.value
             detail = "已跳过回读校验（verify_readback=False）"
 
-        # 推进影子状态，让下一个决策看到真实世界
-        if final is not None:
+        # 推进影子状态，让下一个决策看到真实世界。
+        # 回读成功时上面已用真实读数更新过（保留其 quality）；
+        # 只有跳过回读时才需要用请求值补一条。回读失败则保持原读数，
+        # 不把一次未校验的写入伪装成 good。
+        if final is not None and not self._verify_readback:
             self._shadow.update(
                 PointReading(
                     device_id=command.device_id,
@@ -352,7 +403,14 @@ class CommandGateway:
                 )
             )
 
-        status = ReceiptStatus.APPLIED if verified is not False else ReceiptStatus.VERIFY_MISMATCH
+        if readback_failed:
+            # 写命令已经发出去了，但没有回读证据——既不能算 applied，
+            # 也不该算 failed。单列一个终态，让调用方/审计能区分。
+            status = ReceiptStatus.UNVERIFIED
+        elif verified is False:
+            status = ReceiptStatus.VERIFY_MISMATCH
+        else:
+            status = ReceiptStatus.APPLIED
         receipt = CommandReceipt(
             command_id=command.command_id,
             status=status,

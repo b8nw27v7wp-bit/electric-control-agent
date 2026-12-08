@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>switchboard · 电控智能体</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=20261208">
 </head>
 <body>
   <header class="topbar">
@@ -19,6 +19,10 @@
         <select id="provider"></select>
       </label>
       <span id="model-name" class="muted"></span>
+      <label class="field">
+        <span>Token</span>
+        <input id="token" type="password" placeholder="本机无需" autocomplete="off">
+      </label>
       <span id="conn" class="chip chip-idle">连接中</span>
       <button id="estop" class="estop" title="断开全部可写输出">急停</button>
     </div>
@@ -71,6 +75,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=20261208"></script>
 </body>
 </html>

@@ -53,12 +53,17 @@ power_kw: { kind: holding_register, address: 100, dtype: uint32, scale: 0.001, u
 纯函数式：`(command, shadow_snapshot) → PolicyDecision`。
 不产生副作用，不起 IO，便于单测与回放。
 
-判定顺序（短路）：
+判定顺序（短路，与 `policy/engine.py` 一致）：
 
-1. **硬拒绝**：点不可写、超量程、互锁条件满足、设备离线。
-2. **要求确认**：风险等级 ≥ 阈值，或单次操作影响点数超过上限。
-3. **频率限制**：距上次同点写入不足 `min_interval` → 拒绝。
-4. **放行**。
+1. **静态拒绝**：点不存在、不可写、值类型不符。
+2. **量程**：超出档案或策略量程。
+3. **急停短路**：`emergency=True` 在此直接放行（只保留前两条）。
+4. **设备状态**：设备离线，或该点影子状态为 `error`。
+5. **互锁**：任一 `InterlockRule` 的条件成立（状态不可信时 fail-closed）。
+6. **频率**：距上次同点写入不足 `min_interval`。
+7. **批量规模**：单次操作影响点数超过 `max_points_per_command`。
+8. **确认**：风险等级 ≥ 阈值，或命中 `RequireConfirmRule`。
+9. **放行**。
 
 ### gateway.py — 唯一写入口
 
@@ -108,7 +113,7 @@ handle(user_text):
   for step in range(max_steps):
       turn = await llm.complete(context)
       if turn.tool_calls:
-          results = await dispatch(turn.tool_calls)   # 并发执行同轮多个调用
+          results = await dispatch(turn.tool_calls)   # 串行执行同轮多个调用
           context.append(turn, results)
           continue
       return turn.text

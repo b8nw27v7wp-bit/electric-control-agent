@@ -22,7 +22,7 @@ from pathlib import Path
 from switchboard.agent.factory import build_llm, describe_llm
 from switchboard.agent.llm import EchoLLM, LLMClient
 from switchboard.agent.session import AgentSession
-from switchboard.config import Runtime, build_runtime
+from switchboard.config import CONFIRM_SECRET_ENV, Runtime, build_runtime
 from switchboard.devices.profile import PointSpec
 from switchboard.errors import (
     PolicyConfigError,
@@ -83,6 +83,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_set.add_argument("value", help="on/off，或数值")
     p_set.add_argument("--confirm", default=None, help="待确认操作的 token")
     p_set.add_argument("--reason", default="CLI 手动操作")
+    p_set.add_argument(
+        "--risk",
+        choices=["low", "medium", "high"],
+        default="low",
+        help="操作风险等级，影响确认规则（默认 low）",
+    )
 
     p_stop = sub.add_parser("stop", parents=[common], help="急停")
     p_stop.add_argument("--device", default=None, help="只停这台设备")
@@ -243,7 +249,7 @@ async def _set(args: argparse.Namespace) -> int:
     if args.confirm:
         receipt = await rt.gateway.confirm(command, args.confirm)
     else:
-        receipt = await rt.gateway.write(command, risk=RiskLevel.LOW)
+        receipt = await rt.gateway.write(command, risk=RiskLevel[args.risk.upper()])
 
     _print_receipt(receipt)
     await rt.stop()
@@ -260,7 +266,8 @@ async def _stop(args: argparse.Namespace) -> int:
         return 1
     for receipt in receipts:
         _print_receipt(receipt)
-    ok = all(r.ok for r in receipts)
+    # 审计降级时即使硬件动作成功，也要非零退出：让脚本/现场人员看见「这次操作没落账」。
+    ok = all(r.ok and r.audit_ok for r in receipts)
     print(f"\n共 {len(receipts)} 个回路，成功 {sum(r.ok for r in receipts)} 个。")
     await rt.stop()
     return 0 if ok else 1
@@ -437,11 +444,11 @@ async def _selftest(args: argparse.Namespace) -> int:
         f"living={living.value} dim={dimmer.value}",
     )
 
-    # 7. 急停：跳过互锁，断开全部可写输出
+    # 7. 急停：跳过互锁与设备状态，断开全部可写输出（模拟量回到安全值）
     stops = await rt.gateway.emergency_stop(actor="selftest-estop")
     after = await rt.gateway.read("relay_board_1", "relay_3")
     check(
-        "急停断开全部输出",
+        "急停断开全部可写输出",
         bool(stops) and all(r.ok for r in stops) and after.value is False,
         f"{len(stops)} 个回路，relay_3={after.value}",
     )
@@ -492,23 +499,25 @@ async def _chat(args: argparse.Namespace) -> int:
     )
 
     print(f"switchboard chat（{mode}，会话 {session.session_id}）。输入 exit 退出。")
-    while True:
-        try:
-            line = input("> ").strip()
-        except EOFError:
-            break
-        if not line:
-            continue
-        if line in {"exit", "quit", "退出"}:
-            break
-        try:
-            reply = await session.send(line)
-        except Exception as exc:  # noqa: BLE001 - 交互模式不应崩掉
-            print(f"[error] {type(exc).__name__}: {exc}")
-            continue
-        print(reply)
-
-    await rt.stop()
+    try:
+        while True:
+            try:
+                line = input("> ").strip()
+            except EOFError:
+                break
+            if not line:
+                continue
+            if line in {"exit", "quit", "退出"}:
+                break
+            try:
+                reply = await session.send(line)
+            except Exception as exc:  # noqa: BLE001 - 交互模式不应崩掉
+                print(f"[error] {type(exc).__name__}: {exc}")
+                continue
+            print(reply)
+    finally:
+        await session.aclose()
+        await rt.stop()
     return 0
 
 
@@ -548,7 +557,7 @@ async def _serve(args: argparse.Namespace) -> int:
         print("需要 fastapi 与 uvicorn：pip install -e '.[http]'", file=sys.stderr)
         raise SettingsError(str(exc)) from exc
 
-    app = create_app(runtime, llm_config)
+    app = create_app(runtime, llm_config, bind=host)
     print(f"switchboard Web：http://{host}:{port}/  （Ctrl+C 退出）")
     server = uvicorn.Server(
         uvicorn.Config(app, host=host, port=port, log_level="info")
@@ -601,6 +610,7 @@ def _print_receipt(receipt: CommandReceipt) -> None:
         ReceiptStatus.REJECTED: "被拒绝",
         ReceiptStatus.CONFIRM_PENDING: "待确认",
         ReceiptStatus.VERIFY_MISMATCH: "回读不一致",
+        ReceiptStatus.UNVERIFIED: "回读未校验",
         ReceiptStatus.FAILED: "执行失败",
     }[receipt.status]
     print(f"{receipt.device_id}.{receipt.point}: {status}")
@@ -616,7 +626,16 @@ def _print_receipt(receipt: CommandReceipt) -> None:
         and receipt.decision
         and receipt.decision.confirm_token
     ):
-        print(f"  重新执行：switchboard set ... --confirm {receipt.decision.confirm_token}")
+        if os.environ.get(CONFIRM_SECRET_ENV):
+            print(
+                "  重新执行：switchboard set ... --confirm "
+                f"{receipt.decision.confirm_token}"
+            )
+        else:
+            print(
+                "  确认 token 只在本进程内有效；跨进程确认请先设置 "
+                f"{CONFIRM_SECRET_ENV}，并在同一密钥下重跑"
+            )
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -33,7 +33,9 @@ def run_step(name: str, cmd: list[str]) -> tuple[bool, float]:
 
 def main(argv: list[str]) -> int:
     full = "--full" in argv
-    extra_pytest = [a for a in argv if a.startswith("-") and a != "--full"]
+    # 除 --full 外的参数原样透传：`-k audit` 的取值不是以 - 开头，
+    # 只按前缀筛选会把值丢掉，pytest 收到孤立的 `-k` 直接报参数错误。
+    extra_pytest = [a for a in argv if a != "--full"]
 
     steps: list[tuple[str, list[str]]] = [
         ("pytest", [sys.executable, "-m", "pytest", "-q", *extra_pytest]),

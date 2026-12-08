@@ -40,6 +40,8 @@ logger = logging.getLogger(__name__)
 _QUEUE_MAX = 10_000
 #: stop() 等待写盘排空的上限（秒）。
 _STOP_TIMEOUT_S = 5.0
+#: 写盘失败后的重试退避上限（秒）。磁盘/权限恢复后自动补写。
+_RETRY_MAX_S = 10.0
 
 
 class AuditRecord(BaseModel):
@@ -176,11 +178,15 @@ class JsonlSink:
         *,
         rotate_bytes: int = 32 * 1024 * 1024,
         keep: int = 10,
+        retry_delay_s: float = 0.5,
     ) -> None:
         self.path = Path(path)
         self._rotate_bytes = max(rotate_bytes, 1024)
         self._keep = max(keep, 1)
+        self._retry_delay_s = max(retry_delay_s, 0.01)
+        self._delay = self._retry_delay_s
         self._queue: asyncio.Queue[AuditRecord | None] = asyncio.Queue(maxsize=_QUEUE_MAX)
+        self._stopping = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._handle: Any | None = None
         self._size = 0
@@ -201,19 +207,27 @@ class JsonlSink:
         self._degraded = True
         self._last_error = message
 
+    def _clear_degraded(self) -> None:
+        if self._degraded:
+            logger.info("审计写入已恢复：%s", self.path)
+        self._degraded = False
+        self._last_error = ""
+
     # -- 生命周期 ---------------------------------------------------------- #
 
     async def start(self) -> None:
         if self._task is not None and not self._task.done():
             return
+        self._stopping.clear()
         try:
             await asyncio.to_thread(self._open)
         except OSError as exc:
+            # 不直接放弃：仍启动 writer，第一条记录到来时按退避重试打开。
             self._mark_degraded(f"无法打开 {self.path}: {exc}")
-            return
         self._task = asyncio.create_task(self._run(), name="switchboard-audit-writer")
 
     async def stop(self) -> None:
+        self._stopping.set()
         await self._drain()
         await asyncio.to_thread(self._close)
 
@@ -234,28 +248,56 @@ class JsonlSink:
     # -- 写入 -------------------------------------------------------------- #
 
     def write(self, record: AuditRecord) -> bool:
-        if self._degraded:
-            return False
+        """入队一条记录。
+
+        降级时仍然入队（受队列上限约束），让 writer 在磁盘恢复后补写；
+        返回值表示**当前是否健康**——False 会让回执标 `audit_ok=False`。
+        """
         try:
             self._queue.put_nowait(record)
-            return True
         except asyncio.QueueFull:
             self._mark_degraded("审计队列已满，记录被丢弃")
             return False
+        return not self._degraded
 
     async def _run(self) -> None:
         while True:
             record = await self._queue.get()
             if record is None:
                 return
+            await self._write_with_retry(record)
+
+    async def _write_with_retry(self, record: AuditRecord) -> None:
+        """写一条；失败时按退避重开文件并补写，恢复后清除降级标记。
+
+        只在 writer 协程里执行，因此阻塞写仍然留在 `asyncio.to_thread` 里。
+        """
+        while True:
             try:
                 await asyncio.to_thread(self._append, record)
             except OSError as exc:
                 self._mark_degraded(f"写审计文件失败: {exc}")
+                await asyncio.sleep(self._delay)
+                if self._stopping.is_set():
+                    return
+                self._delay = min(self._delay * 2, _RETRY_MAX_S)
+                try:
+                    await asyncio.to_thread(self._open)
+                except OSError as reopen_exc:
+                    self._mark_degraded(f"重新打开审计文件失败: {reopen_exc}")
+                    continue
+                self._clear_degraded()
+                continue
+            self._delay = self._retry_delay_s
+            return
 
     # -- 文件操作（在线程里执行） ------------------------------------------ #
 
     def _open(self) -> None:
+        if self._handle is not None:
+            with suppress(OSError):
+                self._handle.close()
+            self._handle = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._handle = self.path.open("a", encoding="utf-8")
         self._size = self._handle.tell()
