@@ -192,3 +192,20 @@ Day 5  验收记录、遗留项、回滚与运维交接
 1. **P0.0**：评审并提交当前 M6 离线改动，打 `v0.9.0-m6-offline`，让后续现场改动有干净基线。
 2. **P0.1 或 P0.2**：有厂商 key 就先做真模型冒烟；没有就先做审计文件查询 CLI（纯离线，可测）。
 3. **P0.3 + P0.4**：准备现场接入包，并在 mock 上跑一遍故障演练与 `hardware_check --json`，把现场第一天压缩成只读核对。
+
+---
+
+## 11. 执行记录（2026-12-08）
+
+| ID | 状态 | 证据 |
+|---|---|---|
+| P0.0 | 完成 | 提交 `6c1657a`，tag `v0.9.0-m6-offline`；`check.py --full` 全绿 |
+| P0.1 | **阻塞** | 环境未设置任何厂商 key（DEEPSEEK / DASHSCOPE / OPENAI / MOONSHOT / ZHIPU / ANTHROPIC 均未设置），未执行 |
+| P0.2 | 完成 | 提交 `c0aa921`；`audit --file/--tail/--since/--json/--export`；`tests/test_audit_cli.py` 14 项 |
+| P0.3 | 完成 | [`docs/field/`](field/) 接入包；mock 演练报告见 `docs/field/evidence/` |
+| P0.4 | 完成 | `tests/test_fault_drills.py` 6 项；[`docs/field/fault-drills.md`](field/fault-drills.md) |
+| P0.5 | 完成 | [`.githooks/pre-push`](../.githooks/pre-push)；启用命令见 README |
+| P0.6 | 完成 | [`docs/acceptance-record-template.md`](acceptance-record-template.md)；`p1-runbook.md` §7 已链接 |
+
+P0.1 解除条件：配置任一支持 tools 的 provider key（推荐 DeepSeek / 通义 / OpenAI），
+然后按 P0.1 记录日期、provider/model、工具调用序列与回读结果。

@@ -9,15 +9,31 @@
 #
 # 为什么是钩子而不是 CI：当前仓库没有托管远端，钩子是唯一能在推送前
 # 自动拦住失败提交的入口。接上 CI 后可以保留它作为本地兜底。
+#
+# 兼容 git worktree：worktree 里通常没有自己的 .venv，此时用主检出的
+# 虚拟环境，但 PYTHONPATH 指向**当前 worktree** 的 src，保证测的是要推的代码。
 set -e
 
-PY=".venv/Scripts/python.exe"
-if [ ! -x "$PY" ]; then
-    PY=".venv/bin/python"
-fi
-if [ ! -x "$PY" ]; then
-    PY="python"
-fi
+ROOT=$(git rev-parse --show-toplevel)
+COMMON=$(git rev-parse --git-common-dir)
+MAIN=$(cd "$(dirname "$COMMON")" && pwd)
+cd "$ROOT"
+
+PY=""
+for candidate in \
+    "$ROOT/.venv/Scripts/python.exe" \
+    "$ROOT/.venv/bin/python" \
+    "$MAIN/.venv/Scripts/python.exe" \
+    "$MAIN/.venv/bin/python"
+do
+    if [ -x "$candidate" ]; then
+        PY="$candidate"
+        break
+    fi
+done
+[ -n "$PY" ] || PY="python"
+
+export PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
 
 echo "[pre-push] $PY scripts/check.py --full"
 exec "$PY" scripts/check.py --full

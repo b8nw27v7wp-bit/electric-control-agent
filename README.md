@@ -188,6 +188,14 @@ switchboard serve                   # Web 界面，默认 http://127.0.0.1:8080/
 .venv/Scripts/python scripts/check.py --full
 ```
 
+可选：把同一套检查挂到 `git push` 之前（一次性，仓库级）：
+
+```powershell
+git config core.hooksPath .githooks
+```
+
+钩子文件在 `.githooks/pre-push`；失败会阻止推送，`git push --no-verify` 可临时跳过。
+
 接真实硬件时，把 `config/devices/*.yaml` 里的 `transport` 段改成实际地址即可，
 Skill 层与 Agent 层完全不用动。
 

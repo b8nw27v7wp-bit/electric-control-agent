@@ -170,6 +170,9 @@ exclusive_write: false
 
 ## 7. 验收记录模板
 
+完整模板见 [`docs/acceptance-record-template.md`](acceptance-record-template.md)，复制后逐项填写。
+至少包含：
+
 | 字段 | 内容 |
 |---|---|
 | 日期 / 记录人 | |
