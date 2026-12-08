@@ -18,7 +18,11 @@ def _apply_initial(device: Device) -> None:
         return
     for name, value in initial.items():
         spec = device.spec(name)
-        device.transport.seed_words(spec.kind, spec.address, spec.encode(value))
+        device.transport.seed_words(
+            spec.kind,
+            spec.address,
+            spec.encode(value, word_order=device.profile.word_order),
+        )
 
 
 class DeviceRegistry:

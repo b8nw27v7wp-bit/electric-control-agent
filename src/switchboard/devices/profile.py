@@ -19,7 +19,7 @@ from typing import Any, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from switchboard.errors import ProfileError
-from switchboard.models import DataType, PointKind, PointValue
+from switchboard.models import DataType, PointKind, PointValue, WordOrder
 from switchboard.transport.base import TransportConfig
 
 _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h)?\s*$", re.IGNORECASE)
@@ -47,6 +47,11 @@ def parse_duration(value: Any) -> timedelta:
 def _to_signed(word: int, bits: int) -> int:
     word &= (1 << bits) - 1
     return word - (1 << bits) if word >= (1 << (bits - 1)) else word
+
+
+def _order_words(first: int, second: int, order: WordOrder) -> tuple[int, int]:
+    """把总线上的两个字规范成 `(高字, 低字)`。"""
+    return (first, second) if order is WordOrder.BIG else (second, first)
 
 
 class PointSpec(BaseModel):
@@ -135,8 +140,13 @@ class PointSpec(BaseModel):
 
     # -- 编解码 ------------------------------------------------------------ #
 
-    def decode(self, words: list[int]) -> PointValue:
+    def decode(
+        self, words: list[int], *, word_order: WordOrder = WordOrder.BIG
+    ) -> PointValue:
         """原始字 → 工程值。
+
+        `word_order` 只影响 32 位类型（int32/uint32/float32）的高低字排列；
+        每个字内部始终按 Modbus 规定的高字节在前解释。
 
         越界**不抛错**：现场传感器偶发越界远多于写入越界，
         让整条读取链路崩掉不值得。调用方把 quality 标成 error 即可。
@@ -148,16 +158,17 @@ class PointSpec(BaseModel):
         if self.dtype is DataType.BOOL:
             return bool(words[0] & 0x1)
 
+        high, low = _order_words(words[0], words[1] if len(words) > 1 else 0, word_order)
         if self.dtype is DataType.INT16:
             raw: float = _to_signed(words[0], 16)
         elif self.dtype is DataType.UINT16:
             raw = words[0] & 0xFFFF
         elif self.dtype is DataType.INT32:
-            raw = _to_signed((words[0] << 16) | words[1], 32)
+            raw = _to_signed((high << 16) | low, 32)
         elif self.dtype is DataType.UINT32:
-            raw = ((words[0] & 0xFFFF) << 16) | (words[1] & 0xFFFF)
+            raw = ((high & 0xFFFF) << 16) | (low & 0xFFFF)
         elif self.dtype is DataType.FLOAT32:
-            raw = struct.unpack(">f", struct.pack(">HH", words[0] & 0xFFFF, words[1] & 0xFFFF))[0]
+            raw = struct.unpack(">f", struct.pack(">HH", high & 0xFFFF, low & 0xFFFF))[0]
         else:  # pragma: no cover - 枚举已穷尽
             raise ProfileError(f"{self.name}: 不支持的 dtype {self.dtype}")
 
@@ -166,8 +177,13 @@ class PointSpec(BaseModel):
             return int(value)
         return value
 
-    def encode(self, value: PointValue) -> list[int]:
-        """工程值 → 原始字。越界抛 `ProfileError`（编码前，不产生总线流量）。"""
+    def encode(
+        self, value: PointValue, *, word_order: WordOrder = WordOrder.BIG
+    ) -> list[int]:
+        """工程值 → 原始字。越界抛 `ProfileError`（编码前，不产生总线流量）。
+
+        `word_order=little` 时返回 `[低字, 高字]`；字内字节序不变。
+        """
         if self.dtype is DataType.BOOL:
             return [1 if value else 0]
 
@@ -181,13 +197,15 @@ class PointSpec(BaseModel):
 
         if self.dtype is DataType.FLOAT32:
             high, low = struct.unpack(">HH", struct.pack(">f", raw))
-            return [high, low]
+            return [high, low] if word_order is WordOrder.BIG else [low, high]
         if self.dtype is DataType.INT32:
             word32 = int(round(raw)) & 0xFFFFFFFF
-            return [(word32 >> 16) & 0xFFFF, word32 & 0xFFFF]
+            words = [(word32 >> 16) & 0xFFFF, word32 & 0xFFFF]
+            return words if word_order is WordOrder.BIG else words[::-1]
         if self.dtype is DataType.UINT32:
             word32 = int(round(raw)) & 0xFFFFFFFF
-            return [(word32 >> 16) & 0xFFFF, word32 & 0xFFFF]
+            words = [(word32 >> 16) & 0xFFFF, word32 & 0xFFFF]
+            return words if word_order is WordOrder.BIG else words[::-1]
         if self.dtype is DataType.INT16:
             return [int(round(raw)) & 0xFFFF]
         if self.dtype is DataType.UINT16:
@@ -239,6 +257,21 @@ class DeviceProfile(BaseModel):
     transport: TransportConfig
     points: dict[str, PointSpec]
 
+    word_order: WordOrder = Field(
+        default=WordOrder.BIG,
+        description=(
+            "32 位点的高低字顺序。只影响 int32/uint32/float32；"
+            "不同厂家不一致，现场用已知值核对后再定"
+        ),
+    )
+    exclusive_write: bool = Field(
+        default=True,
+        description=(
+            "本系统是否是这批寄存器的唯一写入方。false 表示 PLC 等其他主站"
+            "也可能写同一批点：回读不一致降级为告警，不判定为设备故障"
+        ),
+    )
+
     @model_validator(mode="before")
     @classmethod
     def _inject_point_names(cls, data: Any) -> Any:
@@ -289,6 +322,12 @@ class DeviceProfile(BaseModel):
         return [p for p in self.points.values() if p.effective_writable]
 
     def describe(self) -> str:
-        lines = [f"{self.id}  {self.name}  [{self.transport.describe()}]"]
+        flags = []
+        if self.word_order is not WordOrder.BIG:
+            flags.append(f"word_order={self.word_order.value}")
+        if not self.exclusive_write:
+            flags.append("非独占写入（多主站）")
+        suffix = f"  {'，'.join(flags)}" if flags else ""
+        lines = [f"{self.id}  {self.name}  [{self.transport.describe()}]{suffix}"]
         lines.extend(f"  - {spec.display()}" for spec in self.points.values())
         return "\n".join(lines)

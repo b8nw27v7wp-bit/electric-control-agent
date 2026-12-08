@@ -473,6 +473,23 @@ async def test_rtu_close_without_connect_releases_bus() -> None:
     assert len(pool) == 0
 
 
+async def test_rtu_missing_pyserial_maps_to_transport_unavailable(monkeypatch) -> None:
+    """pymodbus 缺 pyserial 时在构造期抛 RuntimeError，必须变成按设备可处理的错误。"""
+    import pymodbus.client as pymodbus_client
+
+    def boom(**kwargs: Any) -> Any:
+        raise RuntimeError("Serial client requires pyserial")
+
+    monkeypatch.setattr(pymodbus_client, "AsyncModbusSerialClient", boom)
+    pool = SerialBusPool()
+    transport = ModbusRtuTransport(rtu_config(), pool=pool)
+
+    with pytest.raises(TransportUnavailable, match="pyserial"):
+        await transport.connect()
+
+    await transport.close()
+
+
 async def test_rtu_read_failure_reconnects_without_losing_bus() -> None:
     client = FakeClient()
     client.read_errors = [TimeoutError()]
@@ -482,3 +499,32 @@ async def test_rtu_read_failure_reconnects_without_losing_bus() -> None:
     assert await transport.read(PointKind.COIL, 0, 1) == [0]
     assert client.connect_calls == 2
     assert len(pool) == 1  # 重连后仍持有总线
+
+
+async def test_rtu_sibling_reset_does_not_leave_stale_client() -> None:
+    """一个从站超时重建 client 后，另一个从站不能继续用旧的已关闭 client。"""
+    created: list[FakeClient] = []
+
+    def factory() -> FakeClient:
+        client = FakeClient()
+        created.append(client)
+        return client
+
+    pool = SerialBusPool()
+    t1 = ModbusRtuTransport(rtu_config(unit_id=1, retries=1), factory, pool)
+    t2 = ModbusRtuTransport(rtu_config(unit_id=2, retries=1), factory, pool)
+    await t1.connect()
+    await t2.connect()
+
+    created[0].read_errors = [TimeoutError()]
+    assert await t1.read(PointKind.COIL, 0, 1) == [0]
+    assert len(created) == 2, "超时后总线应当重建 client"
+
+    # 兄弟从站必须察觉共享 client 已被替换，而不是继续报告已连接
+    assert t2.connected is False
+
+    await t2.read(PointKind.COIL, 1, 1)
+
+    assert created[1].calls[-1][3] == 2, "兄弟从站的读必须落到新 client 上"
+    assert all(call[3] == 1 for call in created[0].calls), "旧 client 不应再被使用"
+    assert t2.connected is True

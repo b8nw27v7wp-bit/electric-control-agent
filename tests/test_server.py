@@ -86,6 +86,14 @@ def test_scene_endpoint_runs_deterministically(client: TestClient) -> None:
     assert {receipt["status"] for receipt in body["receipts"]} == {"applied"}
 
 
+def test_models_marks_echo_as_keyless(client: TestClient) -> None:
+    """echo 不读密钥；接口不能显示成需要 OPENAI_API_KEY。"""
+    providers = {item["name"]: item for item in client.get("/api/models").json()["providers"]}
+
+    assert providers["echo"]["key_env"] is None
+    assert providers["echo"]["key_set"] is True
+
+
 # --------------------------------------------------------------------------- #
 # 急停
 # --------------------------------------------------------------------------- #
@@ -146,6 +154,42 @@ def test_mock_seed_updates_shadow_state(client: TestClient) -> None:
 
     assert body["reading"]["value"] is True
     assert body["reading"]["quality"] == "good"
+
+
+def make_little_endian_runtime(tmp_path):
+    devices = tmp_path / "devices"
+    devices.mkdir()
+    (devices / "little.yaml").write_text(
+        """
+id: little
+transport:
+  kind: mock
+  initial:
+    power: 3.2
+word_order: little
+points:
+  power: {kind: holding_register, address: 0, dtype: float32, unit: kW}
+""",
+        encoding="utf-8",
+    )
+    settings = RuntimeSettings(
+        state_refresh=StateRefreshSettings(mode="pull"),
+        audit=AuditSettings(enabled=False),
+        server=ServerSettings(),
+    )
+    return build_runtime(tmp_path, factory=MockTransportFactory(), settings=settings)
+
+
+def test_mock_seed_respects_profile_word_order(tmp_path) -> None:
+    """little 字序的档案经 Web 故障注入写值后，回读必须还是同一个工程值。"""
+    app = create_app(make_little_endian_runtime(tmp_path), LLMConfig())
+    with TestClient(app) as client:
+        body = client.post(
+            "/api/mock/seed",
+            json={"device": "little", "point": "power", "value": 1.5},
+        ).json()
+
+    assert body["reading"]["value"] == pytest.approx(1.5, rel=1e-6)
 
 
 # --------------------------------------------------------------------------- #

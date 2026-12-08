@@ -204,7 +204,12 @@ class ModbusTransportBase:
     async def _connect_locked(self) -> None:
         if self.connected:
             return
-        client: Any = self._client if self._client is not None else self._make_client()
+        try:
+            client: Any = self._client if self._client is not None else self._make_client()
+        except TransportError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 构造失败也要归一化，不能击穿 Runtime.start()
+            raise normalize_error(exc, self._where()) from exc
         try:
             await self._open(client)
         except TransportError:

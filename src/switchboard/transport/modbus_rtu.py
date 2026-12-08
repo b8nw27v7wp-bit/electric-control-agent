@@ -141,6 +141,29 @@ class ModbusRtuTransport(ModbusTransportBase):
         self._lock = self._bus.lock
         self._released = False
 
+    @property
+    def connected(self) -> bool:
+        """以**总线上的共享 client** 为准，而不是本实例的缓存引用。
+
+        同一串口上的另一个从站读超时后会丢弃并重建 client；本实例的
+        `_client` 这时已经陈旧。继续报告「已连接」会让下一次写直接落到
+        已关闭的 client 上，而写命令不会重试。这里让状态如实反映共享总线。
+        """
+        client = self._bus.client
+        return (
+            self._connected
+            and self._client is not None
+            and client is not None
+            and self._client is client
+            and bool(getattr(client, "connected", True))
+        )
+
+    async def _connect_locked(self) -> None:
+        """连接前先丢掉可能被同总线兄弟从站替换掉的陈旧 client。"""
+        if not self.connected:
+            self._client = None
+        await super()._connect_locked()
+
     def _make_client(self) -> Any:
         if self._released:
             raise TransportUnavailable(f"{self._where()} 已关闭，不能重新连接")
@@ -153,16 +176,24 @@ class ModbusRtuTransport(ModbusTransportBase):
             from pymodbus.client import AsyncModbusSerialClient
         except ImportError as exc:  # pragma: no cover - 可选依赖
             raise TransportUnavailable("需要 pymodbus：pip install -e '.[modbus]'") from exc
-        return AsyncModbusSerialClient(
-            port=self._config.serial_port or "",
-            baudrate=self._config.baudrate or DEFAULT_BAUDRATE,
-            bytesize=self._config.bytesize,
-            parity=self._config.parity,
-            stopbits=self._config.stopbits,
-            timeout=self._config.timeout_s,
-            # 重试由传输层显式控制，且写命令不重放
-            retries=0,
-        )
+        try:
+            return AsyncModbusSerialClient(
+                port=self._config.serial_port or "",
+                baudrate=self._config.baudrate or DEFAULT_BAUDRATE,
+                bytesize=self._config.bytesize,
+                parity=self._config.parity,
+                stopbits=self._config.stopbits,
+                timeout=self._config.timeout_s,
+                # 重试由传输层显式控制，且写命令不重放
+                retries=0,
+            )
+        except RuntimeError as exc:
+            # pymodbus 3.x 在缺 pyserial 时于构造期抛 RuntimeError。
+            # 这是环境缺依赖，不是协议错误；归一化后由 registry 按设备报错，
+            # 而不是让整个 Runtime.start() 崩掉。
+            raise TransportUnavailable(
+                f"{self._where()} 串口客户端不可用（通常是缺 pyserial）: {exc}"
+            ) from exc
 
     async def _discard(self, client: Any) -> None:
         """丢掉坏连接但保留总线与引用，下次操作重建 client。"""

@@ -36,6 +36,8 @@ from switchboard.models import (
     RiskLevel,
 )
 from switchboard.settings import load_llm_config
+from switchboard.skills.base import SkillContext
+from switchboard.skills.builtin.scene import SetSceneArgs, SetSceneSkill
 
 # --------------------------------------------------------------------------- #
 # 参数
@@ -65,6 +67,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_read = sub.add_parser("read", parents=[common], help="读取一个点")
     p_read.add_argument("device")
     p_read.add_argument("point")
+    p_read.add_argument(
+        "--raw",
+        action="store_true",
+        help="同时打印原始字、地址与字序（现场核对地址基准用）",
+    )
 
     p_set = sub.add_parser("set", parents=[common], help="写入一个点")
     p_set.add_argument("device")
@@ -172,6 +179,15 @@ async def _read(args: argparse.Namespace) -> int:
     reading = await rt.gateway.read(args.device, args.point)
     unit = f" {reading.unit}" if reading.unit else ""
     print(f"{reading.device_id}.{reading.point} = {reading.value}{unit}  [{reading.quality}]")
+    if args.raw:
+        device = rt.registry.get(args.device)
+        spec = device.spec(args.point)
+        raw = " ".join(f"0x{word:04X}" for word in reading.raw or [])
+        print(
+            f"  raw=[{raw}]  address={spec.address}  kind={spec.kind.value}  "
+            f"dtype={spec.dtype.value}  word_order={device.profile.word_order.value}  "
+            f"read_at={reading.read_at.isoformat()}"
+        )
     await rt.stop()
     return 0
 
@@ -317,7 +333,29 @@ async def _selftest(args: argparse.Namespace) -> int:
         f"rule={blocked.decision.rule_id if blocked.decision else None}",
     )
 
-    # 6. 急停：跳过互锁，断开全部可写输出
+    # 6. 场景：一次意图 → 多条命令 → 整批判定 → 回读
+    scene_ctx = SkillContext(
+        rt.gateway,
+        rt.shadow,
+        rt.registry,
+        rt.resolver,
+        scenes=rt.scenes,
+        session_id="selftest",
+    )
+    scene = await SetSceneSkill().run(SetSceneArgs(scene="home"), scene_ctx)
+    living = await rt.gateway.read("relay_board_1", "relay_1")
+    dimmer = await rt.gateway.read("relay_board_1", "dim_1")
+    check(
+        "场景批量执行",
+        scene.ok
+        and scene.data.get("applied") == 3
+        and living.value is True
+        and float(dimmer.value) == 60.0,
+        f"applied={scene.data.get('applied')}/{scene.data.get('total')} "
+        f"living={living.value} dim={dimmer.value}",
+    )
+
+    # 7. 急停：跳过互锁，断开全部可写输出
     stops = await rt.gateway.emergency_stop(actor="selftest-estop")
     after = await rt.gateway.read("relay_board_1", "relay_3")
     check(
@@ -326,8 +364,8 @@ async def _selftest(args: argparse.Namespace) -> int:
         f"{len(stops)} 个回路，relay_3={after.value}",
     )
 
-    # 7. 审计完整性
-    check("审计记录完整", len(rt.audit) >= 6, f"{len(rt.audit)} 条记录")
+    # 8. 审计完整性（含场景的 3 条）
+    check("审计记录完整", len(rt.audit) >= 9, f"{len(rt.audit)} 条记录")
 
     await rt.stop()
 
@@ -471,6 +509,8 @@ def _print_receipt(receipt: CommandReceipt) -> None:
         print(f"  回读校验：{'通过' if receipt.verified else '不一致'}")
     if receipt.detail:
         print(f"  {receipt.detail}")
+    if receipt.warning:
+        print(f"  [告警] {receipt.warning}")
     if (
         receipt.status is ReceiptStatus.CONFIRM_PENDING
         and receipt.decision

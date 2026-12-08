@@ -30,6 +30,26 @@
 4. 策略互锁的状态订阅
 5. 审计持久化
 
+## M6 状态（2026-12-08）
+
+已落地的离线项（有测试，不代表真机验证）：
+
+- 档案级 `word_order: big|little`（默认 `big`，只影响 int32/uint32/float32；
+  字内字节序始终 big）。
+- 档案级 `exclusive_write`（默认 `true`）。`false` 时回读不一致仍返回
+  `verify_mismatch`，但 `CommandReceipt.warning` 非空、审计记录带 `warning`、
+  CLI 显示 `[告警]`；不做仲裁。
+- 地址基准核对入口：`switchboard read DEVICE POINT --raw`；
+  `scripts/hardware_check.py`（默认只读，`--expect-raw` / `--expect` / `--write` /
+  `--estop` / `--json`；写入一律经 `CommandGateway`，没有跳过回读的开关）。
+- `switchboard selftest` 8/8；`tests/` 136 项；pytest / ruff / mypy 全绿。
+- Mock 初值预置与 `/api/mock/seed` 都按档案 `word_order` 编码。
+
+仍需现场或真实 key，不得写成已完成：
+
+- M6.3 RTU 真实串口、M6.4 TCP 真设备、M6.5 8h 稳定性、M6.6 多主站现场现象。
+- M4.6 真模型冒烟（需要厂商 key）。
+
 ## 测试
 
 - `tests/` 用 Mock 传输层，不连真实硬件。

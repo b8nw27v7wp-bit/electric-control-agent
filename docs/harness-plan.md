@@ -3,7 +3,8 @@
 > 状态：v1 草案（2026-12-07）
 > 维护规则：每个里程碑关闭时，把「验证证据」补成实际命令输出；没有证据的项不得标记完成。
 > 相关文档：`README.md`（设计立场）、`docs/architecture.md`（分层与待决）、
-> `docs/skill-spec.md`、`docs/policy-spec.md`、`docs/device-profile-spec.md`、`CLAUDE.md`（工程约定）。
+> `docs/skill-spec.md`、`docs/policy-spec.md`、`docs/device-profile-spec.md`、`CLAUDE.md`（工程约定）、
+> `docs/advance-plan.md`（M6 收尾与 v1 交付的执行排期）。
 
 ---
 
@@ -24,9 +25,9 @@
 | 11 | 账号：不做；默认只监听 127.0.0.1，非本机地址必须带 token |
 | 12 | 节奏：先搭框架、测试后置；一周内出可演示骨架 |
 
-覆盖关系：§5 的任务顺序不变，但第 1 周只做「可演示骨架」；完整测试矩阵、真实厂商冒烟、
-`word_order` 与现场验收顺延。审计降级的判定是「落盘端未接受记录」（打开失败 / 队列满 /
-写盘失败），不要求同步确认已落盘。
+覆盖关系：§5 的任务顺序不变，但第 1 周只做「可演示骨架」；完整测试矩阵、真实厂商冒烟
+与现场验收顺延（`word_order` 的档案级支持已离线完成，见 M6.1）。审计降级的判定是
+「落盘端未接受记录」（打开失败 / 队列满 / 写盘失败），不要求同步确认已落盘。
 
 ---
 
@@ -70,26 +71,27 @@
 
 | 层 | 状态 | 证据 / 缺口 |
 |---|---|---|
-| `transport/` | Mock、TCP、RTU 已实现 | 24 项假 client 测试；TCP 回环 + 全链路 gateway 验证；RTU 未上真实串口 |
-| `devices/` | 档案编解码、点表、resolver 完成 | 缺 `word_order` 开关（float32 只支持 big-endian） |
+| `transport/` | Mock、TCP、RTU 已实现 | 26 项假 client 测试（含共享串口下兄弟从站重建 client、缺 pyserial 归一化）；TCP 回环 + 全链路 gateway 验证；RTU 未上真实串口 |
+| `devices/` | 档案编解码、点表、resolver、字序完成 | 档案级 `word_order: big|little`（只影响 int32/uint32/float32，默认 big）；`tests/test_word_order.py` 7 项覆盖编解码、`Device` 读写传递、mock 初值预置与默认值 |
 | `state/` | 影子状态 + quality + 后台 poll | `tests/test_state.py` 12 项：陈旧判定不吞 error、poller 生命周期无残留 task、读失败不打死轮询、失败后互锁仍 fail-closed；`mode: pull` 可切 |
-| `policy/` | 四类规则、短路判定、fail-closed | 确认 token 单次使用；`watch_points()` 提供互锁条件点 |
-| `gateway.py` | 单点/批量写、回读、confirm、急停 | `staleness` 暴露每点陈旧阈值；审计降级时回执 `audit_ok=False` |
+| `policy/` | 四类规则、短路判定、fail-closed | `tests/test_policy_rules.py` 8 项正/反例矩阵；`tests/test_policy_watch_points.py` 3 项覆盖 `watch_points()`；确认 token 单次使用 |
+| `gateway.py` | 单点/批量写、回读、confirm、急停 | `staleness` 暴露每点陈旧阈值；审计降级时回执 `audit_ok=False`；非独占设备回读不一致仍返回 `verify_mismatch`，但回执 `warning` + 审计 `warning`（不做仲裁）；`tests/test_gateway.py` 覆盖独占/非独占两路与急停跳过互锁 |
 | `skills/` | 5 个内置 Skill + `set_scene` | `Skill[Args]` 泛型化（`run()` 拿得到具体字段）；`tests/test_scene.py` 6 项：顺序、未知场景、部分失败 2/3 如实报告、批次超限一条不下发 |
 | `agent/` | 循环、会话、Anthropic + OpenAI 兼容 + Echo | `tests/test_agent.py` 14 项（脚本化假模型）：错误回灌、同轮串行、`max_steps`、token 不进 tool_result；系统提示改为**读取时判陈旧** |
-| `audit.py` | 内存 + JSONL 落盘 | `tests/test_audit.py` 7 项：字段完整、重启追加、轮转不丢记录、目录不可写时只降级不回滚 |
-| `server.py` + `web/` | HTTP API + 极简页面 | `tests/test_server.py` 10 项：健康/状态/对话/场景/急停/确认 404/故障注入/非本机无 token 拒启与 401 |
-| `cli.py` | 9 个子命令 | `models`、`serve` 新增；`audit` 仍只读内存 |
+| `audit.py` | 内存 + JSONL 落盘 | `tests/test_audit.py` 8 项：字段完整、重启追加、轮转不丢记录、目录不可写时只降级不回滚、非独占 `warning` 落进 JSONL |
+| `server.py` + `web/` | HTTP API + 极简页面 | `tests/test_server.py` 12 项：健康/状态/对话/场景/急停/确认 404/故障注入/非本机无 token 拒启与 401/little 字序档案经 `/api/mock/seed` 写入后回读正确/echo 不显示密钥依赖 |
+| `cli.py` | 9 个子命令 | `read --raw` 打印原始字/地址/字序/`read_at`；`selftest` 新增「场景批量执行」，现 8 个环节；回执打印 `[告警]`；`audit` 仍只读内存 |
+| `scripts/hardware_check.py` | 现场验收脚本（M6.7） | 默认只读；`--expect-raw` / `--expect` 核对，`--write` 走 `CommandGateway` 且强制写后回读，`--estop` 可选，文本/JSON 报告；无跳过回读的开关；`tests/test_hardware_check.py` 5 项子进程回归（只读不写、期望值失败非零退出、写入+急停、little 字序）；**尚未在真机运行** |
 | 工程基线 | git 提交 `70dc952`（本批改动未提交） | `scripts/check.py` 一条命令跑四步；`uv.lock` 已生成；`mypy src/switchboard` 0 错误 |
 
 **当前一键验证结果（2026-12-08 实测）**
 
 ```
 .venv/Scripts/python scripts/check.py --full
-  pytest      106 passed
+  pytest      136 passed
   ruff        All checks passed
   mypy        Success: no issues found in 41 source files
-  selftest    7/7 通过
+  selftest    8/8 通过
 ```
 
 **里程碑关闭情况（2026-12-08）**
@@ -98,23 +100,30 @@
 |---|---|---|
 | M0.2 `scripts/check.py` | 关闭 | `--full` 一条命令跑 pytest→ruff→mypy→selftest，四步全绿 |
 | M0.3 mypy 归零 | 关闭 | `Skill` 泛型化（只动类型）+ anthropic 缺库豁免；41 文件 0 错误 |
-| M0.4 依赖锁定 | 关闭 | `uv lock` 生成 `uv.lock`（41 包） |
+| M0.4 依赖锁定 | 关闭 | `uv lock` 生成 `uv.lock`（42 包，`[modbus]` 含 pyserial） |
 | M0.5 pymodbus 版本窗口 | 关闭 | `pyproject.toml` 注释写明 >=3.8 `device_id` / 3.6–3.7 `slave` 兼容 |
 | M1.1 ShadowState 变更监听器 | **不做（v1）** | 见 §8 D9 |
-| M1.2 `watch_points()` | 已实现，未单独测试 | 由互锁测试间接覆盖；补测留待 v2 |
+| M1.2 `watch_points()` | 关闭 | `tests/test_policy_watch_points.py` 3 项：多规则去重、无互锁为空集、条件点汇总 |
 | M1.3–M1.5 poller 生命周期 / Runtime 装配 / fail-closed 回归 | 关闭 | `tests/test_state.py` 6 项 |
-| M2.1–M2.4 审计 sink / 生命周期 / 降级 / 轮转 | 关闭 | `tests/test_audit.py` 7 项（含 CLI 查询留待 `audit --file`） |
+| M2.1–M2.4 审计 sink / 生命周期 / 降级 / 轮转 | 关闭 | `tests/test_audit.py` 8 项（含非独占 `warning` 落盘；CLI 查询留待 `audit --file`） |
 | M3.2–M3.5 场景组装 / 部分失败 / 整批边界 / 回读不一致 | 关闭 | `tests/test_scene.py` 6 项 |
 | M4.1–M4.5 假模型 / 错误回灌 / 串行 / 上下文质量 / 确认回路 | 关闭 | `tests/test_agent.py` 14 项 |
-| M4.6 真模型冒烟 | 未做 | 需要厂商 key，见 §2「还没有」 |
-| M5.5 HTTP 端点与鉴权 | 关闭 | `tests/test_server.py` 10 项 |
+| M4.6 真模型冒烟 | 未做 | 需要厂商 key，见 README「当前边界 · 还没有实现」 |
+| M5.5 HTTP 端点与鉴权 | 关闭 | `tests/test_server.py` 12 项（含 little 字序档案经 `/api/mock/seed` 写入后回读、echo 密钥元数据） |
+| M6.1 `word_order` | 关闭（离线） | 档案级 `big|little`；`tests/test_word_order.py` 7 项：float32/int32/uint32 往返、16 位不受影响、`Device` 读写传递、mock 初值预置、默认 big；另有 `tests/test_server.py` 的 `/api/mock/seed` 字序回归。编解码与调用点已覆盖，真机字序未核对 |
+| M6.2 地址基准核对（工具/文档部分） | 关闭（离线） | `address` 明确为 0-based 协议地址；`switchboard read --raw` 与 `hardware_check.py --expect-raw` / `--expect` 提供核对入口。现场已知寄存器核对未做 |
+| M6.3 RTU 真串口 | 未做 | 需真实串口 / RS-485 硬件；`[modbus]` extra 已包含 pyserial；当前只有假 client 单测 |
+| M6.4 TCP 真设备 | 未做 | 需真实设备；进程内 TCP 回环不等于现场验收 |
+| M6.5 8h 稳定性 | 未做 | 需真机连续运行，观察内存、task、审计轮转 |
+| M6.6 多主站冲突（最小方案） | 关闭（离线） | `exclusive_write: false` 时回读不一致仍为 `verify_mismatch`，但 `CommandReceipt.warning` 非空、审计记录带 `warning`、CLI 显示 `[告警]`；`tests/test_gateway.py` 覆盖。现场多主站现象未复现，不做仲裁 |
+| M6.7 验收脚本 | 关闭（脚本） | `scripts/hardware_check.py` 已实现：默认只读，写入走 `CommandGateway` 且强制回读；`tests/test_hardware_check.py` 5 项离线回归；尚未在真机运行，无现场报告 |
 
 **已手工走通（不是推断）**
 
 - OpenAI 假网关两轮：tools 转换 → `set_switch` → tool_result 回灌 → 最终答复
 - `set_scene home`：3/3 applied，影子状态 relay_1/relay_2=开、dim_1=60
 - 确认 token：单次生效，重放 rejected；tool_result 中不含 token
-- 审计：两次 selftest 文件从 11 行增到 22 行；路径不可写时写入仍 applied、`audit_ok=False`
+- 审计：selftest 运行后 JSONL 文件条数随操作递增（含场景的 3 条）；路径不可写时写入仍 applied、`audit_ok=False`
 - Web：`serve` 启动后 `/`、`/api/state`、`/api/scenes/home`、`/api/estop`、
   `/api/mock/*`、`/api/audit` 全部通过；页面在 1440×1000 下三区完整可见
 
@@ -302,7 +311,7 @@
 | M4.2 | 错误回灌测试 | 未知工具、参数非法、Skill 业务失败、gateway 拒绝 → `is_error=True` 且模型能看到原因 |
 | M4.3 | 并发与步数 | 同轮多工具串行（断言调用顺序）；`max_steps` 截断；不产生死循环 |
 | M4.4 | 上下文质量 | 系统提示包含每个读数的 quality；stale 点必须显示 stale（构造 aged 快照） |
-| M4.5 | 人工确认回路 | `confirm_pending` 时：CLI 打印操作摘要 + 确认提示；用户输入 y 后 `gateway.confirm(token, cmd)`；模型**不能**自行确认。测试：拒绝确认、token 过期、命令变更导致 token 失效 |
+| M4.5 | 人工确认回路 | `confirm_pending` 时：CLI 打印操作摘要 + 确认提示；用户输入 y 后 `gateway.confirm(command, token)`；模型**不能**自行确认。测试：拒绝确认、token 过期、命令变更导致 token 失效 |
 | M4.6 | 真模型冒烟 | `pip install -e ".[llm]"` + 设置 key；`chat` 完成「关客厅灯→读电表」两轮；记录为人工验收，不进 CI |
 
 **退出标准**：`tests/` 中 Agent 层 ≥6 条；EchoLLM 离线模式可完整演示；真模型冒烟记录写入
@@ -335,13 +344,13 @@ token 校验仍在 `gateway.confirm()`。
 
 | ID | 任务 | 说明 |
 |---|---|---|
-| M6.1 | `word_order` 支持 | 档案级 `word_order: big|little`，float32/int32 解码与编码都覆盖；有单测 |
-| M6.2 | 地址基准核对 | 明确档案 address 为 0-based 协议地址；现场用「读已知寄存器」脚本核对，不是靠猜 40001 偏移 |
+| M6.1 | `word_order` 支持 | 档案级 `word_order: big|little`，int32/uint32/float32 解码与编码都覆盖；单测已落地，真机字序未核对 |
+| M6.2 | 地址基准核对 | 明确档案 address 为 0-based 协议地址；用 `read --raw` / `hardware_check --expect-raw` 核对已知寄存器，不是靠猜 40001 偏移；现场核对待硬件 |
 | M6.3 | RTU 真串口 | 单从站、多从站（同口不同 unit_id）、断线重连；记录帧间隔与超时参数 |
 | M6.4 | TCP 真设备 | unit_id、timeout、retries、写后回读；记录一次 verify_mismatch 的现场现象 |
 | M6.5 | 稳定性 | 8h 连续读写（含 poller），观察内存、task、审计文件大小与轮转 |
-| M6.6 | 多主站冲突 | 若 PLC 也写同一批寄存器：先只读标记「不独占」，回读不一致时进告警而不是误判故障；实现最小方案并记录 |
-| M6.7 | 验收脚本 | `scripts/hardware_check.py`：连设备→读点→写一个安全点→回读→急停，输出报告 |
+| M6.6 | 多主站冲突 | 若 PLC 也写同一批寄存器：先只读标记「不独占」，回读不一致时进告警而不是误判故障；最小方案（`exclusive_write` + `warning`）已实现，现场现象待记录 |
+| M6.7 | 验收脚本 | `scripts/hardware_check.py` 已实现：连设备→读点→写一个安全点→回读→急停，输出报告；待真机运行 |
 
 **退出标准**：一份现场验收记录（设备型号、地址、参数、结果、异常）；审计文件可导出并抽查 10 条
 与操作日志对得上；急停物理按钮与 `switchboard stop` 均验证。
@@ -353,6 +362,7 @@ token 校验仍在 `gateway.confirm()`。
 | 层级 | 必测用例 | 运行方式 |
 |---|---|---|
 | 模型/档案 | dtype 往返、量程越界、地址重叠、word_order | 单测 |
+| policy | 四类规则正例/反例、短路顺序、fail-closed、`watch_points()` | 单测（`tests/test_policy_rules.py`、`tests/test_policy_watch_points.py`） |
 | transport | 四区映射、位截断、寄存器掩码、异常码、读重试、写不重试、串口复用/冲突 | 假 client 单测 |
 | transport 集成 | TCP 回环读写、越界读异常码 | 进程内 pymodbus server（不进 CI 或标记 integration） |
 | gateway | 写后回读、verify_mismatch、互锁、频率、批量、confirm token、急停 | 单测 + selftest |
@@ -386,7 +396,7 @@ token 校验仍在 `gateway.confirm()`。
 | 确认 token 被模型拿到并重放 | 绕过二次确认 | token 只在人工 UI 展示；工具结果里不含 token | M4 |
 | HTTP 暴露被扫描 | 未授权操作 | 默认仅 127.0.0.1；Bearer token；estop 单独鉴权 | M5 |
 | float32 字序反了 | 读数错一个数量级 | `word_order` + 现场已知值核对 | M6 |
-| 多主站同时写 | 回读误报 verify_mismatch | 设备级「是否独占写入」标记；只读点不做回读失败告警 | M6 |
+| 多主站同时写 | 回读误报 verify_mismatch | 设备级 `exclusive_write` 标记：非独占时回读不一致降级为 `warning` 并进审计，不判设备故障、不做仲裁；现场现象待 M6.6 验证 | M6 |
 | 无真机导致 M6 卡住 | 交付延期 | M1–M5 与硬件解耦；用回环 + mock 先验收 | 计划层 |
 
 ---
@@ -398,7 +408,7 @@ token 校验仍在 `gateway.confirm()`。
 | D1 | 确认 token 作用域（单次/单点/会话） | 单次、单点、120s | M4 前 |
 | D2 | 影子状态刷新：拉取 vs 后台轮询 | 默认 pull；`runtime.yaml` 可切 poll，2s | M1 前 |
 | D3 | 写失败重试语义 | 传输层只重试读；写不重放（已实现） | 已定 |
-| D4 | 多主站冲突 | v1 只做「非独占」标记 + 告警，不做仲裁 | M6 前 |
+| D4 | 多主站冲突 | v1 只做「非独占」标记 + 告警，不做仲裁（最小方案已实现：`exclusive_write` + `CommandReceipt.warning` + 审计 `warning`） | 已定（M6.6 离线部分） |
 | D5 | 场景失败是否回滚 | 不回滚，如实报告部分成功 | M3 前 |
 | D6 | 审计 fsync 频率 | 1s 定时 flush；断电最多丢 1s | M2 前 |
 | D7 | 策略热更新 | v1 重启生效；v2 再做 SIGHUP | v2 |
@@ -417,7 +427,7 @@ token 校验仍在 `gateway.confirm()`。
 | M3 | `scene.py`、`scenes.yaml` | 场景测试、selftest 8/8 |
 | M4 | 测试用 FakeLLM、确认回路 | agent 测试清单、真模型冒烟记录 |
 | M5 | `server.py`、`[http]` extra | curl 记录、ASGI 测试 |
-| M6 | `word_order`、`hardware_check.py` | 现场验收表、8h 稳定性记录 |
+| M6 | `word_order`、`exclusive_write` 告警、`read --raw`、`scripts/hardware_check.py` | 离线：`tests/test_word_order.py`、`tests/test_gateway.py` 非独占/急停用例、`tests/test_server.py` mock seed 字序回归、`tests/test_hardware_check.py` 5 项脚本回归、selftest 8/8；现场：验收表、8h 稳定性记录（待硬件，未完成） |
 
 ---
 

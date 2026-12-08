@@ -5,7 +5,8 @@
 并把所有执行收敛到一条可审计、可拦截、可回读校验的通道上。
 
 这个仓库当前是**规格 + 可运行实现**：接口契约、数据模型、示例配置已定稿，
-Mock 链路完整跑通，真实 Modbus TCP/RTU 已接通（RTU 仍需现场串口联调）。
+Mock 链路完整跑通，Modbus TCP/RTU 协议实现已接通（TCP 做过进程内回环验证，
+两者都尚未在真机现场验收）。
 
 ---
 
@@ -101,6 +102,8 @@ switchboard/
 ├── docs/
 │   ├── architecture.md             # 分层、时序、扩展点
 │   ├── harness-plan.md             # 搭建计划：里程碑、任务、测试矩阵、风险
+│   ├── advance-plan.md             # 推进排期：M6 收尾、真机接入与 v1 交付
+│   ├── p1-runbook.md               # P1 现场接入执行手册与验收记录模板
 │   ├── device-profile-spec.md      # 设备档案 YAML 规格
 │   ├── skill-spec.md               # Skill 契约与风险分级
 │   └── policy-spec.md              # 策略规则类型与判定顺序
@@ -146,9 +149,10 @@ switchboard/
 │   ├── web/                        # 极简单页（无构建链）
 │   └── cli.py
 ├── scripts/
-│   └── check.py                    # 一条命令跑完 pytest → ruff → mypy（--full 加 selftest）
+│   ├── check.py                    # 一条命令跑完 pytest → ruff → mypy（--full 加 selftest）
+│   └── hardware_check.py           # 现场验收：读点核对、可选写入与急停（默认只读）
 ├── uv.lock                         # 依赖锁定
-└── tests/                          # 106 项，全走 Mock 传输层
+└── tests/                          # 136 项，全走 Mock 传输层
 ```
 
 ---
@@ -231,17 +235,24 @@ if receipt.status != "applied":
 
 ## 当前边界
 
-已经落地并且跑通的：核心模型、设备档案编解码、Mock / Modbus TCP / RTU 传输层、
-策略引擎与四类规则、`CommandGateway`（回读校验、确认 token 单次使用、急停路径）、
+已经落地并且跑通的：核心模型、设备档案编解码与档案级字序
+（`word_order: big|little`，只影响 int32/uint32/float32）、Mock / Modbus TCP / RTU 传输层、
+策略引擎与四类规则、`CommandGateway`（回读校验、确认 token 单次使用、急停路径、
+非独占设备回读不一致降级为 `warning` 并写入审计）、
 全部内置 Skill（含 `set_scene`）、Agent 循环与工具分发、多厂商 LLM 适配
 （OpenAI 兼容 + Anthropic，按 `config/llm.yaml` 切换）、后台状态刷新
-（默认 poll 1s，可切 pull）、审计 JSONL 落盘（轮转与降级标记）、
+（默认 poll 1s，可切 pull）、审计 JSONL 落盘（轮转、降级标记与 `warning` 字段）、
 HTTP API + 极简 Web（对话、设备状态、急停、审计、确认弹窗、场景按钮、
-虚拟设备初值与故障注入）、CLI 九个子命令。
+虚拟设备初值与故障注入）、CLI 九个子命令（`read --raw` 打印原始字、地址、字序与 `read_at`）。
 
-`switchboard selftest` 覆盖 7 个环节：初始读取、写后回读、越界拒绝、
-跨设备缩放读数、互锁拦截、急停、审计完整性——当前 7/7 通过；`tests/` 106 项全绿
-（新增 `state/poller`、`shadow`、`audit`、`scene`、`agent`、`server` 六个模块的正式测试）,
+`scripts/hardware_check.py` 提供现场验收入口：默认只读，`--expect-raw` / `--expect`
+核对地址基准与工程值，`--write` 的写入一律经 `CommandGateway` 且强制写后回读，
+`--estop` 可选，报告支持文本与 `--json`；尚未在真机运行。
+
+`switchboard selftest` 覆盖 8 个环节：初始读取、写后回读、越界拒绝、
+跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性——当前 8/8 通过；
+`tests/` 136 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
+非独占告警用例、`hardware_check.py` 的只读/期望值/写入急停/little 字序回归），
 `scripts/check.py --full` 一条命令跑完 pytest → ruff → mypy → selftest。
 
 Modbus TCP 已用进程内 pymodbus 从站做过回环验证：连接、写入、回读校验、
@@ -251,6 +262,7 @@ Modbus TCP 已用进程内 pymodbus 从站做过回环验证：连接、写入�
 **还没有实现**：
 
 1. 真实厂商的模型冒烟（需要对应 key；目前用 echo 与假网关验证协议）
-2. `word_order` 与真实 RTU 现场联调
-3. 策略热更新（当前改 `policy.yaml` 需重启）
+2. RTU 真实串口与 TCP 真实设备的现场联调（M6.3 / M6.4）
+3. 8h 连续运行稳定性与多主站现场现象（M6.5 / M6.6 的现场部分）
+4. 策略热更新（当前改 `policy.yaml` 需重启）
 

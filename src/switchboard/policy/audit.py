@@ -60,6 +60,7 @@ class AuditRecord(BaseModel):
     reason: str = ""
     emergency: bool = False
     transport: str = ""
+    warning: str = Field(default="", description="非致命告警，如非独占设备上的回读不一致")
 
     def to_jsonl(self) -> str:
         return json.dumps(
@@ -319,6 +320,7 @@ class AuditLog:
             reason=command.reason,
             emergency=command.emergency,
             transport=receipt.transport,
+            warning=receipt.warning,
         )
         self._memory.write(entry)
         if self._sink is None:

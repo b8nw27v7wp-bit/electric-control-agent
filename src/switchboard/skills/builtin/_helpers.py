@@ -36,7 +36,8 @@ def summarize_receipts(
         elif receipt.status is ReceiptStatus.CONFIRM_PENDING:
             parts.append(f"{head}：需要二次确认（请在操作界面确认）")
         elif receipt.status is ReceiptStatus.VERIFY_MISMATCH:
-            parts.append(f"{head}：执行后回读不一致 —— {receipt.detail}")
+            note = receipt.warning or receipt.detail
+            parts.append(f"{head}：执行后回读不一致 —— {note}")
         elif receipt.status is ReceiptStatus.REJECTED:
             parts.append(f"{head}：被拒绝 —— {receipt.detail}")
         else:

@@ -313,6 +313,7 @@ class CommandGateway:
         final: PointValue | None = None
         verified: bool | None = None
         detail = ""
+        warning = ""
 
         if self._verify_readback:
             try:
@@ -321,10 +322,16 @@ class CommandGateway:
                 final = readback.value
                 verified = _values_match(spec.scale, command.value, final)
                 if not verified:
-                    detail = (
-                        f"回读不一致：期望 {command.value!r}，实际 {final!r}。"
-                        "设备可能未执行或存在总线干扰。"
-                    )
+                    detail = f"回读不一致：期望 {command.value!r}，实际 {final!r}。"
+                    if device.profile.exclusive_write:
+                        detail += "设备可能未执行或存在总线干扰。"
+                    else:
+                        # 非独占设备上，另一个主站可能在本系统写完之后又写了同一个点。
+                        # 这种情况无法从回读单独区分，只能如实标成告警，不能当成设备故障。
+                        warning = (
+                            "设备标记为非独占写入，另一主站可能同时写入了该点；"
+                            "按告警处理，不判定为设备故障"
+                        )
             except TransportError as exc:
                 final = None
                 verified = None
@@ -358,6 +365,7 @@ class CommandGateway:
             decision=decision,
             transport=transport_desc,
             detail=detail,
+            warning=warning,
         )
         return self._record(command, receipt)
 

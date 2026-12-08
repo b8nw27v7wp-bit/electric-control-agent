@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 
-from support import command, make_rig
+from support import PROFILE, command, make_rig
 
 from switchboard.models import ReceiptStatus
 from switchboard.policy.audit import AuditLog, JsonlSink
@@ -170,3 +170,36 @@ async def test_unwritable_path_degrades_but_write_still_applies(tmp_path) -> Non
     assert receipt.status is ReceiptStatus.APPLIED, "审计失败不能让已经发生的写回滚"
     assert receipt.audit_ok is False
     assert len(gateway.audit) == 1, "内存记录仍然要留"
+
+
+# --------------------------------------------------------------------------- #
+# 告警字段落盘
+# --------------------------------------------------------------------------- #
+
+
+async def test_non_exclusive_warning_reaches_jsonl(tmp_path) -> None:
+    """非独占设备的回读不一致是告警：必须原样出现在审计 JSON 里，供事后分责。"""
+    path = tmp_path / "audit" / "audit.jsonl"
+    sink = JsonlSink(path)
+    gateway, registry, factory = make_rig(
+        audit=AuditLog(sink=sink),
+        profile={**PROFILE, "exclusive_write": False},
+    )
+    await registry.connect_all()
+    await sink.start()
+    factory.created[0].fail_next_write = True  # 命令发了，设备没动
+
+    receipt = await gateway.write(command("r1", True))
+    await sink.stop()
+
+    assert receipt.status is ReceiptStatus.VERIFY_MISMATCH
+    assert "非独占" in receipt.warning
+
+    lines = read_lines(path)
+    assert len(lines) == 1
+    payload = lines[0]
+    assert payload["status"] == "verify_mismatch"
+    assert payload["verified"] is False
+    assert payload["warning"] == receipt.warning
+    assert "非独占" in payload["warning"]
+    assert "设备故障" in payload["warning"]

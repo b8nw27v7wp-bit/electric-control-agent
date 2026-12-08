@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from support import (
+    PROFILE,
     command,
     interlock_config,
     make_resolver,
@@ -60,6 +61,23 @@ async def test_verify_mismatch_detected() -> None:
     assert receipt.status is ReceiptStatus.VERIFY_MISMATCH
     assert receipt.verified is False
     assert "回读不一致" in receipt.detail
+    assert "设备可能未执行" in receipt.detail
+    assert receipt.warning == "", "独占设备上的不一致是故障，不是告警"
+
+
+async def test_non_exclusive_mismatch_is_warning_not_fault() -> None:
+    """PLC 也可能写同一批点时，回读不一致不能直接判成设备故障。"""
+    gateway, registry, factory = make_rig(profile={**PROFILE, "exclusive_write": False})
+    await registry.connect_all()
+    factory.created[0].fail_next_write = True
+
+    receipt = await gateway.write(command("r1", True))
+
+    assert receipt.status is ReceiptStatus.VERIFY_MISMATCH
+    assert receipt.verified is False
+    assert "非独占" in receipt.warning
+    assert "设备故障" in receipt.warning
+    assert gateway.audit.recent()[-1].warning == receipt.warning, "告警必须进审计"
 
 
 async def test_interlock_denies_when_condition_met() -> None:
@@ -169,3 +187,21 @@ def test_audit_records_every_attempt() -> None:
     rejected = gateway.audit.recent()[0]
     assert rejected.status is ReceiptStatus.REJECTED
     assert rejected.rule_id == "range"
+
+
+async def test_emergency_stop_skips_interlock() -> None:
+    """急停是打破正常序列的确定性路径：互锁条件成立也必须照常断开。"""
+    gateway, registry, _ = make_rig(interlock_config())
+    await registry.connect_all()
+    await gateway.read("board", "gate")  # gate = true，条件成立
+
+    blocked = await gateway.write(command("r1", True))
+    assert blocked.status is ReceiptStatus.REJECTED
+    assert blocked.decision is not None and blocked.decision.rule_id == "IL-gate"
+
+    receipts = await gateway.emergency_stop(actor="estop")
+
+    assert receipts, "急停必须产生回执"
+    assert all(r.status is ReceiptStatus.APPLIED for r in receipts)
+    r1 = next(r for r in receipts if r.point == "r1")
+    assert r1.final is False, "互锁条件成立时急停仍要真的断开回路"

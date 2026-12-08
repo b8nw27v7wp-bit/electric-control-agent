@@ -110,7 +110,7 @@ class PolicyDecision(BaseModel):
 ```
 write(cmd) → decision.verdict == "confirm", token = <sig>
            → receipt.status == "confirm_pending"
-调用方带着 token 重放同一条件 → gw.confirm(token, cmd) → 再次判定 → allow
+调用方带着 token 重放同一条件 → gateway.confirm(command, token) → 再次判定 → allow
 ```
 
 token 绑定的内容：`device_id + point + value`。
@@ -143,12 +143,17 @@ token 绑定的内容：`device_id + point + value`。
   "verdict": "allow",
   "rule_id": null,
   "reason": "用户要求关闭三号回路照明",
-  "transport": "modbus_tcp 192.168.1.50:502 unit=1"
+  "transport": "modbus_tcp 192.168.1.50:502 unit=1",
+  "warning": ""
 }
 ```
 
 拒绝的记录 `final` 与 `prev` 相同（没发生写入），但 `verdict` 与 `rule_id` 有值。
 这样"谁在什么时候试图做什么被拦下来了"是可查的。
+
+`warning` 是非致命告警，默认为空串。例如设备档案标记 `exclusive_write: false` 时，
+回读不一致仍记录为 `verify_mismatch`，但 `warning` 会写明另一主站可能并发写入。
+**warning 是告警，不改变回读不一致的 `verify_mismatch` 状态，也不参与规则判定。**
 
 ## 待决
 

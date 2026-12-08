@@ -56,7 +56,7 @@ class Device:
         """
         spec = self.spec(point)
         words = await self._transport.read(spec.kind, spec.address, spec.register_count)
-        value = spec.decode(words)
+        value = spec.decode(words, word_order=self._profile.word_order)
         quality = Quality.ERROR if spec.out_of_range(value) else Quality.GOOD
         return PointReading(
             device_id=self.id,
@@ -76,7 +76,7 @@ class Device:
         spec = self.spec(point)
         if not spec.effective_writable:
             raise ProfileError(f"{self.id}.{point} 是只读点，拒绝写入")
-        words = spec.encode(value)
+        words = spec.encode(value, word_order=self._profile.word_order)
         await self._transport.write(spec.kind, spec.address, words)
 
     async def probe(self) -> bool:

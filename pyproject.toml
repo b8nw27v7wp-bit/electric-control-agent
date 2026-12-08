@@ -17,7 +17,8 @@ dependencies = [
 [project.optional-dependencies]
 # pymodbus 版本窗口：>=3.8 用 device_id（本适配层默认路径）；3.6/3.7 只有 slave，
 # 走 _modbus.py 的兼容分支。3.16 与 3.7 行为已一致（见 docs/harness-plan.md M0.5）。
-modbus = ["pymodbus>=3.6"]
+# RTU 的 AsyncModbusSerialClient 在构造时依赖 pyserial；缺它会在连接时报 RuntimeError。
+modbus = ["pymodbus>=3.6", "pyserial>=3.5"]
 llm = ["anthropic>=1.0"]
 llm-openai = ["httpx>=0.27"]
 http = ["fastapi>=0.110", "uvicorn>=0.30"]

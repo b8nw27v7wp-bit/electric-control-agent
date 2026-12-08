@@ -8,6 +8,8 @@
 ```yaml
 id: relay_board_1            # 全局唯一，Skill 与策略都按它引用
 name: 8路继电器板
+word_order: big              # 可选；32 位点的字序，big | little，默认 big
+exclusive_write: true        # 可选；本系统是否独占这批寄存器，默认 true
 transport: { ... }           # 见下
 points:                      # 点名 → 点定义
   relay_1: { ... }
@@ -53,6 +55,37 @@ transport:
     power_kw: 0.0
 ```
 
+## 字序与写入独占
+
+### word_order
+
+```yaml
+word_order: big        # big（默认）| little
+```
+
+只影响占用两个寄存器的 32 位类型（`int32` / `uint32` / `float32`）：
+`big` 表示高字在前，`little` 表示高低字互换。每个寄存器**内部**的字节序
+始终按 Modbus 规定的高字节在前，不受此字段影响。
+
+字序写错不会让通信失败，只会让读数差几个数量级。默认 `big` 是多数设备与
+Modbus 规范示例的顺序；接新设备时用已知值核对后再改，不要靠猜。
+核对入口是 `switchboard read ... --raw` 与 `hardware_check.py --expect-raw`
+（见下文「address 与现场核对」）。Mock 传输层的 `initial` 初值预置与 Web 的
+`/api/mock/seed` 也按档案 `word_order` 编码，与真实读写走同一套字序规则。
+
+### exclusive_write
+
+```yaml
+exclusive_write: false   # 默认 true
+```
+
+`true` 表示这批寄存器只有本系统写入。`false` 表示 PLC 等其他主站也可能写同一批点：
+写后回读不一致时，状态仍是 `verify_mismatch`（本次写入没有得到确认），
+但回执带 `warning`、审计记录带 `warning`、CLI 显示 `[告警]`，不按"设备故障"论处。
+
+这是最小方案：**不做写入权协商，也不做多主站仲裁**。回读值无法区分"本系统写入
+未生效"与"另一主站在本系统写完后改写"，所以只能如实降级为告警。
+
 ## points
 
 每个点是 `名称 → 定义`。名称在同一设备内唯一，且**一经发布不要改名**——
@@ -75,6 +108,32 @@ points:
     unit: kW                 # 可选
 ```
 
+### address 与现场核对
+
+`address` 是 **0-based 协议地址**，直接作为 Modbus PDU 的起始地址使用，
+不是手册里常见的 4xxxx / 3xxxx 展示编号。例如手册写 "40001" 时协议地址是 `0`，
+写 "40003" 时是 `2`。同一设备内相同 kind 的地址区间不得重叠。
+
+上电后先只读核对，不要一上来就写：
+
+```powershell
+# 打印原始字、地址、kind/dtype、字序与 read_at
+switchboard read relay_board_1 relay_3 --raw
+
+# 用已知寄存器核对原始字（可重复给多个点）
+.venv/Scripts/python scripts/hardware_check.py --config config \
+    --expect-raw energy_meter.power_total=0x0000,0x404C
+
+# 核对解码后的工程值：缩放、量程、字序一起验
+.venv/Scripts/python scripts/hardware_check.py --config config \
+    --expect energy_meter.voltage_l_n=220.0
+```
+
+原始字一致但工程值不一致 → 查 `scale` / `offset` / `word_order`；
+原始字本身不一致 → 查 `address`、`kind` 与手册的地址基准。
+`hardware_check.py` 默认只读，只有显式给出 `--write` 才会写入，且写入仍经
+`CommandGateway` 强制回读。
+
 ### kind 与可写性
 
 | kind | 协议语义 | 默认可写 |
@@ -94,12 +153,13 @@ points:
 | `bool` | 1 | — | 仅用于 coil / discrete_input |
 | `int16` | 16 | 1 | 有符号 |
 | `uint16` | 16 | 1 | 无符号，单寄存器默认 |
-| `int32` | 32 | 2 | 高字在前（big-endian word order） |
+| `int32` | 32 | 2 | 默认高字在前；字序由档案级 `word_order` 决定 |
 | `uint32` | 32 | 2 | 同上 |
-| `float32` | 32 | 2 | IEEE 754，高字在前 |
+| `float32` | 32 | 2 | IEEE 754；默认高字在前，字序由 `word_order` 决定 |
 
-字节序与字序在 `docs/architecture.md` 里是待决项——不同厂家不一致。
-当前骨架按 big-endian word order 实现，遇到反序设备需要档案级的 `word_order: little` 开关。
+32 位类型的**字序**由档案级 `word_order` 决定（默认 `big`）；寄存器**内部**
+字节序始终为 big-endian。不同厂家不一致，接新设备时先核对再改，见上文
+「字序与写入独占」。
 
 ### 量程检查发生在什么时候
 
@@ -153,8 +213,10 @@ points:
 装载器会拒绝以下档案：
 
 - `id` 重复
+- `address` 为负
 - `address + register_count` 与其他点重叠（同 kind 内）
 - `writable: true` 配只读 kind
 - `dtype: bool` 配寄存器 kind
 - `scale == 0`
 - `min_interval` 小于 100ms（低于继电器机械寿命保护下限）
+- `word_order` 不是 `big` / `little`

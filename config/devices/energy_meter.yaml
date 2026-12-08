@@ -4,6 +4,11 @@
 id: energy_meter
 name: 三相电表
 
+# 32 位点（float32/int32/uint32）的高低字顺序。默认 big（高字在前）。
+# 现场读数差几个数量级时，先怀疑这里：改成 little 后用
+# `python scripts/hardware_check.py --expect-raw ...` 核对原始字，不要靠猜。
+word_order: big
+
 transport:
   kind: mock
   # initial 里写的是**工程值**，不是原始寄存器字。

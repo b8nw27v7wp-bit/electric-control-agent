@@ -64,6 +64,19 @@ class DataType(StrEnum):
         return 2 if self in (DataType.INT32, DataType.UINT32, DataType.FLOAT32) else 1
 
 
+class WordOrder(StrEnum):
+    """32 位值在两个字里的排列顺序。
+
+    Modbus 每个寄存器内部永远是高字节在前（big-endian），厂家分歧只在于
+    **哪个字是高字**。`big` 是多数设备与 Modbus 规范示例的顺序；
+    `little` 用于高低字互换的设备。方向写错的表现是读数差几个数量级，
+    而不是通信失败——所以它必须能在档案里显式声明，不能靠猜。
+    """
+
+    BIG = "big"
+    LITTLE = "little"
+
+
 class TransportKind(StrEnum):
     MODBUS_TCP = "modbus_tcp"
     MODBUS_RTU = "modbus_rtu"
@@ -218,6 +231,13 @@ class CommandReceipt(BaseModel):
     decision: PolicyDecision | None = None
     transport: str = Field(default="", description="命中的传输层描述，排查用")
     detail: str = ""
+    warning: str = Field(
+        default="",
+        description=(
+            "非致命告警，例如非独占设备上的回读不一致（可能有其他主站并发写入）。"
+            "与 detail 分开：告警不改变回执状态，只说明原因可能不在本系统一侧"
+        ),
+    )
     audit_ok: bool = Field(
         default=True,
         description="审计是否被落盘端接受；False 表示已降级（内存记录仍在）",

@@ -226,9 +226,10 @@ def create_app(runtime: Runtime, llm_config: LLMConfig) -> FastAPI:
                     "kind": spec.kind,
                     "model": spec.model,
                     "base_url": spec.base_url,
-                    "key_env": spec.api_key_env,
-                    "key_set": bool(os.environ.get(spec.api_key_env))
-                    or spec.kind == "echo",
+                    # echo 不读 key；不要把它显示成需要 OPENAI_API_KEY（与 CLI models 一致）
+                    "key_env": None if spec.kind == "echo" else spec.api_key_env,
+                    "key_set": spec.kind == "echo"
+                    or bool(os.environ.get(spec.api_key_env)),
                 }
             )
         return {"default": llm_config.default, "providers": items}
@@ -407,7 +408,7 @@ def create_app(runtime: Runtime, llm_config: LLMConfig) -> FastAPI:
         try:
             device = runtime.registry.get(body.device)
             spec = device.spec(body.point)
-            words = spec.encode(body.value)
+            words = spec.encode(body.value, word_order=device.profile.word_order)
         except (ProfileError, SignalError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         transport.seed_words(spec.kind, spec.address, words)

@@ -30,7 +30,8 @@ power_kw: { kind: holding_register, address: 100, dtype: uint32, scale: 0.001, u
 ```
 
 编解码规则：
-- `raw → value`：按 `dtype` 解释字节序 → 应用 `scale` / `offset` → 附加 `unit`。
+- `raw → value`：按 `dtype` 与档案级 `word_order` 解释字序 → 应用 `scale` / `offset` → 附加 `unit`。
+  `word_order: big|little` 只影响 32 位类型的高低字排列，寄存器内部字节序始终为 big-endian。
 - `value → raw`：反解，并在**编码前**做量程检查（不要等硬件拒绝）。
 
 ### state/ — 影子状态
@@ -82,6 +83,11 @@ write(cmd):
 
 第 5 步不是可选项。工业现场最常见的事故形态是"命令发出去了，设备没动"。
 
+回读不一致统一返回 `verify_mismatch`。若设备档案标记 `exclusive_write: false`
+（PLC 等其他主站也可能写同一批点），回执仍返回 `verify_mismatch`，但额外填
+`CommandReceipt.warning`，审计记录同步带 `warning`，CLI 显示 `[告警]`。
+这是最小方案：不推断是谁写成功、不做写入权协商或仲裁，也不因此重试写入。
+
 ### skills/ — 意图层
 
 Skill 是**代码定义的富操作**，不是模型临时拼装的原语。一个 Skill 通常组合多个点：
@@ -128,14 +134,16 @@ handle(user_text):
 | 换模型 | `agent/llm.py` 实现 `LLMClient` 协议 |
 | 换交互形态（HTTP / 语音） | `server.py` 或 `cli.py`，`AgentSession` 不变 |
 
-## 4. 待决问题
+## 4. 先前待决项与结论
 
-这几处骨架先给了保守默认值，实现时需要定：
+这几处骨架曾给出保守默认值，当前结论如下：
 
 1. **确认 token 的时效与作用域**：已定为单次、单点、120 秒，确认成功后立即作废
    （`gateway.confirm()` 维护 used-token 表）。
-2. **影子状态的刷新策略**：已实现后台轮询（默认 1s 刷全部点），
+2. **影子状态的刷新策略**：已定并实现——后台轮询（默认 1s 刷全部点），
    `runtime.yaml` 可切回 `pull`；点数超过 ~200 会 warning，建议缩小刷新范围。
 3. **写失败的重试语义**：传输层重试 vs 业务层重试。当前规定**传输层可重试读，
    写绝不重放**——写命令重放可能导致重复动作。
-4. **多主站冲突**：若 PLC 也在写同一批寄存器，回读校验会误报。需要设备级的"我们是否独占写入权"标记。
+4. **多主站冲突**：已定（最小方案）——设备级 `exclusive_write: false` 标记；
+   回读不一致仍是 `verify_mismatch`，但降级为 `warning`（回执、审计、CLI 三类可见），
+   不做仲裁与写入权协商。现场多主站现象仍待 M6.6 验证。
