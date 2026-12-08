@@ -1,54 +1,58 @@
 """Modbus TCP 传输层。
 
-**当前是骨架**：`connect()` 抛 `NotImplementedError`。
-补实现时按下表映射到 pymodbus 3.x，不要把业务语义带进这一层。
+基于 pymodbus 3.x 的 `AsyncModbusTcpClient`。这一层只做「字节 ↔ 16 位字」，
+不知道回路、单位、量程——那些在 devices/ 与 policy/ 里。
 
-    connect()   → AsyncModbusTcpClient(host, port=port); await client.connect()
-    read()      → client.read_coils / read_discrete_inputs / read_holding_registers /
-                  read_input_registers(address=, count=, slave=unit_id)
-                  → result.registers 或结果位列表，统一成 list[int]
-    write()     → client.write_coil(address, bool) / write_register(address, value) /
-                  write_registers(address, values)
-    close()     → client.close()
+实现要点：
 
-重试只在**传输层**做（`config.retries`），绝不重放业务命令——
-写命令重放可能导致重复动作。
+- **不做业务重试。** pymodbus client 的 `retries` 固定为 0，重试由
+  `transport/_modbus.py` 显式控制：读可以重试，写绝不重放
+  （重放可能让物理动作执行两次）。
+- **异常响应不是异常。** pymodbus 3.x 把从站异常码放在返回值里
+  （`response.isError()`），这里统一转成 `ProtocolError`。
+- **从站关键字按签名适配。** `unit_id` 在 pymodbus <3.8 叫 `slave`，
+  >=3.8 叫 `device_id`，由基类自动选择。
+
+连接由 `connect()` 建立，`close()` 释放。单台设备失败不影响其他设备
+（`DeviceRegistry.connect_all()` 逐台收集错误）。
 """
 
 from __future__ import annotations
 
+from typing import Any
+
 from switchboard.errors import TransportUnavailable
-from switchboard.models import PointKind
+from switchboard.transport._modbus import ClientFactory, ModbusTransportBase
 from switchboard.transport.base import TransportConfig
 
+DEFAULT_TCP_PORT = 502
 
-class ModbusTcpTransport:
-    def __init__(self, config: TransportConfig) -> None:
-        self._config = config
-        self._connected = False
 
-    @property
-    def config(self) -> TransportConfig:
-        return self._config
+class ModbusTcpTransport(ModbusTransportBase):
+    """Modbus TCP 传输层。
 
-    @property
-    def connected(self) -> bool:
-        return self._connected
+    契约：`read()` 返回 `count` 个裸 16 位字，位区返回 0/1；
+    失败抛 `TransportError` 子类，绝不返回空列表或默认值。
+    """
 
-    async def connect(self) -> None:
-        raise NotImplementedError(
-            "Modbus TCP 传输层尚未实现。参考本模块 docstring 的 pymodbus 映射表。"
+    def __init__(
+        self,
+        config: TransportConfig,
+        client_factory: ClientFactory | None = None,
+    ) -> None:
+        super().__init__(config, client_factory)
+
+    def _make_client(self) -> Any:
+        if self._client_factory is not None:
+            return self._client_factory()
+        try:
+            from pymodbus.client import AsyncModbusTcpClient
+        except ImportError as exc:  # pragma: no cover - 可选依赖
+            raise TransportUnavailable("需要 pymodbus：pip install -e '.[modbus]'") from exc
+        return AsyncModbusTcpClient(
+            host=self._config.host or "",
+            port=self._config.port or DEFAULT_TCP_PORT,
+            timeout=self._config.timeout_s,
+            # 传输层自己重试；关掉 pymodbus 的内部重试，避免写命令被悄悄重放
+            retries=0,
         )
-
-    async def close(self) -> None:
-        self._connected = False
-
-    async def read(self, kind: PointKind, address: int, count: int) -> list[int]:
-        if not self._connected:
-            raise TransportUnavailable("Modbus TCP 未连接")
-        raise NotImplementedError
-
-    async def write(self, kind: PointKind, address: int, values: list[int]) -> None:
-        if not self._connected:
-            raise TransportUnavailable("Modbus TCP 未连接")
-        raise NotImplementedError

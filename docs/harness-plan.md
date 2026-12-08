@@ -1,0 +1,390 @@
+# 电控智能体 harness 搭建计划
+
+> 状态：v1 草案（2026-12-07）
+> 维护规则：每个里程碑关闭时，把「验证证据」补成实际命令输出；没有证据的项不得标记完成。
+> 相关文档：`README.md`（设计立场）、`docs/architecture.md`（分层与待决）、
+> `docs/skill-spec.md`、`docs/policy-spec.md`、`docs/device-profile-spec.md`、`CLAUDE.md`（工程约定）。
+
+---
+
+## 1. 目标与完成定义
+
+### 1.1 这个 harness 要解决什么
+
+把「用户的一句话」变成「现场设备上一次可审计、可拦截、可回读校验的动作」，并且让这条链路上
+**没有第二个写入口**。
+
+```
+用户文本 → Agent 循环 → Skill（意图） → DeviceCommand → CommandGateway（唯一写口）
+         → PolicyEngine（判定） → Device（编解码） → Transport（Modbus） → 硬件
+         → 回读校验 → ShadowState（带质量） → AuditLog
+```
+
+### 1.2 v1 完成定义（全部满足才算交付）
+
+- [ ] 自然语言经真实模型驱动，能完成开关、调光、抄表、场景四类操作；模型看不到任何寄存器地址。
+- [ ] 所有写操作经过 `CommandGateway.write()/write_many()`，`rg "device.write_point|transport.write" src` 只能命中 gateway/device 内部。
+- [ ] 写后回读不一致必须返回 `verify_mismatch` 并进审计，不能静默当成功。
+- [ ] 策略四类规则（range / interlock / min_interval / require_confirm）各有正例与反例测试；
+      互锁在状态不可信时 fail-closed。
+- [ ] 急停是同步确定性路径：不调模型、不排队、不要求确认；CLI 与 HTTP 都能触发。
+- [ ] 影子状态每个读数带 `read_at` 与 `quality`；后台刷新可配置，关闭时行为与当前一致。
+- [ ] 审计记录 append-only 落盘，进程重启后仍可查；单条记录能回答「谁、何时、对哪个点、想做什么、被哪条规则拦下、回读是什么」。
+- [ ] 传输层：Mock / Modbus TCP / Modbus RTU 全部可用；TCP 有回环集成测试；RTU 有真实串口验收记录。
+- [ ] 一键验证：`pytest` + `ruff` + `mypy` + `switchboard selftest` 全绿。
+- [ ] 文档与代码一致：README 的「已实现/未实现」清单、CLAUDE.md 的实现顺序状态、各 spec 的待决项都有结论。
+
+### 1.3 不在 v1 范围
+
+- OPC UA / MQTT / KNX 等其他协议（`transport/` 已留扩展点）。
+- 多租户、用户体系、Web 前端。
+- 策略热更新（SIGHUP 重载）——列入 v2 待决。
+- 跨设备事务回滚（当前语义是「尽力而为 + 如实报告部分成功」）。
+
+---
+
+## 2. 当前基线（2026-12-07 实测）
+
+| 层 | 状态 | 证据 / 缺口 |
+|---|---|---|
+| `transport/` | Mock、TCP、RTU 已实现 | 57 项测试通过；TCP 用进程内 pymodbus 从站做过回环 + 全链路 gateway 验证；RTU 仅假 client 单测，未上真实串口 |
+| `devices/` | 档案编解码、点表、resolver 完成 | 缺 `word_order` 开关（float32 只支持 big-endian） |
+| `state/` | 影子状态 + quality 完成 | 只有按需拉取，无订阅 / 后台刷新 |
+| `policy/` | 四类规则、短路判定、确认 token、fail-closed 完成 | 互锁每次判定读快照；无状态订阅 |
+| `gateway.py` | 单点/批量写、回读校验、confirm、急停完成 | `write_many` 部分失败语义已有，缺场景层测试 |
+| `skills/` | set_switch / set_level / read_meter / list_devices / emergency_stop | 缺 `set_scene`；`meter` 无专门测试 |
+| `agent/` | 循环、会话、上下文、Anthropic + EchoLLM 完成 | 无脚本化 LLM 测试；确认 token 的人工回路缺失 |
+| `audit.py` | 内存环形缓冲（2000 条） | 无持久化、无导出、无落盘失败语义 |
+| `cli.py` | 7 个子命令 | `audit` 只读内存；`chat` 无确认交互 |
+| 工程基线 | git 已初始化，基线提交 `dd3a32b`；`.venv`（Python 3.12）可用 | 本轮 transport 改动未提交；`mypy src/switchboard` 有 26 个历史错误 |
+
+**当前一键验证结果**
+
+```
+.venv/Scripts/python -m pytest -q                57 passed
+.venv/Scripts/python -m ruff check src tests     All checks passed
+.venv/Scripts/python -m mypy src/switchboard/transport/   6 files, no issues
+.venv/Scripts/switchboard.exe selftest           7/7 通过
+```
+
+---
+
+## 3. 不变量（任何里程碑都不得违背）
+
+| # | 不变量 | 检查方式 |
+|---|---|---|
+| I1 | 模型碰不到寄存器；Skill 只认信号名 | 代码评审 + `rg "transport\|device\." src/switchboard/skills` |
+| I2 | 唯一写入口是 `CommandGateway` | `rg "write_point\|transport.write" src` 只出现在 gateway/device 内部 |
+| I3 | 写后必回读，不一致按失败处理 | `verify_readback` 默认 True；有 verify_mismatch 测试 |
+| I4 | 急停不引入 LLM / 确认 / 排队 | `emergency_stop()` 单测：跳过互锁与频率，保留量程 |
+| I5 | 读数带 `read_at` 与 `quality` | `PointReading` 模型 + 上下文快照 |
+| I6 | 互锁 fail-closed | 缺读数 / stale / error 都按条件成立处理 |
+| I7 | 读可重试，写绝不重放 | transport 单测：写超时只尝试一次 |
+| I8 | pymodbus 是可选依赖 | 未安装时 mock 链路与测试仍可运行 |
+
+---
+
+## 4. 里程碑总览
+
+| 里程碑 | 目标 | 依赖 | 预估 | 退出标准 |
+|---|---|---|---|---|
+| M0 | 基线固化与质量门 | — | 0.5 人日 | 改动提交；一键检查脚本可跑；mypy 归零或有明确豁免清单 |
+| M1 | 策略互锁的状态订阅 | M0 | 2 人日 | 可配置后台刷新；变更事件可观察；fail-closed 不变；无任务泄漏 |
+| M2 | 审计持久化 | M0 | 1.5 人日 | JSONL append-only + 轮转；重启可查；落盘失败可感知 |
+| M3 | 场景 Skill | M2（审计串起来） | 1.5 人日 | `set_scene` 端到端；整批判定；部分失败如实报告 |
+| M4 | Agent 层硬化与确认回路 | M3 | 2 人日 | 脚本化 LLM 测试；高危操作人工确认；真模型冒烟通过 |
+| M5 | HTTP 交互面 | M4 | 2 人日 | `/chat`、`/estop`、`/state`、`/audit` 可用且有测试 |
+| M6 | 现场联调与验收 | M1–M5 + 硬件 | 3 人日（含等待） | TCP/RTU 真机验收记录；8h 稳定性；审计文件完整 |
+
+合计约 12.5 人日（不含硬件等待与返工）。M0–M5 可独立于硬件完成。
+
+---
+
+## 5. 详细任务
+
+### M0 基线固化与质量门（0.5 人日）
+
+| ID | 任务 | 文件 | 验收 |
+|---|---|---|---|
+| M0.1 | 提交本轮 transport 改动，提交信息写清 pymodbus 适配与写不重试的取舍 | git | `git log` 可回溯；工作区干净 |
+| M0.2 | 新增 `scripts/check.py`（或等价入口），顺序跑 pytest → ruff → mypy；失败非零退出 | `scripts/check.py`、README | 一条命令复现全部检查 |
+| M0.3 | 修掉 26 个 mypy 历史错误：Skill 参数用 `cast`/泛型化、补 `types-PyYAML`、`session.history` 标注、`cli` 的 LLM 变量类型 | 多个 | `mypy src/switchboard` 退出 0 |
+| M0.4 | 依赖锁定：生成 `uv.lock`，README 写明使用 `.venv/Scripts/python` | `uv.lock`、README | 新机器按 README 可复现 57 项测试 |
+| M0.5 | 明确 `pymodbus` 版本窗口（>=3.8 支持 `device_id`；3.6/3.7 走 `slave` 兼容路径），在 `pyproject.toml` 注释 | `pyproject.toml` | 安装 3.16 与 3.7 时测试行为一致（3.7 可选验证） |
+
+**风险**：mypy strict 下改历史代码容易夹带行为变化。约束：只加类型、不改逻辑；每改一个模块跑一次该模块测试。
+
+---
+
+### M1 策略互锁的状态订阅（2 人日）
+
+目标：让互锁条件点的状态**持续新鲜**，而不是每次写前才读影子状态；同时保持默认行为不变
+（`docs/architecture.md` §4.2：≤200 点时拉取式足够，>200 点再上后台轮询）。
+
+**设计（建议，实施前确认）**
+
+- `state/shadow.py`
+  - `ChangeEvent`（frozen dataclass）：`key`、`previous`、`current`、`changed_at`。
+  - `add_listener(cb) / remove_listener(cb)`；`update()` 后仅当 `value` 或 `quality` 变化才通知，避免刷新风暴。
+- `policy/engine.py`
+  - `watch_points() -> frozenset[PointKey]`：汇总所有 `InterlockRule.when` 引用的点。
+- `state/poller.py`（新增）
+  ```python
+  class StatePoller:
+      def __init__(self, gateway, points, interval_s, *, max_consecutive_errors=3): ...
+      async def start(self) -> None: ...   # 创建后台 task
+      async def stop(self) -> None: ...    # cancel + await，幂等
+  ```
+  - 每次 tick 按 `points` 逐点 `gateway.read()`；读失败由 gateway 记 `quality=error`，poller 不中断，
+    连续失败超阈值打 warning（`logging`）。
+  - 总线本身是串行的，poller 与前台写共用同一把 transport 锁；不额外排队。
+- `config/runtime.yaml`（新增）
+  ```yaml
+  state_refresh:
+    mode: pull          # pull（默认）| poll
+    interval_s: 2.0
+  audit:
+    path: audit/audit.jsonl
+    rotate_mb: 32
+  ```
+- `config.py`：`load_runtime_config()`；`build_runtime(..., runtime_config=...)`；`Runtime.start()`
+  在 `gateway.refresh()` 之后按 mode 启动 poller；`stop()` 先停 poller 再关设备。
+- `cli.py`：`--poll/--no-poll` 覆盖配置（现场排查用），`switchboard watch` 可选（显示事件流）。
+
+| ID | 任务 | 测试 |
+|---|---|---|
+| M1.1 | ShadowState 监听器与变更事件 | 值变触发、质量变触发、相同值刷新不触发、移除监听器后不触发 |
+| M1.2 | PolicyEngine.watch_points() | 多规则去重；无互锁时为空集；非法引用在装载期已由现有逻辑报错 |
+| M1.3 | StatePoller | 按 interval 刷新；stop 后无残留 task；读失败不退出；连续失败计数 |
+| M1.4 | Runtime 装配 | pull 模式行为与现在完全一致；poll 模式启动/停止顺序正确 |
+| M1.5 | fail-closed 回归 | poller 读失败 → quality=error → 互锁仍 deny（有测试） |
+
+**退出标准**：`mode: pull` 时全量测试与 selftest 与 M0 一致；`mode: poll` 下互锁测试在状态刷新后
+能正确放行/拦截；`asyncio` 无 "Task was destroyed but it is pending" 警告。
+
+**风险**：后台轮询与写操作抢总线。缓解：逐点低频、与前台共用锁、默认关闭；现场点数 >200 时再评估
+批量读（按设备一次读连续区间）。
+
+---
+
+### M2 审计持久化（1.5 人日）
+
+目标：审计从「内存里能看」变成「落盘可追溯」，且落盘失败不能悄悄吞掉。
+
+**设计（建议）**
+
+- `policy/audit.py`
+  - `AuditSink` 协议：`write(record)`、`flush()`、`close()`。
+  - `MemorySink`：现有 `deque(maxlen=2000)`。
+  - `JsonlSink`：append-only；内部 `asyncio.Queue` + 后台 writer task，
+    避免在事件循环里做阻塞文件 IO（CLAUDE.md 约束）；定时 flush（默认 1s）。
+  - `AuditLog`：同步写内存环形缓冲、异步入队文件；`record()` 返回 `bool`（是否成功入队）。
+  - 队列满 / 写盘异常：置 `degraded=True`，暴露 `degraded_reason`，不阻塞硬件路径。
+- `models.py`：`CommandReceipt` 增加 `audit_ok: bool = True`（默认值保证旧测试不破）。
+- `gateway.py`：`_execute()` 记录审计后，若失败用 `model_copy(update={"audit_ok": False})` 标记回执；
+  `SkillResult.summary` 追加「审计降级」提示，让模型和人都知道。
+- 轮转：按大小（默认 32MB）切到 `audit-YYYYmmdd-HHMMSS.jsonl`；启动时校验目录可写。
+- `cli.py`：`audit --tail N / --since ISO8601 / --json / --export PATH`；`--file` 可读历史文件。
+
+| ID | 任务 | 测试 |
+|---|---|---|
+| M2.1 | AuditSink / MemorySink / JsonlSink | 单条 JSON 字段完整；追加不覆盖；重启后历史仍在 |
+| M2.2 | 异步 writer 生命周期 | start/stop 排空队列；stop 幂等；无未 await 协程警告 |
+| M2.3 | 降级语义 | 模拟磁盘错误：写入仍成功、回执 `audit_ok=False`、日志有错误；不抛给硬件路径 |
+| M2.4 | 轮转 | 超过阈值生成新文件；旧文件不被改写 |
+| M2.5 | CLI 查询 | `--tail/--since/--json` 输出与文件一致 |
+
+**退出标准**：selftest 的「审计记录完整」仍通过；临时目录跑一次写→杀进程→重启，`--file` 能读到
+上一条记录；`audit_ok=False` 路径有测试。
+
+**风险**：审计写盘引入异步生命周期复杂度。缓解：先做同步 append + `flush()`（实现最简单），
+压测出现阻塞再切队列；计划默认按队列版实现，若两天内做不完降级为同步版并记录原因。
+
+---
+
+### M3 场景 Skill（1.5 人日）
+
+目标：补上 `set_scene`，验证「一次意图 → 多条命令 → 整批判定 → 部分失败如实报告」这条路径。
+
+**设计**
+
+- `config/scenes.yaml`
+  ```yaml
+  scenes:
+    away:
+      label: 离家
+      steps:
+        - signal: living_light
+          on: false
+        - signal: main_dimmer
+          percent: 0
+        - signal: exhaust_fan
+          on: false
+  ```
+- `skills/builtin/scene.py`：`SetSceneSkill(name="set_scene", risk=MEDIUM)`；
+  只认信号名，经 `ctx.resolve()` 翻译；未知场景返回可用场景列表。
+- 执行：全部步骤先解析成 `DeviceCommand`，一次 `gateway.write_many(commands, risk=MEDIUM)`，
+  让策略看到 `batch_size`；部分失败按 `summarize_receipts()` 如实汇总（沿用现有 6/7 风格）。
+- 语义保持 `docs/policy-spec.md` §待决 3：**尽力而为 + 如实报告，不回滚**。若整批被
+  `max_points_per_command` 或 `require_confirm` 拦下，则一条都不执行。
+- `list_devices` 输出追加场景清单（模型自查）。
+
+| ID | 任务 | 测试 |
+|---|---|---|
+| M3.1 | 场景配置模型与装载期校验（未知信号/未知设备立即报错） | 非法场景在 build_runtime 阶段失败 |
+| M3.2 | SetSceneSkill 命令组装 | 3 步场景 → 3 条命令，顺序保持 |
+| M3.3 | 部分失败 | 中间一步被互锁拒绝：其余执行、summary 写明失败项与规则 id |
+| M3.4 | 整批边界 | 超过 `max_points_per_command` 全拒；HIGH 风险触发 confirm |
+| M3.5 | 回读不一致 | 场景内某点 verify_mismatch：`ok=False`，审计有记录 |
+
+**退出标准**：新增场景测试 ≥5 条；selftest 增加一个场景环节（7→8）；模型目录里能看到场景名。
+
+---
+
+### M4 Agent 层硬化与确认回路（2 人日）
+
+目标：把「循环能跑」变成「循环在坏输入、坏工具、坏模型下仍然可控」，并补上人工确认闭环。
+
+| ID | 任务 | 说明 / 验收 |
+|---|---|---|
+| M4.1 | 脚本化 FakeLLM | 按预设返回工具调用/文本；测试多轮、连续工具调用、最终答复 |
+| M4.2 | 错误回灌测试 | 未知工具、参数非法、Skill 业务失败、gateway 拒绝 → `is_error=True` 且模型能看到原因 |
+| M4.3 | 并发与步数 | 同轮多工具串行（断言调用顺序）；`max_steps` 截断；不产生死循环 |
+| M4.4 | 上下文质量 | 系统提示包含每个读数的 quality；stale 点必须显示 stale（构造 aged 快照） |
+| M4.5 | 人工确认回路 | `confirm_pending` 时：CLI 打印操作摘要 + 确认提示；用户输入 y 后 `gateway.confirm(token, cmd)`；模型**不能**自行确认。测试：拒绝确认、token 过期、命令变更导致 token 失效 |
+| M4.6 | 真模型冒烟 | `pip install -e ".[llm]"` + 设置 key；`chat` 完成「关客厅灯→读电表」两轮；记录为人工验收，不进 CI |
+
+**退出标准**：`tests/` 中 Agent 层 ≥6 条；EchoLLM 离线模式可完整演示；真模型冒烟记录写入
+`docs/harness-plan.md` 的验收表（日期、模型、结果）。
+
+**风险**：确认交互与循环耦合。缓解：确认放在 `AgentSession`/CLI 层，Skill 与 gateway 不知道 UI；
+token 校验仍在 `gateway.confirm()`。
+
+---
+
+### M5 HTTP 交互面（2 人日）
+
+目标：让 harness 不止能 CLI 用，给现场/集成方一个稳定入口。
+
+| ID | 任务 | 说明 |
+|---|---|---|
+| M5.1 | `server.py`（FastAPI） | `POST /chat`、`POST /estop`、`GET /state`、`GET /audit` |
+| M5.2 | 鉴权 | Bearer token 从 `SWITCHBOARD_TOKEN` 读；未设置时只监听 127.0.0.1 并告警 |
+| M5.3 | 急停旁路 | `/estop` 直接 `gateway.emergency_stop()`，不经过会话队列、不调模型 |
+| M5.4 | 生命周期 | startup 连接 + 预热 + 启动 poller/audit writer；shutdown 逆序关闭 |
+| M5.5 | 测试 | `httpx.ASGITransport` 覆盖四类端点；鉴权失败 401；estop 在模型不可用时仍成功 |
+
+**退出标准**：`uvicorn switchboard.server:app` 本地起服务，curl 打通四端点；测试不依赖网络。
+
+**风险**：新增 Web 依赖（fastapi/uvicorn）与「最小依赖」偏好冲突。缓解：放 `[http]` extra，CLI 用户不装。
+
+---
+
+### M6 现场联调与验收（3 人日，依赖硬件）
+
+| ID | 任务 | 说明 |
+|---|---|---|
+| M6.1 | `word_order` 支持 | 档案级 `word_order: big|little`，float32/int32 解码与编码都覆盖；有单测 |
+| M6.2 | 地址基准核对 | 明确档案 address 为 0-based 协议地址；现场用「读已知寄存器」脚本核对，不是靠猜 40001 偏移 |
+| M6.3 | RTU 真串口 | 单从站、多从站（同口不同 unit_id）、断线重连；记录帧间隔与超时参数 |
+| M6.4 | TCP 真设备 | unit_id、timeout、retries、写后回读；记录一次 verify_mismatch 的现场现象 |
+| M6.5 | 稳定性 | 8h 连续读写（含 poller），观察内存、task、审计文件大小与轮转 |
+| M6.6 | 多主站冲突 | 若 PLC 也写同一批寄存器：先只读标记「不独占」，回读不一致时进告警而不是误判故障；实现最小方案并记录 |
+| M6.7 | 验收脚本 | `scripts/hardware_check.py`：连设备→读点→写一个安全点→回读→急停，输出报告 |
+
+**退出标准**：一份现场验收记录（设备型号、地址、参数、结果、异常）；审计文件可导出并抽查 10 条
+与操作日志对得上；急停物理按钮与 `switchboard stop` 均验证。
+
+---
+
+## 6. 测试矩阵
+
+| 层级 | 必测用例 | 运行方式 |
+|---|---|---|
+| 模型/档案 | dtype 往返、量程越界、地址重叠、word_order | 单测 |
+| transport | 四区映射、位截断、寄存器掩码、异常码、读重试、写不重试、串口复用/冲突 | 假 client 单测 |
+| transport 集成 | TCP 回环读写、越界读异常码 | 进程内 pymodbus server（不进 CI 或标记 integration） |
+| gateway | 写后回读、verify_mismatch、互锁、频率、批量、confirm token、急停 | 单测 + selftest |
+| state/poller | 变更事件、刷新周期、失败不中断、fail-closed | 单测（可控时钟/短间隔） |
+| audit | JSONL 字段、追加、轮转、重启可读、落盘降级 | 单测 + 临时目录 |
+| skills | 每个 Skill 正例/拒绝/回读不一致；场景部分失败 | 单测 |
+| agent | 多轮、错误回灌、串行、max_steps、确认回路 | 脚本化 FakeLLM |
+| HTTP | 四端点、鉴权、急停旁路 | ASGI 测试 |
+| 全链路 | 自然语言 → 设备 → 回读 → 审计 | selftest（mock）+ 现场脚本 |
+
+**质量门（每个里程碑必跑）**
+
+```
+.venv/Scripts/python -m pytest -q
+.venv/Scripts/python -m ruff check src tests
+.venv/Scripts/python -m mypy src/switchboard
+.venv/Scripts/switchboard.exe selftest
+```
+
+---
+
+## 7. 风险登记
+
+| 风险 | 影响 | 缓解 | 归属 |
+|---|---|---|---|
+| 后台轮询与写抢总线 | 写延迟、偶发超时 | 共用 transport 锁；默认 pull；逐点低频 | M1 |
+| 审计异步生命周期泄漏 task | 退出卡住/丢最后几条 | stop 排空队列 + 超时；测试断言无 pending task | M2 |
+| 落盘失败被静默吞掉 | 事故无法追溯 | 回执 `audit_ok=False` + 明显告警；不阻塞硬件 | M2 |
+| 场景部分失败被模型说成全部成功 | 误判现场状态 | summary 强制「N/M + 失败项 + 规则」；测试覆盖 | M3 |
+| 模型自行重试被拒操作 | 刷频率、反复撞互锁 | 系统提示 + loop 把拒绝作为 is_error；不自动重试 | M4 |
+| 确认 token 被模型拿到并重放 | 绕过二次确认 | token 只在人工 UI 展示；工具结果里不含 token | M4 |
+| HTTP 暴露被扫描 | 未授权操作 | 默认仅 127.0.0.1；Bearer token；estop 单独鉴权 | M5 |
+| float32 字序反了 | 读数错一个数量级 | `word_order` + 现场已知值核对 | M6 |
+| 多主站同时写 | 回读误报 verify_mismatch | 设备级「是否独占写入」标记；只读点不做回读失败告警 | M6 |
+| 无真机导致 M6 卡住 | 交付延期 | M1–M5 与硬件解耦；用回环 + mock 先验收 | 计划层 |
+
+---
+
+## 8. 待决事项与建议默认值
+
+| # | 问题 | 建议默认 | 何时定 |
+|---|---|---|---|
+| D1 | 确认 token 作用域（单次/单点/会话） | 单次、单点、120s | M4 前 |
+| D2 | 影子状态刷新：拉取 vs 后台轮询 | 默认 pull；`runtime.yaml` 可切 poll，2s | M1 前 |
+| D3 | 写失败重试语义 | 传输层只重试读；写不重放（已实现） | 已定 |
+| D4 | 多主站冲突 | v1 只做「非独占」标记 + 告警，不做仲裁 | M6 前 |
+| D5 | 场景失败是否回滚 | 不回滚，如实报告部分成功 | M3 前 |
+| D6 | 审计 fsync 频率 | 1s 定时 flush；断电最多丢 1s | M2 前 |
+| D7 | 策略热更新 | v1 重启生效；v2 再做 SIGHUP | v2 |
+| D8 | HTTP 鉴权形态 | Bearer token + 默认 localhost | M5 前 |
+
+---
+
+## 9. 交付物清单
+
+| 里程碑 | 代码 | 文档/证据 |
+|---|---|---|
+| M0 | `scripts/check.py`、类型修复 | 提交记录、一次全绿输出 |
+| M1 | `state/poller.py`、`shadow` 订阅、`runtime.yaml` | poll 模式测试输出、无 task 警告 |
+| M2 | `audit.py` sink、`audit_ok` 字段、CLI 查询 | 样例 JSONL、重启可读记录、降级测试 |
+| M3 | `scene.py`、`scenes.yaml` | 场景测试、selftest 8/8 |
+| M4 | 测试用 FakeLLM、确认回路 | agent 测试清单、真模型冒烟记录 |
+| M5 | `server.py`、`[http]` extra | curl 记录、ASGI 测试 |
+| M6 | `word_order`、`hardware_check.py` | 现场验收表、8h 稳定性记录 |
+
+---
+
+## 10. 排期建议
+
+| 周 | 内容 | 备注 |
+|---|---|---|
+| 第 1 周 | M0、M1、M2 | 全部可离线完成，每 2 天一次质量门 |
+| 第 2 周 | M3、M4 | M4 的真模型冒烟需要 key，可放周末 |
+| 第 3 周 | M5、M6.1–M6.2 | HTTP 与档案增强 |
+| 硬件到位后 | M6.3–M6.7 | 预留返工时间；先 RTU 单从站，再多从站 |
+
+每周结束更新本文档的「当前基线」表与证据；未完成的项顺延而不是压缩测试。
+
+---
+
+## 11. 变更控制
+
+- 改动分层结构、写入口或安全不变量：先改 `README.md` 的设计立场，再改本文档。
+- 新增 Skill / 规则类型：更新 `docs/skill-spec.md` 或 `docs/policy-spec.md` 的清单与测试矩阵。
+- 任何「待决」项做出决定：从 §8 移到对应里程碑，并记录决定理由与影响面。
+- 本计划与代码冲突时，以代码的实测行为为准，先修文档再继续排期。

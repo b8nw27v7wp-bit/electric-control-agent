@@ -4,8 +4,8 @@
 形态对标智能家居中枢：用户用自然语言表达意图，中枢把意图翻译成具体回路的读写，
 并把所有执行收敛到一条可审计、可拦截、可回读校验的通道上。
 
-这个仓库当前是**规格 + 骨架**：接口契约、数据模型、示例配置已经定稿，
-执行层与推理层的实现按骨架逐层填充。
+这个仓库当前是**规格 + 可运行实现**：接口契约、数据模型、示例配置已定稿，
+Mock 链路完整跑通，真实 Modbus TCP/RTU 已接通（RTU 仍需现场串口联调）。
 
 ---
 
@@ -97,6 +97,7 @@ switchboard/
 │   └── policy.yaml                 # 量程 / 互锁 / 频率 / 确认规则
 ├── docs/
 │   ├── architecture.md             # 分层、时序、扩展点
+│   ├── harness-plan.md             # 搭建计划：里程碑、任务、测试矩阵、风险
 │   ├── device-profile-spec.md      # 设备档案 YAML 规格
 │   ├── skill-spec.md               # Skill 契约与风险分级
 │   └── policy-spec.md              # 策略规则类型与判定顺序
@@ -108,6 +109,7 @@ switchboard/
 │   ├── transport/
 │   │   ├── base.py                 # Transport 协议 + 只认裸寄存器的边界
 │   │   ├── mock.py                 # 内存实现（测试与离线演示用）
+│   │   ├── _modbus.py              # pymodbus 适配：连接、分发、错误归一化、读重试
 │   │   ├── modbus_tcp.py
 │   │   └── modbus_rtu.py
 │   ├── devices/
@@ -208,17 +210,20 @@ if receipt.status != "applied":
 
 ## 本轮边界
 
-已经落地并且跑通的：核心模型、设备档案编解码、Mock 传输层、策略引擎与四类规则、
+已经落地并且跑通的：核心模型、设备档案编解码、Mock 传输层、真实 Modbus
+TCP/RTU 传输层（pymodbus 3.x，含串口总线复用与错误归一化）、策略引擎与四类规则、
 `CommandGateway`（含回读校验、确认 token、急停路径）、全部内置 Skill、
-Agent 循环与工具分发、示例配置、CLI 六个子命令。
+Agent 循环与工具分发、示例配置、CLI 七个子命令。
 
 `switchboard selftest` 覆盖 7 个环节：初始读取、写后回读、越界拒绝、
-跨设备缩放读数、互锁拦截、急停、审计完整性——当前 7/7 通过；`tests/` 26 项全绿。
+跨设备缩放读数、互锁拦截、急停、审计完整性——当前 7/7 通过；`tests/` 57 项全绿。
+
+Modbus TCP 已用进程内 pymodbus 从站做过回环验证：连接、写入、回读校验、
+量程拒绝、变位频率拒绝全部走通。RTU 的帧收发与总线复用有单元测试覆盖，
+但尚未在真实串口/RS-485 总线上联调。
 
 **还没有实现**（按 `docs/architecture.md` 的优先级顺序填）：
 
-1. `transport/modbus_tcp.py` / `modbus_rtu.py` 的真实 pymodbus 绑定（当前抛 `NotImplementedError`）
-2. `skills/builtin/*` 的具体命令组装
-3. `agent/loop.py` 的工具分发与多轮收敛
-4. 互锁规则的状态订阅（当前按需读取影子状态）
-5. 审计日志的持久化后端（当前是内存环形缓冲）
+1. `set_scene` 组合场景 Skill（整组命令一次交给 `gateway.write_many()`）
+2. 互锁规则的状态订阅（当前按需读取影子状态）
+3. 审计日志的持久化后端（当前是内存环形缓冲）

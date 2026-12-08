@@ -1,54 +1,180 @@
 """Modbus RTU（串口）传输层。
 
-**当前是骨架**：`connect()` 抛 `NotImplementedError`。
-补实现时注意以下几点，它们是现场踩过的坑：
+现场踩过的三个坑，实现里都有对应处理：
 
-1. **串口独占。** 同一 COM 口不能被两个进程打开；多设备共享一条 RS-485 总线时，
-   必须复用同一个 client，靠 `unit_id` 区分从站——不要一台设备建一个连接。
-2. **帧间隔。** 波特率 9600 下帧间需要 ≥3.5 字符时间，pymodbus 默认已处理，
-   但如果自己拼帧必须补上，否则从站丢帧。
-3. **重试。** 总线超时重试可以，但写命令重试要确认是"没发出去"还是"发出去了没回应"。
-   骨架的约定是传输层不重放业务命令，上层不重试写。
+1. **串口独占。** 同一 COM 口不能被两个 client 同时打开。多设备共享一条
+   RS-485 总线时，`SerialBusPool` 按串口参数复用同一个 client，靠 `unit_id`
+   区分从站；同一串口上的帧也共用一把锁，避免两个设备的请求交错。
+2. **帧间隔。** 9600 波特率下帧间需要 ≥3.5 字符时间，pymodbus 的 RTU framer
+   已处理，这里不自己拼帧。
+3. **重试。** 读失败可以重试（重连后重发）；写命令**绝不重放**——
+   "没发出去"和"发出去了没回应"在总线上无法区分，重放可能让物理动作执行两次。
 
-    connect()   → AsyncModbusSerialClient(port=serial_port, baudrate=, bytesize=,
-                  parity=, stopbits=, timeout=); await client.connect()
-    read()/write() → 同 modbus_tcp 的映射，多传 slave=unit_id
+一个 transport 实例对应一台从站（一个 `unit_id`），但底层 client 可以与
+同一串口上的其他从站共享。
 """
 
 from __future__ import annotations
 
-from switchboard.errors import TransportUnavailable
-from switchboard.models import PointKind
+import asyncio
+from contextlib import suppress
+from typing import Any
+
+from switchboard.errors import ProfileError, TransportUnavailable
+from switchboard.transport._modbus import ClientFactory, ModbusTransportBase
 from switchboard.transport.base import TransportConfig
 
+DEFAULT_BAUDRATE = 9600
 
-class ModbusRtuTransport:
-    def __init__(self, config: TransportConfig) -> None:
-        self._config = config
-        self._connected = False
 
-    @property
-    def config(self) -> TransportConfig:
-        return self._config
+class SerialBus:
+    """一条串行总线（一个 COM 口）上的共享状态。"""
 
-    @property
-    def connected(self) -> bool:
-        return self._connected
+    def __init__(self, key: tuple[Any, ...], port: str) -> None:
+        self.key = key
+        self.port = port
+        #: 同一总线上的所有从站共用这把锁，保证帧不交错。
+        self.lock = asyncio.Lock()
+        self.client: Any | None = None
+        self.refs = 0
 
-    async def connect(self) -> None:
-        raise NotImplementedError(
-            "Modbus RTU 传输层尚未实现。参考本模块 docstring 的 pymodbus 映射与串口注意事项。"
+    def client_or_create(self, factory: ClientFactory) -> Any:
+        if self.client is None:
+            self.client = factory()
+        return self.client
+
+    def disconnect(self) -> None:
+        client, self.client = self.client, None
+        if client is not None:
+            with suppress(Exception):  # 关串口失败不该掩盖原始错误
+                client.close()
+
+
+def _bus_key(config: TransportConfig) -> tuple[Any, ...]:
+    """串口参数完全一致才能共享 client；帧格式不同必须重新打开。"""
+    return (
+        config.serial_port,
+        config.baudrate,
+        config.bytesize,
+        config.parity,
+        config.stopbits,
+        config.timeout_s,
+    )
+
+
+class SerialBusPool:
+    """按串口复用 client，引用计数归零时关闭串口。"""
+
+    def __init__(self) -> None:
+        self._buses: dict[tuple[Any, ...], SerialBus] = {}
+        self._port_key: dict[str, tuple[Any, ...]] = {}
+
+    def acquire(self, config: TransportConfig) -> SerialBus:
+        """取一条总线并加引用。同一串口配置冲突时在装载期直接报错。"""
+        port = config.serial_port or ""
+        key = _bus_key(config)
+        owner = self._port_key.get(port)
+        if owner is not None and owner != key:
+            raise ProfileError(
+                f"串口 {port} 已按 {owner} 打开，与当前配置 {key} 不一致；"
+                "同一串口上的设备必须使用相同的波特率与帧格式"
+            )
+        bus = self._buses.get(key)
+        if bus is None:
+            bus = SerialBus(key, port)
+            self._buses[key] = bus
+            self._port_key[port] = key
+        bus.refs += 1
+        return bus
+
+    def release(self, bus: SerialBus) -> None:
+        bus.refs -= 1
+        if bus.refs > 0:
+            return
+        self._buses.pop(bus.key, None)
+        self._port_key.pop(bus.port, None)
+        bus.disconnect()
+
+    def close_all(self) -> None:
+        for bus in list(self._buses.values()):
+            bus.refs = 0
+            bus.disconnect()
+        self._buses.clear()
+        self._port_key.clear()
+
+    def __len__(self) -> int:
+        return len(self._buses)
+
+
+_DEFAULT_POOL: SerialBusPool | None = None
+
+
+def default_bus_pool() -> SerialBusPool:
+    """进程级默认总线池。同一串口上的设备自动共享 client。"""
+    global _DEFAULT_POOL
+    if _DEFAULT_POOL is None:
+        _DEFAULT_POOL = SerialBusPool()
+    return _DEFAULT_POOL
+
+
+def reset_default_bus_pool() -> None:
+    """关闭并清空默认总线池。测试用，生产不需要。"""
+    global _DEFAULT_POOL
+    if _DEFAULT_POOL is not None:
+        _DEFAULT_POOL.close_all()
+    _DEFAULT_POOL = None
+
+
+class ModbusRtuTransport(ModbusTransportBase):
+    """Modbus RTU 传输层。一个实例对应一个 `unit_id`，client 按串口共享。"""
+
+    def __init__(
+        self,
+        config: TransportConfig,
+        client_factory: ClientFactory | None = None,
+        pool: SerialBusPool | None = None,
+    ) -> None:
+        super().__init__(config, client_factory)
+        self._pool = pool if pool is not None else default_bus_pool()
+        self._bus = self._pool.acquire(config)
+        # 覆盖基类的单机锁：同一物理总线上的帧必须串行
+        self._lock = self._bus.lock
+        self._released = False
+
+    def _make_client(self) -> Any:
+        if self._released:
+            raise TransportUnavailable(f"{self._where()} 已关闭，不能重新连接")
+        return self._bus.client_or_create(self._create_client)
+
+    def _create_client(self) -> Any:
+        if self._client_factory is not None:
+            return self._client_factory()
+        try:
+            from pymodbus.client import AsyncModbusSerialClient
+        except ImportError as exc:  # pragma: no cover - 可选依赖
+            raise TransportUnavailable("需要 pymodbus：pip install -e '.[modbus]'") from exc
+        return AsyncModbusSerialClient(
+            port=self._config.serial_port or "",
+            baudrate=self._config.baudrate or DEFAULT_BAUDRATE,
+            bytesize=self._config.bytesize,
+            parity=self._config.parity,
+            stopbits=self._config.stopbits,
+            timeout=self._config.timeout_s,
+            # 重试由传输层显式控制，且写命令不重放
+            retries=0,
         )
 
+    async def _discard(self, client: Any) -> None:
+        """丢掉坏连接但保留总线与引用，下次操作重建 client。"""
+        self._bus.disconnect()
+
     async def close(self) -> None:
-        self._connected = False
-
-    async def read(self, kind: PointKind, address: int, count: int) -> list[int]:
-        if not self._connected:
-            raise TransportUnavailable("Modbus RTU 未连接")
-        raise NotImplementedError
-
-    async def write(self, kind: PointKind, address: int, values: list[int]) -> None:
-        if not self._connected:
-            raise TransportUnavailable("Modbus RTU 未连接")
-        raise NotImplementedError
+        """关闭本从站的连接；总线上的最后一个从站关闭时才释放串口。"""
+        if self._released:
+            return
+        self._released = True
+        async with self._lock:
+            # 不在这里关 client：同一总线上可能还有别的从站在用
+            self._client = None
+            self._connected = False
+        self._pool.release(self._bus)
