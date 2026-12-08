@@ -218,6 +218,10 @@ class CommandReceipt(BaseModel):
     decision: PolicyDecision | None = None
     transport: str = Field(default="", description="命中的传输层描述，排查用")
     detail: str = ""
+    audit_ok: bool = Field(
+        default=True,
+        description="审计是否被落盘端接受；False 表示已降级（内存记录仍在）",
+    )
 
     @property
     def ok(self) -> bool:

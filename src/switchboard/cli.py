@@ -13,13 +13,20 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 
-from switchboard.agent.llm import AnthropicLLM, EchoLLM
+from switchboard.agent.factory import build_llm, describe_llm
+from switchboard.agent.llm import EchoLLM
 from switchboard.agent.session import AgentSession
 from switchboard.config import Runtime, build_runtime
 from switchboard.devices.profile import PointSpec
-from switchboard.errors import PolicyConfigError, ProfileError, SwitchboardError
+from switchboard.errors import (
+    PolicyConfigError,
+    ProfileError,
+    SettingsError,
+    SwitchboardError,
+)
 from switchboard.models import (
     DeviceCommand,
     PointKind,
@@ -27,6 +34,7 @@ from switchboard.models import (
     ReceiptStatus,
     RiskLevel,
 )
+from switchboard.settings import load_llm_config
 
 # --------------------------------------------------------------------------- #
 # 参数
@@ -72,11 +80,13 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("selftest", parents=[common], help="用 mock 跑一遍完整链路")
 
     p_chat = sub.add_parser("chat", parents=[common], help="进入对话")
-    p_chat.add_argument("--model", default=None)
-    p_chat.add_argument("--effort", default="medium")
+    p_chat.add_argument("--provider", default=None, help="llm.yaml 里的 provider 名")
+    p_chat.add_argument("--model", default=None, help="覆盖 provider 的 model")
     p_chat.add_argument(
         "--offline", action="store_true", help="不调用模型，只验证循环与分发"
     )
+
+    sub.add_parser("models", parents=[common], help="列出已配置的模型提供方")
 
     return parser
 
@@ -93,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("\n已中断。", file=sys.stderr)
         return 130
-    except (ProfileError, PolicyConfigError) as exc:
+    except (ProfileError, PolicyConfigError, SettingsError) as exc:
         print(f"配置错误：{exc}", file=sys.stderr)
         return 2
     except SwitchboardError as exc:
@@ -117,6 +127,8 @@ async def _dispatch(args: argparse.Namespace) -> int:
             return await _selftest(args)
         case "chat":
             return await _chat(args)
+        case "models":
+            return await _models(args)
         case _:  # pragma: no cover
             print(f"未知命令 {args.command}", file=sys.stderr)
             return 2
@@ -327,14 +339,15 @@ async def _selftest(args: argparse.Namespace) -> int:
 
 async def _chat(args: argparse.Namespace) -> int:
     rt = await _prepare(args)
+    llm_config = load_llm_config(args.config)
 
     if args.offline:
         llm = EchoLLM()
+        mode = "离线回显"
     else:
-        options: dict[str, str] = {"effort": args.effort}
-        if args.model:
-            options["model"] = args.model
-        llm = AnthropicLLM(**options)
+        llm = build_llm(llm_config, provider=args.provider, model=args.model)
+        mode = describe_llm(llm_config, provider=args.provider, model=args.model)
+
     session = AgentSession(
         llm=llm,
         skills=rt.skills,
@@ -344,7 +357,6 @@ async def _chat(args: argparse.Namespace) -> int:
         shadow=rt.shadow,
     )
 
-    mode = "离线回显" if args.offline else "Claude"
     print(f"switchboard chat（{mode}，会话 {session.session_id}）。输入 exit 退出。")
     while True:
         try:
@@ -363,6 +375,27 @@ async def _chat(args: argparse.Namespace) -> int:
         print(reply)
 
     await rt.stop()
+    return 0
+
+
+async def _models(args: argparse.Namespace) -> int:
+    config = load_llm_config(args.config)
+    print(f"默认 provider：{config.default}")
+    print("")
+    width = max((len(name) for name in config.providers), default=4)
+    for name in sorted(config.providers):
+        spec = config.providers[name]
+        if spec.kind == "echo":
+            key_state = "无需 key"
+        elif os.environ.get(spec.api_key_env):
+            key_state = "已设置"
+        else:
+            key_state = f"未设置 {spec.api_key_env}"
+        location = spec.base_url or "-"
+        print(
+            f"{name:<{width}}  {spec.kind:<14}  {spec.model:<20}  "
+            f"{location}  key={key_state}"
+        )
     return 0
 
 

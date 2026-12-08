@@ -1,0 +1,23 @@
+# 运行时设置：状态刷新、审计、Web 服务。
+#
+# 这里放「部署环境」相关的东西；设备点表在 devices/，安全规则在 policy.yaml。
+
+state_refresh:
+  # poll：后台按 interval_s 刷新全部点，Web 状态区与互锁条件保持新鲜
+  # pull：只在读写发生时更新（旧行为），适合点少或总线慢的现场
+  mode: poll
+  interval_s: 1.0
+  max_consecutive_errors: 3
+
+audit:
+  enabled: true
+  path: audit/audit.jsonl
+  rotate_mb: 32
+  keep: 10
+
+server:
+  # 个人开箱即用：只监听本机，不设账号。
+  # 改成 0.0.0.0 或局域网地址时，必须设置 token_env 指向的环境变量，否则拒绝启动。
+  bind: 127.0.0.1
+  port: 8080
+  token_env: SWITCHBOARD_TOKEN

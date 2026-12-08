@@ -241,6 +241,16 @@ class PolicyEngine:
     def config(self) -> PolicyConfig:
         return self._config
 
+    def watch_points(self) -> frozenset[PointKey]:
+        """互锁条件点。
+
+        后台刷新至少覆盖这些点，否则互锁会在空闲时读到 stale 状态并 fail-closed。
+        返回 `(device_id, point)` 集合，去重。
+        """
+        return frozenset(
+            (rule.when.device, rule.when.point) for rule in self._rules(InterlockRule)
+        )
+
     # -- 公共入口 ---------------------------------------------------------- #
 
     def evaluate(self, command: DeviceCommand, ctx: PolicyContext) -> PolicyDecision:

@@ -25,6 +25,17 @@ class ProfileError(SwitchboardError):
     """设备档案非法：点不存在、类型不匹配、地址重叠、值越界等。"""
 
 
+class SettingsError(SwitchboardError):
+    """`llm.yaml` / `runtime.yaml` 等运行时配置非法。装载期就该失败。"""
+
+
+class LLMError(SwitchboardError):
+    """模型调用失败：缺 key、HTTP 错误、响应形状不符。
+
+    模型不可用是**基础设施故障**，不是业务拒绝，所以走异常而不是回执。
+    """
+
+
 class PolicyConfigError(SwitchboardError):
     """策略配置非法：规则 id 重复、引用了不存在的设备/点。"""
 

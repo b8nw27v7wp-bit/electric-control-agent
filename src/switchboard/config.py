@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -18,13 +19,15 @@ from switchboard.devices.resolver import DeviceResolver, SignalConfig, empty_res
 from switchboard.errors import PolicyConfigError, ProfileError, SignalError
 from switchboard.gateway import CommandGateway
 from switchboard.models import TransportKind
-from switchboard.policy.audit import AuditLog
+from switchboard.policy.audit import AuditLog, JsonlSink
 from switchboard.policy.engine import PolicyConfig, PolicyEngine
+from switchboard.settings import RuntimeSettings, load_runtime_settings
 from switchboard.skills.base import Skill
 from switchboard.skills.builtin.emergency import EmergencyStopSkill
 from switchboard.skills.builtin.meter import ListDevicesSkill, ReadMeterSkill
 from switchboard.skills.builtin.switch import SetLevelSkill, SetSwitchSkill
 from switchboard.skills.registry import SkillRegistry
+from switchboard.state.poller import StatePoller
 from switchboard.state.shadow import ShadowState
 from switchboard.transport.base import Transport, TransportConfig, TransportFactory
 from switchboard.transport.mock import MockTransport
@@ -32,6 +35,8 @@ from switchboard.transport.mock import MockTransport
 DEVICES_DIRNAME = "devices"
 POLICY_FILENAME = "policy.yaml"
 SIGNALS_FILENAME = "signals.yaml"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -46,17 +51,26 @@ class Runtime:
     audit: AuditLog
     skills: SkillRegistry
     config_dir: Path
+    settings: RuntimeSettings
+    poller: StatePoller | None = None
 
     async def start(self) -> dict[str, str | None]:
         """连接全部设备并预热影子状态。
 
         预热不是可选项：互锁 fail-closed，没有初始读数会拒绝一切写入。
+        `state_refresh.mode == "poll"` 时在预热后启动后台刷新。
         """
         results = await self.registry.connect_all()
+        await self.audit.start()
         await self.gateway.refresh()
+        if self.poller is not None:
+            await self.poller.start()
         return results
 
     async def stop(self) -> None:
+        if self.poller is not None:
+            await self.poller.stop()
+        await self.audit.stop()
         await self.registry.close_all()
 
 
@@ -180,21 +194,57 @@ def build_runtime(
     factory: TransportFactory | None = None,
     verify_readback: bool = True,
     skills: list[Skill] | None = None,
+    settings: RuntimeSettings | None = None,
 ) -> Runtime:
     """从配置目录装配一套运行时。**不连接设备**——调用方负责 `await rt.start()`。"""
     root = Path(config_dir)
     profiles = load_devices(root / DEVICES_DIRNAME)
     policy_config = load_policy(root / POLICY_FILENAME)
+    runtime_settings = settings if settings is not None else load_runtime_settings(root)
 
     registry = DeviceRegistry.build(profiles, factory or default_transport_factory)
     resolver = load_signals(root / SIGNALS_FILENAME, registry)
     policy = PolicyEngine(policy_config, registry)
     shadow = ShadowState()
-    audit = AuditLog()
+
+    audit_settings = runtime_settings.audit
+    audit_sink: JsonlSink | None = None
+    if audit_settings.enabled:
+        audit_path = Path(audit_settings.path)
+        if not audit_path.is_absolute():
+            # 相对路径以配置目录的上一级（项目根）为基准，避免产物落进 config/
+            audit_path = root.resolve().parent / audit_path
+        audit_sink = JsonlSink(
+            audit_path,
+            rotate_bytes=int(audit_settings.rotate_mb * 1024 * 1024),
+            keep=audit_settings.keep,
+        )
+    audit = AuditLog(sink=audit_sink)
     gateway = CommandGateway(
         registry, policy, shadow, audit, verify_readback=verify_readback
     )
     skill_registry = SkillRegistry(skills if skills is not None else default_skills())
+
+    poller: StatePoller | None = None
+    refresh = runtime_settings.state_refresh
+    if refresh.mode == "poll":
+        points = [
+            (device.id, spec.name)
+            for device in registry.all()
+            for spec in device.profile.points.values()
+        ]
+        if len(points) > 200:
+            logger.warning(
+                "点数为 %s，超过 200；后台轮询会明显增加总线负载，"
+                "建议在 runtime.yaml 改回 pull 或缩小轮询范围",
+                len(points),
+            )
+        poller = StatePoller(
+            gateway,
+            points,
+            interval_s=refresh.interval_s,
+            max_consecutive_errors=refresh.max_consecutive_errors,
+        )
 
     return Runtime(
         registry=registry,
@@ -205,4 +255,6 @@ def build_runtime(
         audit=audit,
         skills=skill_registry,
         config_dir=root,
+        settings=runtime_settings,
+        poller=poller,
     )

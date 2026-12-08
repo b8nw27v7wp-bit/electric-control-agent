@@ -1,0 +1,69 @@
+"""按配置构造 LLM 客户端。
+
+`agent/loop.py` 只依赖 `LLMClient` 协议；这里负责把 `llm.yaml` 里的 provider
+翻译成具体适配器。新增厂商 = 新增一个 kind + 一个适配器，循环不改。
+"""
+
+from __future__ import annotations
+
+from switchboard.agent.llm import AnthropicLLM, EchoLLM, LLMClient
+from switchboard.agent.openai_compat import OpenAICompatLLM
+from switchboard.errors import SettingsError
+from switchboard.settings import LLMConfig, ProviderConfig
+
+
+def build_llm(
+    config: LLMConfig,
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+) -> LLMClient:
+    """构造客户端。`provider` 缺省用 `llm.yaml` 的 default。"""
+    name = config.resolve_name(provider)
+    spec = config.provider(name)
+    return _build_one(spec, model or spec.model)
+
+
+def _build_one(spec: ProviderConfig, model: str) -> LLMClient:
+    if spec.kind == "echo":
+        return EchoLLM()
+    if spec.kind == "anthropic":
+        return AnthropicLLM(
+            model=model,
+            effort=spec.effort,
+            max_tokens=spec.max_tokens,
+        )
+    if spec.kind == "openai_compat":
+        return OpenAICompatLLM(
+            base_url=spec.base_url or "",
+            model=model,
+            api_key_env=spec.api_key_env,
+            max_tokens=spec.max_tokens,
+            temperature=spec.temperature,
+            timeout_s=spec.timeout_s,
+            supports_tools=spec.supports_tools,
+            supports_tool_choice=spec.supports_tool_choice,
+            strict_tools=spec.strict_tools,
+            system_role=spec.system_role,
+            max_tokens_field=spec.max_tokens_field,
+            extra_headers=spec.extra_headers,
+        )
+    raise SettingsError(f"未知 provider kind: {spec.kind}")
+
+
+def describe_llm(
+    config: LLMConfig,
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+) -> str:
+    """一行描述，CLI 启动时展示。不要在这里读取或打印 key 的值。"""
+    name = config.resolve_name(provider)
+    spec = config.provider(name)
+    resolved = model or spec.model
+    if spec.kind == "echo":
+        return "echo（离线回显，不调用模型）"
+    detail = f"{name}/{resolved}（{spec.kind}"
+    if spec.kind == "openai_compat" and spec.base_url:
+        detail += f"，{spec.base_url}"
+    return detail + "）"

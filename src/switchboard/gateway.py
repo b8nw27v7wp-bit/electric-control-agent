@@ -191,8 +191,7 @@ class CommandGateway:
                 ),
                 detail="确认 token 校验失败",
             )
-            self._audit.record(command, receipt)
-            return receipt
+            return self._record(command, receipt)
 
         return await self._execute(
             command,
@@ -266,8 +265,7 @@ class CommandGateway:
                 transport=transport_desc,
                 detail=decision.reason,
             )
-            self._audit.record(command, receipt)
-            return receipt
+            return self._record(command, receipt)
 
         # --- 待确认 --- #
         if decision.verdict is PolicyVerdict.CONFIRM:
@@ -283,8 +281,7 @@ class CommandGateway:
                 transport=transport_desc,
                 detail=decision.reason,
             )
-            self._audit.record(command, receipt)
-            return receipt
+            return self._record(command, receipt)
 
         # --- 放行：执行 --- #
         if not device.connected:
@@ -349,8 +346,7 @@ class CommandGateway:
             transport=transport_desc,
             detail=detail,
         )
-        self._audit.record(command, receipt)
-        return receipt
+        return self._record(command, receipt)
 
     # -- 辅助 -------------------------------------------------------------- #
 
@@ -377,5 +373,15 @@ class CommandGateway:
             transport=device.profile.transport.describe(),
             detail=detail,
         )
-        self._audit.record(command, receipt)
-        return receipt
+        return self._record(command, receipt)
+
+    def _record(self, command: DeviceCommand, receipt: CommandReceipt) -> CommandReceipt:
+        """记审计；落盘端降级时把回执标出来，但不改变已发生的硬件动作。"""
+        if self._audit.record(command, receipt):
+            return receipt
+        return receipt.model_copy(
+            update={
+                "audit_ok": False,
+                "detail": (receipt.detail + "；审计降级").lstrip("；"),
+            }
+        )
