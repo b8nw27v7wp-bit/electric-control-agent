@@ -19,7 +19,7 @@ class SetSwitchArgs(BaseModel):
     on: bool = Field(description="true 打开，false 关闭")
 
 
-class SetSwitchSkill(Skill):
+class SetSwitchSkill(Skill[SetSwitchArgs]):
     name = "set_switch"
     description = (
         "打开或关闭单个开关回路。用户要求开灯、关灯、给某个插座通电或断电、"
@@ -28,7 +28,7 @@ class SetSwitchSkill(Skill):
     risk = RiskLevel.LOW
     args_model = SetSwitchArgs
 
-    async def run(self, args: BaseModel, ctx: SkillContext) -> SkillResult:
+    async def run(self, args: SetSwitchArgs, ctx: SkillContext) -> SkillResult:
         args = self.require_args(args)
 
         try:
@@ -69,7 +69,7 @@ class SetLevelArgs(BaseModel):
     percent: float = Field(ge=0, le=100, description="目标百分比，0 为全关，100 为全开")
 
 
-class SetLevelSkill(Skill):
+class SetLevelSkill(Skill[SetLevelArgs]):
     name = "set_level"
     description = (
         "把调光、调速、调功率类回路设定到某个百分比。用户说调暗一点、"
@@ -78,7 +78,7 @@ class SetLevelSkill(Skill):
     risk = RiskLevel.LOW
     args_model = SetLevelArgs
 
-    async def run(self, args: BaseModel, ctx: SkillContext) -> SkillResult:
+    async def run(self, args: SetLevelArgs, ctx: SkillContext) -> SkillResult:
         args = self.require_args(args)
 
         try:

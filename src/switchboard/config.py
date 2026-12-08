@@ -223,7 +223,7 @@ def default_transport_factory(config: TransportConfig) -> Transport:
 # --------------------------------------------------------------------------- #
 
 
-def default_skills() -> list[Skill]:
+def default_skills() -> list[Skill[Any]]:
     return [
         ListDevicesSkill(),
         ReadMeterSkill(),
@@ -239,7 +239,7 @@ def build_runtime(
     *,
     factory: TransportFactory | None = None,
     verify_readback: bool = True,
-    skills: list[Skill] | None = None,
+    skills: list[Skill[Any]] | None = None,
     settings: RuntimeSettings | None = None,
 ) -> Runtime:
     """从配置目录装配一套运行时。**不连接设备**——调用方负责 `await rt.start()`。"""

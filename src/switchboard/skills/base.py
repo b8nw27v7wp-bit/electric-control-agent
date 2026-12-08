@@ -14,7 +14,7 @@ Skill 是**代码定义的**富操作，不是模型临时拼装的寄存器写�
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Generic, TypeVar
 
 from pydantic import BaseModel
 
@@ -80,8 +80,17 @@ class SkillContext:
         return self.shadow.aged(device_id, point, spec.stale_after)
 
 
-class Skill(ABC):
-    """所有 Skill 的基类。"""
+ArgsT = TypeVar("ArgsT", bound=BaseModel)
+"""Skill 的参数模型类型。子类把它固定成具体模型，`run()` 因此拿得到字段。"""
+
+
+class Skill(ABC, Generic[ArgsT]):
+    """所有 Skill 的基类。
+
+    参数模型是类参数：`class SetSwitchSkill(Skill[SetSwitchArgs])`。
+    这样 `run()` 收到的是具体参数类型，而不是 `BaseModel`——类型检查才能看见字段，
+    同时 `args_model` 仍然是运行期校验（`model_validate`）的唯一依据。
+    """
 
     #: 工具名，snake_case，全局唯一。
     name: ClassVar[str]
@@ -90,7 +99,7 @@ class Skill(ABC):
     #: 风险声明。实际判定由策略决定；两者冲突时取更严格的。
     risk: ClassVar[RiskLevel] = RiskLevel.LOW
     #: 参数模型。用于生成 strict JSON Schema。
-    args_model: ClassVar[type[BaseModel]]
+    args_model: ClassVar[type[ArgsT]]
     #: 是否暴露给模型。`emergency_stop` 是唯一为 False 的。
     exposed: ClassVar[bool] = True
 
@@ -119,13 +128,16 @@ class Skill(ABC):
     # -- 执行 -------------------------------------------------------------- #
 
     @abstractmethod
-    async def run(self, args: BaseModel, ctx: SkillContext) -> SkillResult:
+    async def run(self, args: ArgsT, ctx: SkillContext) -> SkillResult:
         """执行技能。参数已通过 schema 校验。"""
 
     # -- 辅助 -------------------------------------------------------------- #
 
-    def require_args(self, args: BaseModel) -> Any:
-        """把基类泛化的 args 收窄回具体类型。"""
+    def require_args(self, args: BaseModel) -> ArgsT:
+        """把基类泛化的 args 收窄回具体类型。
+
+        正常情况下 `run()` 已经拿到具体类型，这里只防直接调用（CLI/HTTP 侧构造参数）。
+        """
         if not isinstance(args, self.args_model):  # pragma: no cover - 防御性
             raise TypeError(
                 f"{self.name} 期望 {self.args_model.__name__}，收到 {type(args).__name__}"

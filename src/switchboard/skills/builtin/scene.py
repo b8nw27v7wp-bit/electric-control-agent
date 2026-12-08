@@ -21,7 +21,7 @@ class SetSceneArgs(BaseModel):
     scene: str = Field(description="场景名，先用 list_devices 查看可用场景")
 
 
-class SetSceneSkill(Skill):
+class SetSceneSkill(Skill[SetSceneArgs]):
     name = "set_scene"
     description = (
         "把一组回路切换到预设状态。用户说「离家」「回家」「工作模式」或某个场景名时使用。"
@@ -30,9 +30,8 @@ class SetSceneSkill(Skill):
     risk = RiskLevel.MEDIUM
     args_model = SetSceneArgs
 
-    async def run(self, args: BaseModel, ctx: SkillContext) -> SkillResult:
+    async def run(self, args: SetSceneArgs, ctx: SkillContext) -> SkillResult:
         args = self.require_args(args)
-        assert isinstance(args, SetSceneArgs)
 
         scene = ctx.scenes.get(args.scene)
         if scene is None:

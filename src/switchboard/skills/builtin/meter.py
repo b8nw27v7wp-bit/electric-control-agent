@@ -16,7 +16,7 @@ class ListDevicesArgs(BaseModel):
     """无参数。"""
 
 
-class ListDevicesSkill(Skill):
+class ListDevicesSkill(Skill[ListDevicesArgs]):
     name = "list_devices"
     description = (
         "列出可用设备与信号名。在不确定某个信号该叫什么时先调用它，不要猜测。"
@@ -24,7 +24,7 @@ class ListDevicesSkill(Skill):
     risk = RiskLevel.READ
     args_model = ListDevicesArgs
 
-    async def run(self, args: BaseModel, ctx: SkillContext) -> SkillResult:
+    async def run(self, args: ListDevicesArgs, ctx: SkillContext) -> SkillResult:
         device_lines = [
             f"- {device.id}  {device.profile.name}  "
             f"（{len(device.profile.points)} 个点，{device.profile.transport.describe()}）"
@@ -58,7 +58,7 @@ class ReadMeterArgs(BaseModel):
     )
 
 
-class ReadMeterSkill(Skill):
+class ReadMeterSkill(Skill[ReadMeterArgs]):
     name = "read_meter"
     description = (
         "读取电表、传感器等设备的实时数值。用户询问电压、电流、功率、温度、"
@@ -67,7 +67,7 @@ class ReadMeterSkill(Skill):
     risk = RiskLevel.READ
     args_model = ReadMeterArgs
 
-    async def run(self, args: BaseModel, ctx: SkillContext) -> SkillResult:
+    async def run(self, args: ReadMeterArgs, ctx: SkillContext) -> SkillResult:
         args = self.require_args(args)
 
         if not args.targets:

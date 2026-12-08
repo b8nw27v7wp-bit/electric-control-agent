@@ -15,6 +15,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# pymodbus 版本窗口：>=3.8 用 device_id（本适配层默认路径）；3.6/3.7 只有 slave，
+# 走 _modbus.py 的兼容分支。3.16 与 3.7 行为已一致（见 docs/harness-plan.md M0.5）。
 modbus = ["pymodbus>=3.6"]
 llm = ["anthropic>=1.0"]
 llm-openai = ["httpx>=0.27"]
@@ -37,6 +39,8 @@ switchboard = ["web/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# 显式钉住异步 fixture 的作用域，消掉 pytest-asyncio 的弃用警告（默认值未来会变）。
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 
 [tool.ruff]
@@ -50,3 +54,8 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 python_version = "3.11"
 strict = true
 warn_unused_ignores = true
+
+# anthropic 只在 `[llm]` extra 里装；没装时类型检查不该拦 CI。
+[[tool.mypy.overrides]]
+module = ["anthropic", "anthropic.*"]
+ignore_missing_imports = true

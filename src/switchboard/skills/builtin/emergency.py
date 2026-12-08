@@ -30,7 +30,7 @@ class EmergencyStopArgs(BaseModel):
     reason: str = Field(default="急停", description="触发原因，进审计日志")
 
 
-class EmergencyStopSkill(Skill):
+class EmergencyStopSkill(Skill[EmergencyStopArgs]):
     name = "emergency_stop"
     description = "断开全部可写输出。仅限确定性入口调用，不对模型开放。"
     risk = RiskLevel.HIGH
@@ -39,7 +39,7 @@ class EmergencyStopSkill(Skill):
     #: 关键：模型看不到它。
     exposed = False
 
-    async def run(self, args: BaseModel, ctx: SkillContext) -> SkillResult:
+    async def run(self, args: EmergencyStopArgs, ctx: SkillContext) -> SkillResult:
         args = self.require_args(args)
         receipts = await ctx.gateway.emergency_stop(
             device_id=args.device_id,
