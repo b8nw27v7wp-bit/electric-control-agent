@@ -20,7 +20,7 @@ import os
 from collections import deque
 from collections.abc import Iterator
 from contextlib import suppress
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -66,6 +66,38 @@ class AuditRecord(BaseModel):
         return json.dumps(
             self.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")
         )
+
+    @classmethod
+    def from_jsonl(cls, line: str) -> AuditRecord:
+        """解析一行 JSONL。坏行抛 `ValueError`（含 pydantic 的 `ValidationError`）。"""
+        return cls.model_validate_json(line)
+
+
+def read_jsonl(path: str | Path) -> tuple[list[AuditRecord], list[str]]:
+    """读取审计 JSONL 文件，返回 `(records, problems)`。
+
+    契约：
+    - 文件不存在或不可读时抛 `OSError`（`FileNotFoundError` 是子类）。
+    - 空行跳过；坏行不中断读取，只把「第 N 行: 原因」放进 `problems`，
+      这样现场拿到被截断的文件也能读出现有记录。
+    - 没有时区的时间戳按 UTC 解释，避免与 `--since` 比较时抛 `TypeError`。
+    """
+    records: list[AuditRecord] = []
+    problems: list[str] = []
+    text = Path(path).read_text(encoding="utf-8-sig")
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            record = AuditRecord.from_jsonl(stripped)
+        except ValueError as exc:
+            problems.append(f"第 {lineno} 行: {exc}")
+            continue
+        if record.ts.tzinfo is None:
+            record = record.model_copy(update={"ts": record.ts.replace(tzinfo=UTC)})
+        records.append(record)
+    return records, problems
 
 
 # --------------------------------------------------------------------------- #

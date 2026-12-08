@@ -80,15 +80,15 @@
 | `agent/` | 循环、会话、Anthropic + OpenAI 兼容 + Echo | `tests/test_agent.py` 14 项（脚本化假模型）：错误回灌、同轮串行、`max_steps`、token 不进 tool_result；系统提示改为**读取时判陈旧** |
 | `audit.py` | 内存 + JSONL 落盘 | `tests/test_audit.py` 8 项：字段完整、重启追加、轮转不丢记录、目录不可写时只降级不回滚、非独占 `warning` 落进 JSONL |
 | `server.py` + `web/` | HTTP API + 极简页面 | `tests/test_server.py` 12 项：健康/状态/对话/场景/急停/确认 404/故障注入/非本机无 token 拒启与 401/little 字序档案经 `/api/mock/seed` 写入后回读正确/echo 不显示密钥依赖 |
-| `cli.py` | 9 个子命令 | `read --raw` 打印原始字/地址/字序/`read_at`；`selftest` 新增「场景批量执行」，现 8 个环节；回执打印 `[告警]`；`audit` 仍只读内存 |
+| `cli.py` | 9 个子命令 | `read --raw` 打印原始字/地址/字序/`read_at`；`selftest` 新增「场景批量执行」，现 8 个环节；回执打印 `[告警]`；`audit --file/--tail/--since/--json/--export` 可查历史 JSONL |
 | `scripts/hardware_check.py` | 现场验收脚本（M6.7） | 默认只读；`--expect-raw` / `--expect` 核对，`--write` 走 `CommandGateway` 且强制写后回读，`--estop` 可选，文本/JSON 报告；无跳过回读的开关；`tests/test_hardware_check.py` 5 项子进程回归（只读不写、期望值失败非零退出、写入+急停、little 字序）；**尚未在真机运行** |
-| 工程基线 | git 提交 `70dc952`（本批改动未提交） | `scripts/check.py` 一条命令跑四步；`uv.lock` 已生成；`mypy src/switchboard` 0 错误 |
+| 工程基线 | git 提交 `6c1657a`，tag `v0.9.0-m6-offline` | `scripts/check.py` 一条命令跑四步；`uv.lock` 已生成；`mypy src/switchboard` 0 错误 |
 
 **当前一键验证结果（2026-12-08 实测）**
 
 ```
 .venv/Scripts/python scripts/check.py --full
-  pytest      136 passed
+  pytest      150 passed
   ruff        All checks passed
   mypy        Success: no issues found in 41 source files
   selftest    8/8 通过
@@ -105,7 +105,8 @@
 | M1.1 ShadowState 变更监听器 | **不做（v1）** | 见 §8 D9 |
 | M1.2 `watch_points()` | 关闭 | `tests/test_policy_watch_points.py` 3 项：多规则去重、无互锁为空集、条件点汇总 |
 | M1.3–M1.5 poller 生命周期 / Runtime 装配 / fail-closed 回归 | 关闭 | `tests/test_state.py` 6 项 |
-| M2.1–M2.4 审计 sink / 生命周期 / 降级 / 轮转 | 关闭 | `tests/test_audit.py` 8 项（含非独占 `warning` 落盘；CLI 查询留待 `audit --file`） |
+| M2.1–M2.4 审计 sink / 生命周期 / 降级 / 轮转 | 关闭 | `tests/test_audit.py` 8 项（含非独占 `warning` 落盘） |
+| M2.5 CLI 查询 | 关闭 | `tests/test_audit_cli.py` 14 项：`audit --file/--tail/--since/--json/--export`，坏行与坏参数有回归 |
 | M3.2–M3.5 场景组装 / 部分失败 / 整批边界 / 回读不一致 | 关闭 | `tests/test_scene.py` 6 项 |
 | M4.1–M4.5 假模型 / 错误回灌 / 串行 / 上下文质量 / 确认回路 | 关闭 | `tests/test_agent.py` 14 项 |
 | M4.6 真模型冒烟 | 未做 | 需要厂商 key，见 README「当前边界 · 还没有实现」 |

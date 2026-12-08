@@ -4,7 +4,7 @@
     switchboard read DEVICE POINT   读一个点
     switchboard set DEVICE POINT V  写一个点（on/off 或数值）
     switchboard stop [--device X]   急停（确定性路径）
-    switchboard audit               查看最近的操作审计
+    switchboard audit               查看最近的操作审计（--file 读历史 JSONL）
     switchboard selftest            用 mock 跑一遍完整链路
     switchboard chat                进入对话
 """
@@ -13,8 +13,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import sys
+from datetime import UTC, datetime
+from pathlib import Path
 
 from switchboard.agent.factory import build_llm, describe_llm
 from switchboard.agent.llm import EchoLLM, LLMClient
@@ -35,6 +38,7 @@ from switchboard.models import (
     ReceiptStatus,
     RiskLevel,
 )
+from switchboard.policy.audit import AuditRecord, read_jsonl
 from switchboard.settings import load_llm_config
 from switchboard.skills.base import SkillContext
 from switchboard.skills.builtin.scene import SetSceneArgs, SetSceneSkill
@@ -83,7 +87,37 @@ def _build_parser() -> argparse.ArgumentParser:
     p_stop = sub.add_parser("stop", parents=[common], help="急停")
     p_stop.add_argument("--device", default=None, help="只停这台设备")
 
-    sub.add_parser("audit", parents=[common], help="查看审计记录")
+    p_audit = sub.add_parser(
+        "audit", parents=[common], help="查看审计记录（内存或历史 JSONL 文件）"
+    )
+    p_audit.add_argument(
+        "--file",
+        default=None,
+        metavar="PATH",
+        help="读取历史 JSONL 文件；不给则查当前进程的内存记录",
+    )
+    p_audit.add_argument(
+        "--tail",
+        type=int,
+        default=50,
+        metavar="N",
+        help="只输出最后 N 条（默认 50；0 表示不限制）",
+    )
+    p_audit.add_argument(
+        "--since",
+        default=None,
+        metavar="ISO8601",
+        help="只输出该时刻之后的记录；不带时区按 UTC 解释",
+    )
+    p_audit.add_argument(
+        "--json", action="store_true", help="输出 JSON 数组而不是 JSONL"
+    )
+    p_audit.add_argument(
+        "--export",
+        default=None,
+        metavar="PATH",
+        help="把选中的记录另存为 JSONL",
+    )
 
     sub.add_parser("selftest", parents=[common], help="用 mock 跑一遍完整链路")
 
@@ -233,16 +267,64 @@ async def _stop(args: argparse.Namespace) -> int:
 
 
 async def _audit(args: argparse.Namespace) -> int:
-    rt = await _prepare(args)
-    records = rt.audit.recent(50)
-    if not records:
-        print("（暂无审计记录）")
-    for record in records:
-        print(record.to_jsonl())
-    degraded = rt.audit.degraded
-    await rt.stop()
+    """查看审计记录：默认查内存；给了 `--file` 就读历史 JSONL，不装配运行时。"""
+    if args.tail < 0:
+        print("--tail 不能为负数（0 表示不限制）", file=sys.stderr)
+        return 2
+
+    since: datetime | None = None
+    if args.since:
+        try:
+            since = _parse_since(args.since)
+        except ValueError:
+            print(
+                f"--since 无法解析：{args.since!r}（示例：2026-12-08T12:00:00Z）",
+                file=sys.stderr,
+            )
+            return 2
+
+    problems: list[str] = []
+    degraded = False
+    degraded_reason = ""
+    if args.file:
+        try:
+            records, problems = read_jsonl(args.file)
+        except OSError as exc:
+            print(f"无法读取审计文件 {args.file}：{exc}", file=sys.stderr)
+            return 1
+    else:
+        rt = await _prepare(args)
+        records = list(rt.audit)
+        degraded = rt.audit.degraded
+        degraded_reason = rt.audit.last_error
+        await rt.stop()
+
+    for problem in problems:
+        print(f"[warn] {args.file} {problem}", file=sys.stderr)
+    if since is not None:
+        records = [record for record in records if record.ts >= since]
+    if args.tail > 0:
+        records = records[-args.tail :]
+
+    if args.json:
+        payload = [record.model_dump(mode="json") for record in records]
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        if not records:
+            print("（暂无审计记录）")
+        for record in records:
+            print(record.to_jsonl())
+
+    if args.export:
+        try:
+            _export_jsonl(args.export, records)
+        except OSError as exc:
+            print(f"无法导出到 {args.export}：{exc}", file=sys.stderr)
+            return 1
+        print(f"已导出 {len(records)} 条到 {args.export}", file=sys.stderr)
+
     if degraded:
-        print(f"审计降级：{rt.audit.last_error}", file=sys.stderr)
+        print(f"审计降级：{degraded_reason}", file=sys.stderr)
         return 1
     return 0
 
@@ -493,6 +575,24 @@ def _parse_value(raw: str, spec: PointSpec) -> PointValue:
         return int(text) if text.lstrip("-").isdigit() else float(text)
     except ValueError:
         raise ProfileError(f"无法把 {raw!r} 解析为数值") from None
+
+
+def _parse_since(raw: str) -> datetime:
+    """解析 `--since`。支持 ISO 8601、尾部 `Z`；不带时区按 UTC。"""
+    text = raw.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    moment = datetime.fromisoformat(text)
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
+def _export_jsonl(path: str, records: list[AuditRecord]) -> None:
+    """把记录写成 JSONL（与 `JsonlSink` 的行格式一致）。目录不存在时创建。"""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        "".join(f"{record.to_jsonl()}\n" for record in records), encoding="utf-8"
+    )
 
 
 def _print_receipt(receipt: CommandReceipt) -> None:

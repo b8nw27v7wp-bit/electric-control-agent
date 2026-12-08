@@ -170,9 +170,17 @@ switchboard devices
 switchboard read relay_board_1 relay_3
 switchboard set relay_board_1 relay_3 on
 switchboard selftest
+switchboard audit                   # 当前进程内存里的最近 50 条
+switchboard audit --file audit/audit.jsonl --tail 20
+switchboard audit --file audit/audit.jsonl --since 2026-12-08T00:00:00Z --json
+switchboard audit --file audit/audit.jsonl --export audit/export.jsonl
 switchboard models                  # 查看已配置的模型提供方
 switchboard serve                   # Web 界面，默认 http://127.0.0.1:8080/
 ```
+
+`audit --file` 直接读历史 JSONL，不装配运行时、不需要设备在线；`--tail N` 取最后 N 条
+（`0` 为不限制），`--since` 不带时区按 UTC，`--json` 输出数组，`--export` 另存为 JSONL。
+轮转出的 `audit-*.jsonl` 可分别用 `--file` 查询。
 
 一条命令跑完全部检查（pytest → ruff → mypy → selftest）：
 
@@ -241,7 +249,8 @@ if receipt.status != "applied":
 非独占设备回读不一致降级为 `warning` 并写入审计）、
 全部内置 Skill（含 `set_scene`）、Agent 循环与工具分发、多厂商 LLM 适配
 （OpenAI 兼容 + Anthropic，按 `config/llm.yaml` 切换）、后台状态刷新
-（默认 poll 1s，可切 pull）、审计 JSONL 落盘（轮转、降级标记与 `warning` 字段）、
+（默认 poll 1s，可切 pull）、审计 JSONL 落盘（轮转、降级标记、`warning` 字段、
+`audit --file` 历史查询）、
 HTTP API + 极简 Web（对话、设备状态、急停、审计、确认弹窗、场景按钮、
 虚拟设备初值与故障注入）、CLI 九个子命令（`read --raw` 打印原始字、地址、字序与 `read_at`）。
 
