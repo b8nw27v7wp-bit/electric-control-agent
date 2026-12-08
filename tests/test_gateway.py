@@ -2,82 +2,18 @@
 
 from __future__ import annotations
 
-from switchboard.devices.profile import DeviceProfile
-from switchboard.devices.registry import DeviceRegistry
-from switchboard.devices.resolver import DeviceResolver, SignalConfig
-from switchboard.gateway import CommandGateway
-from switchboard.models import DeviceCommand, ReceiptStatus
-from switchboard.policy.audit import AuditLog
-from switchboard.policy.engine import PolicyConfig, PolicyEngine
+from support import (
+    command,
+    interlock_config,
+    make_resolver,
+    make_rig,
+)
+
+from switchboard.models import ReceiptStatus
+from switchboard.policy.engine import PolicyConfig
 from switchboard.skills.base import SkillContext
 from switchboard.skills.builtin.emergency import EmergencyStopSkill
 from switchboard.skills.builtin.switch import SetSwitchArgs, SetSwitchSkill
-from switchboard.state.shadow import ShadowState
-from switchboard.transport.mock import MockTransportFactory
-
-PROFILE = {
-    "id": "board",
-    "transport": {
-        "kind": "mock",
-        "initial": {"r1": False, "r2": False, "gate": True},
-    },
-    "points": {
-        "r1": {"kind": "coil", "address": 0, "dtype": "bool", "min_interval": "200ms"},
-        "r2": {"kind": "coil", "address": 1, "dtype": "bool", "min_interval": "200ms"},
-        "dim": {
-            "kind": "holding_register",
-            "address": 10,
-            "dtype": "uint16",
-            "min_value": 0,
-            "max_value": 100,
-        },
-        "gate": {"kind": "coil", "address": 5, "dtype": "bool", "writable": False},
-    },
-}
-
-
-def make_rig(policy_config: PolicyConfig | None = None):
-    profile = DeviceProfile.model_validate(PROFILE)
-    factory = MockTransportFactory()
-    registry = DeviceRegistry.build({"board": profile}, factory)
-    policy = PolicyEngine(policy_config or PolicyConfig(), registry)
-    gateway = CommandGateway(registry, policy, ShadowState(), AuditLog())
-    return gateway, registry, factory
-
-
-def make_resolver(registry: DeviceRegistry) -> DeviceResolver:
-    return DeviceResolver(
-        SignalConfig.model_validate(
-            {
-                "signals": {
-                    "light": {"device": "board", "point": "r1", "label": "测试灯"},
-                    "lamp": {"device": "board", "point": "r2"},
-                    "dimmer": {"device": "board", "point": "dim"},
-                }
-            }
-        ),
-        registry,
-    )
-
-
-def command(point: str, value) -> DeviceCommand:
-    return DeviceCommand(device_id="board", point=point, value=value, actor="test")
-
-
-def interlock_config() -> PolicyConfig:
-    return PolicyConfig.model_validate(
-        {
-            "rules": [
-                {
-                    "id": "IL-gate",
-                    "type": "interlock",
-                    "when": {"device": "board", "point": "gate", "equals": True},
-                    "deny": {"device": "board", "points": ["r1"]},
-                    "reason": "总闸闭合",
-                }
-            ]
-        }
-    )
 
 
 async def test_write_applies_and_verifies() -> None:

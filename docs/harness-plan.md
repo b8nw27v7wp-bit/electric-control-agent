@@ -72,24 +72,42 @@
 |---|---|---|
 | `transport/` | Mock、TCP、RTU 已实现 | 24 项假 client 测试；TCP 回环 + 全链路 gateway 验证；RTU 未上真实串口 |
 | `devices/` | 档案编解码、点表、resolver 完成 | 缺 `word_order` 开关（float32 只支持 big-endian） |
-| `state/` | 影子状态 + quality + 后台 poll | 默认 1s 刷新全部点，`mode: pull` 可切；急停前可 pause |
-| `policy/` | 四类规则、短路判定、fail-closed | 确认 token 已改为单次使用；`watch_points()` 提供互锁条件点 |
-| `gateway.py` | 单点/批量写、回读、confirm、急停 | 审计降级时回执 `audit_ok=False`；场景层缺正式测试 |
-| `skills/` | 5 个内置 Skill + `set_scene` | 场景走 `write_many`，尽力而为 + 如实报告；缺正式测试 |
-| `agent/` | 循环、会话、Anthropic + OpenAI 兼容 + Echo | 待确认操作走会话侧通道，token 不进 tool_result；缺脚本化 LLM 测试 |
-| `audit.py` | 内存 + JSONL 落盘 | 异步写、32MB 轮转留 10 份、打开/队列/写失败均标 degraded |
-| `server.py` + `web/` | HTTP API + 极简页面 | 对话、状态、急停、审计、确认、场景、虚拟设备控制；本机无鉴权 |
+| `state/` | 影子状态 + quality + 后台 poll | `tests/test_state.py` 12 项：陈旧判定不吞 error、poller 生命周期无残留 task、读失败不打死轮询、失败后互锁仍 fail-closed；`mode: pull` 可切 |
+| `policy/` | 四类规则、短路判定、fail-closed | 确认 token 单次使用；`watch_points()` 提供互锁条件点 |
+| `gateway.py` | 单点/批量写、回读、confirm、急停 | `staleness` 暴露每点陈旧阈值；审计降级时回执 `audit_ok=False` |
+| `skills/` | 5 个内置 Skill + `set_scene` | `Skill[Args]` 泛型化（`run()` 拿得到具体字段）；`tests/test_scene.py` 6 项：顺序、未知场景、部分失败 2/3 如实报告、批次超限一条不下发 |
+| `agent/` | 循环、会话、Anthropic + OpenAI 兼容 + Echo | `tests/test_agent.py` 14 项（脚本化假模型）：错误回灌、同轮串行、`max_steps`、token 不进 tool_result；系统提示改为**读取时判陈旧** |
+| `audit.py` | 内存 + JSONL 落盘 | `tests/test_audit.py` 7 项：字段完整、重启追加、轮转不丢记录、目录不可写时只降级不回滚 |
+| `server.py` + `web/` | HTTP API + 极简页面 | `tests/test_server.py` 10 项：健康/状态/对话/场景/急停/确认 404/故障注入/非本机无 token 拒启与 401 |
 | `cli.py` | 9 个子命令 | `models`、`serve` 新增；`audit` 仍只读内存 |
-| 工程基线 | git 提交 `dd3a32b` / `a805b9c` / 框架批次 | 新模块尚无正式测试；全量 mypy 仍有历史错误 |
+| 工程基线 | git 提交 `70dc952`（本批改动未提交） | `scripts/check.py` 一条命令跑四步；`uv.lock` 已生成；`mypy src/switchboard` 0 错误 |
 
-**当前一键验证结果**
+**当前一键验证结果（2026-12-08 实测）**
 
 ```
-.venv/Scripts/python -m pytest -q                57 passed
-.venv/Scripts/python -m ruff check src tests     All checks passed
-.venv/Scripts/python -m mypy <改动模块>          no issues
-.venv/Scripts/switchboard.exe selftest           7/7 通过
+.venv/Scripts/python scripts/check.py --full
+  pytest      106 passed
+  ruff        All checks passed
+  mypy        Success: no issues found in 41 source files
+  selftest    7/7 通过
 ```
+
+**里程碑关闭情况（2026-12-08）**
+
+| 里程碑 | 状态 | 证据 |
+|---|---|---|
+| M0.2 `scripts/check.py` | 关闭 | `--full` 一条命令跑 pytest→ruff→mypy→selftest，四步全绿 |
+| M0.3 mypy 归零 | 关闭 | `Skill` 泛型化（只动类型）+ anthropic 缺库豁免；41 文件 0 错误 |
+| M0.4 依赖锁定 | 关闭 | `uv lock` 生成 `uv.lock`（41 包） |
+| M0.5 pymodbus 版本窗口 | 关闭 | `pyproject.toml` 注释写明 >=3.8 `device_id` / 3.6–3.7 `slave` 兼容 |
+| M1.1 ShadowState 变更监听器 | **不做（v1）** | 见 §8 D9 |
+| M1.2 `watch_points()` | 已实现，未单独测试 | 由互锁测试间接覆盖；补测留待 v2 |
+| M1.3–M1.5 poller 生命周期 / Runtime 装配 / fail-closed 回归 | 关闭 | `tests/test_state.py` 6 项 |
+| M2.1–M2.4 审计 sink / 生命周期 / 降级 / 轮转 | 关闭 | `tests/test_audit.py` 7 项（含 CLI 查询留待 `audit --file`） |
+| M3.2–M3.5 场景组装 / 部分失败 / 整批边界 / 回读不一致 | 关闭 | `tests/test_scene.py` 6 项 |
+| M4.1–M4.5 假模型 / 错误回灌 / 串行 / 上下文质量 / 确认回路 | 关闭 | `tests/test_agent.py` 14 项 |
+| M4.6 真模型冒烟 | 未做 | 需要厂商 key，见 §2「还没有」 |
+| M5.5 HTTP 端点与鉴权 | 关闭 | `tests/test_server.py` 10 项 |
 
 **已手工走通（不是推断）**
 
@@ -385,6 +403,7 @@ token 校验仍在 `gateway.confirm()`。
 | D6 | 审计 fsync 频率 | 1s 定时 flush；断电最多丢 1s | M2 前 |
 | D7 | 策略热更新 | v1 重启生效；v2 再做 SIGHUP | v2 |
 | D8 | HTTP 鉴权形态 | Bearer token + 默认 localhost | M5 前 |
+| D9 | ShadowState 变更监听器（M1.1） | **v1 不做**：当前唯一消费者是 Web 状态区与策略判定，两者都靠 poller 或调用时读取拿到新鲜值；在没有第二个消费者（如 WebSocket 推送）之前，事件总线只是多余的一层间接。补做时机＝接入实时推送或点数 >200 需要增量更新 | 已定 |
 
 ---
 

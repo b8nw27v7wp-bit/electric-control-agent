@@ -22,7 +22,7 @@
 
 ## 实现顺序
 
-骨架里 `raise NotImplementedError` 的地方按这个顺序补（1–3 已落地，4、5 待补）：
+骨架里 `raise NotImplementedError` 的地方按这个顺序补（1–5 已落地；剩下的都是现场项，见 `docs/harness-plan.md` 的 M6）：
 
 1. `transport/modbus_tcp.py` → `transport/modbus_rtu.py`
 2. `skills/builtin/*`

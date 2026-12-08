@@ -89,6 +89,11 @@ class CommandGateway:
     def audit(self) -> AuditLog:
         return self._audit
 
+    @property
+    def staleness(self) -> dict[PointKey, timedelta]:
+        """每个点的陈旧阈值。给上下文装配与 Web 展示用：状态永远要判陈旧再给人看。"""
+        return dict(self._staleness)
+
     async def read(self, device_id: str, point: str) -> PointReading:
         """读取一个点并刷新影子状态。
 

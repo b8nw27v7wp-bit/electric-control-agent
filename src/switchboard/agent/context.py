@@ -6,10 +6,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from datetime import timedelta
+
 from switchboard.devices.registry import DeviceRegistry
 from switchboard.devices.resolver import DeviceResolver
 from switchboard.skills.registry import SkillRegistry
-from switchboard.state.shadow import ShadowState
+from switchboard.state.shadow import PointKey, ShadowState
 
 _ROLE = """\
 你是电控中枢的操作助手，负责把用户的自然语言指令翻译成对现场设备的操作。
@@ -38,15 +41,20 @@ def build_system_prompt(
     shadow: ShadowState,
     resolver: DeviceResolver,
     extra: str = "",
+    stale_after: Mapping[PointKey, timedelta] | None = None,
 ) -> str:
-    """装配系统提示。每轮重新生成——状态会变，设备与信号清单不会。"""
+    """装配系统提示。每轮重新生成——状态会变，设备与信号清单不会。
+
+    `stale_after` 传每个点的陈旧阈值；不传时按 5s 判定，宁可把读数说得不可信，
+    也不能让模型拿着过期状态做决定。
+    """
     sections = [
         _ROLE,
         _RULES,
         "## 可用设备\n" + registry.describe(),
         "## 可用信号\n" + resolver.catalog(),
         "## 可用技能\n" + skills.catalog(),
-        "## 当前状态\n" + shadow.describe(),
+        "## 当前状态\n" + shadow.describe(stale_after),
     ]
     if extra:
         sections.append(extra)

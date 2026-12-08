@@ -91,13 +91,20 @@ class ShadowState:
     def __iter__(self) -> Iterator[PointKey]:
         return iter(self._readings)
 
-    def describe(self) -> str:
-        if not self._readings:
+    def describe(
+        self,
+        stale_after: Mapping[PointKey, timedelta] | None = None,
+        *,
+        now: datetime | None = None,
+    ) -> str:
+        """给人/模型看的状态清单。**走陈旧判定**，不会把旧读数说成 good。"""
+        readings = self.snapshot(stale_after, now=now)
+        if not readings:
             return "（影子状态为空）"
         lines = []
-        for (device_id, point), reading in sorted(self._readings.items()):
+        for (device_id, point), reading in sorted(readings.items()):
             unit = f" {reading.unit}" if reading.unit else ""
-            age = reading.age().total_seconds()
+            age = reading.age(now).total_seconds()
             lines.append(
                 f"{device_id}.{point} = {reading.value}{unit} "
                 f"[{reading.quality}, {age:.1f}s 前]"

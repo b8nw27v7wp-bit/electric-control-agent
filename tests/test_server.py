@@ -1,0 +1,183 @@
+"""HTTP 交互面（harness-plan M5.5）。
+
+用真实 Runtime 装配（mock 传输层、审计关掉、pull 刷新），经 ASGI 直接打端点，
+不依赖网络、不起 uvicorn。重点验证三件事：急停不经过模型、确认 token 只在 API 侧、
+非本机监听没 token 就拒绝启动。
+"""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from switchboard.config import build_runtime
+from switchboard.errors import SettingsError
+from switchboard.server import create_app, require_startable
+from switchboard.settings import (
+    AuditSettings,
+    LLMConfig,
+    RuntimeSettings,
+    ServerSettings,
+    StateRefreshSettings,
+)
+from switchboard.transport.mock import MockTransportFactory
+
+
+def make_runtime(*, server: ServerSettings | None = None):
+    settings = RuntimeSettings(
+        state_refresh=StateRefreshSettings(mode="pull"),
+        audit=AuditSettings(enabled=False),
+        server=server or ServerSettings(),
+    )
+    return build_runtime("config", factory=MockTransportFactory(), settings=settings)
+
+
+@pytest.fixture
+def client():
+    app = create_app(make_runtime(), LLMConfig())
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+# --------------------------------------------------------------------------- #
+# 基础端点
+# --------------------------------------------------------------------------- #
+
+
+def test_health(client: TestClient) -> None:
+    body = client.get("/api/health").json()
+
+    assert body["ok"] is True
+    assert body["audit_degraded"] is False
+
+
+def test_state_lists_devices_with_quality(client: TestClient) -> None:
+    body = client.get("/api/state").json()
+
+    devices = {device["id"]: device for device in body["devices"]}
+    assert "relay_board_1" in devices, "启动时应当连接并预热所有设备"
+
+    point = devices["relay_board_1"]["points"][0]
+    assert {"name", "label", "writable", "quality", "read_at", "seconds_ago"} <= set(point)
+    assert point["quality"] in {"good", "stale", "error"}, "状态必须带 quality"
+    assert devices["relay_board_1"]["mock"] is True
+
+
+def test_chat_uses_session_and_echo_provider(client: TestClient) -> None:
+    first = client.post("/api/chat", json={"message": "你好"}).json()
+
+    assert first["reply"].startswith("[echo]")
+    assert first["provider"] == "echo"
+    session_id = first["session_id"]
+
+    second = client.post(
+        "/api/chat", json={"message": "再问一次", "session_id": session_id}
+    ).json()
+
+    assert second["session_id"] == session_id
+    assert second["reset"] is False
+
+
+def test_scene_endpoint_runs_deterministically(client: TestClient) -> None:
+    body = client.post("/api/scenes/home").json()
+
+    assert body["ok"] is True
+    assert len(body["receipts"]) == 3
+    assert {receipt["status"] for receipt in body["receipts"]} == {"applied"}
+
+
+# --------------------------------------------------------------------------- #
+# 急停
+# --------------------------------------------------------------------------- #
+
+
+def test_estop_works_without_any_model(client: TestClient) -> None:
+    before = len(client.get("/api/audit").json()["records"])
+
+    body = client.post("/api/estop").json()
+
+    assert body["count"] > 0
+    assert all(receipt["verified"] for receipt in body["receipts"])
+    assert all(receipt["final"] is False for receipt in body["receipts"])
+
+    records = client.get("/api/audit").json()["records"]
+    assert len(records) > before
+    assert any(record["emergency"] for record in records), "急停必须留审计"
+
+
+# --------------------------------------------------------------------------- #
+# 确认通道
+# --------------------------------------------------------------------------- #
+
+
+def test_unknown_confirm_token_is_404(client: TestClient) -> None:
+    response = client.post("/api/confirm", json={"token": "not-a-token"})
+
+    assert response.status_code == 404
+
+
+# --------------------------------------------------------------------------- #
+# 虚拟设备控制
+# --------------------------------------------------------------------------- #
+
+
+def test_mock_fault_injection_roundtrip(client: TestClient) -> None:
+    set_body = client.post(
+        "/api/mock/fault",
+        json={"device": "relay_board_1", "mode": "fail_next_write", "enabled": True},
+    ).json()
+    state_body = client.get("/api/mock/relay_board_1").json()
+
+    assert set_body["fail_next_write"] is True
+    assert state_body["fail_next_write"] is True
+
+    client.post(
+        "/api/mock/fault",
+        json={"device": "relay_board_1", "mode": "fail_next_write", "enabled": False},
+    )
+    assert client.get("/api/mock/relay_board_1").json()["fail_next_write"] is False
+
+
+def test_mock_seed_updates_shadow_state(client: TestClient) -> None:
+    body = client.post(
+        "/api/mock/seed",
+        json={"device": "relay_board_1", "point": "relay_1", "value": True},
+    ).json()
+
+    assert body["reading"]["value"] is True
+    assert body["reading"]["quality"] == "good"
+
+
+# --------------------------------------------------------------------------- #
+# 鉴权：非本机监听必须带 token
+# --------------------------------------------------------------------------- #
+
+
+def test_non_loopback_without_token_refuses_to_start() -> None:
+    runtime = make_runtime(server=ServerSettings(bind="0.0.0.0", token_env="SB_TEST_TOKEN"))
+
+    with pytest.raises(SettingsError):
+        require_startable(runtime)
+
+    # 只传 host 覆盖时同样要拦（CLI --host 0.0.0.0）
+    with pytest.raises(SettingsError):
+        require_startable(make_runtime(), host="192.168.1.10")
+
+
+def test_non_loopback_requires_bearer_token(monkeypatch) -> None:
+    monkeypatch.setenv("SB_TEST_TOKEN", "s3cret")
+    runtime = make_runtime(server=ServerSettings(bind="0.0.0.0", token_env="SB_TEST_TOKEN"))
+    app = create_app(runtime, LLMConfig())
+
+    with TestClient(app) as client:
+        assert client.get("/api/health").status_code == 401
+        assert (
+            client.get("/api/health", headers={"authorization": "Bearer wrong"}).status_code
+            == 401
+        )
+        assert (
+            client.get(
+                "/api/health", headers={"authorization": "Bearer s3cret"}
+            ).status_code
+            == 200
+        )

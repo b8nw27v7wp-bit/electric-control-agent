@@ -76,5 +76,6 @@ class AgentSession:
             shadow=self._deps.shadow,
             resolver=self._deps.resolver,
             extra=self._extra_prompt,
+            stale_after=self._deps.gateway.staleness,
         )
         return await run_turn(self._deps, text)

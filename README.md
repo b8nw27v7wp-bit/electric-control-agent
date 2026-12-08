@@ -145,7 +145,10 @@ switchboard/
 │   │   └── loop.py
 │   ├── web/                        # 极简单页（无构建链）
 │   └── cli.py
-└── tests/
+├── scripts/
+│   └── check.py                    # 一条命令跑完 pytest → ruff → mypy（--full 加 selftest）
+├── uv.lock                         # 依赖锁定
+└── tests/                          # 106 项，全走 Mock 传输层
 ```
 
 ---
@@ -165,6 +168,12 @@ switchboard set relay_board_1 relay_3 on
 switchboard selftest
 switchboard models                  # 查看已配置的模型提供方
 switchboard serve                   # Web 界面，默认 http://127.0.0.1:8080/
+```
+
+一条命令跑完全部检查（pytest → ruff → mypy → selftest）：
+
+```powershell
+.venv/Scripts/python scripts/check.py --full
 ```
 
 接真实硬件时，把 `config/devices/*.yaml` 里的 `transport` 段改成实际地址即可，
@@ -231,7 +240,9 @@ HTTP API + 极简 Web（对话、设备状态、急停、审计、确认弹窗�
 虚拟设备初值与故障注入）、CLI 九个子命令。
 
 `switchboard selftest` 覆盖 7 个环节：初始读取、写后回读、越界拒绝、
-跨设备缩放读数、互锁拦截、急停、审计完整性——当前 7/7 通过；`tests/` 57 项全绿。
+跨设备缩放读数、互锁拦截、急停、审计完整性——当前 7/7 通过；`tests/` 106 项全绿
+（新增 `state/poller`、`shadow`、`audit`、`scene`、`agent`、`server` 六个模块的正式测试）,
+`scripts/check.py --full` 一条命令跑完 pytest → ruff → mypy → selftest。
 
 Modbus TCP 已用进程内 pymodbus 从站做过回环验证：连接、写入、回读校验、
 量程拒绝、变位频率拒绝全部走通。RTU 的帧收发与总线复用有单元测试覆盖，
@@ -239,8 +250,7 @@ Modbus TCP 已用进程内 pymodbus 从站做过回环验证：连接、写入�
 
 **还没有实现**：
 
-1. 新模块的正式测试矩阵（框架优先，测试后置）
-2. 真实厂商的模型冒烟（需要对应 key；目前用 echo 与假网关验证协议）
-3. `word_order` 与真实 RTU 现场联调
-4. 策略热更新（当前改 `policy.yaml` 需重启）
+1. 真实厂商的模型冒烟（需要对应 key；目前用 echo 与假网关验证协议）
+2. `word_order` 与真实 RTU 现场联调
+3. 策略热更新（当前改 `policy.yaml` 需重启）
 
