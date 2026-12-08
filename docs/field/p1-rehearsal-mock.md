@@ -1,11 +1,14 @@
-# P1 流程 mock 演练记录
+# P1 流程模拟演练记录
 
 - 日期：2026-12-08
 - 目的：在无硬件条件下把 P1 清单里的命令、字段与证据格式走一遍，
   确保现场执行时不会卡在工具或参数上。
-- 配置：仓库自带 mock 档案；`state_refresh` 保持默认 poll，审计写入 `audit/audit.jsonl`。
+- 两个层级：
+  1. **MockTransport**：进程内假总线，验证回执/审计/策略语义（最快）。
+  2. **真实 Modbus TCP 协议**：进程内 pymodbus 从站 + 真实客户端，验证地址、字序、
+     异常码与离线行为（更接近现场，但没有真实串口时序）。
 
-## 1. 只读核对（对应 P1.1）
+## 1. MockTransport：只读、写入、急停
 
 ```powershell
 $env:PYTHONIOENCODING = "utf-8"
@@ -17,23 +20,16 @@ python scripts/hardware_check.py --config config `
 
 结果：18 项检查全部 PASS，13 个点 `quality=good`，无写入、无急停。
 
-## 2. 写入 + 回读 + 急停（对应 P1.2）
-
 ```powershell
 python scripts/hardware_check.py --config config `
     --write relay_board_1.relay_8=on --estop --json `
     > docs/field/evidence/hardware-check-mock-write-estop.json
 ```
 
-结果：
+结果：`relay_8` 写入 `applied`、`verified=true`、`audit_ok=true`；急停 8 个回路全部
+`applied`、`final=false`；18 项检查全部 PASS。
 
-| 项目 | 观察值 |
-|---|---|
-| 写入 | `relay_8`：`applied`、`verified=true`、`prev=false`、`final=true`、`audit_ok=true` |
-| 急停 | 8 个回路全部 `applied`、`final=false` |
-| 检查 | 18 项全部 PASS |
-
-## 3. 字序核对（对应 P1.5）
+## 2. MockTransport：字序探针
 
 ```powershell
 python scripts/word_order_probe.py --config config `
@@ -41,33 +37,51 @@ python scripts/word_order_probe.py --config config `
     > docs/field/evidence/word-order-probe-mock.json
 ```
 
-结果：
+结果：原始字 `0x404C 0xCCCD`，big → 3.2 kW，little → -107610720.0 kW，
+建议 `big`（与档案一致）。反向的 `word_order: little` 档案在测试里验证。
 
-| 项目 | 观察值 |
+## 3. 真实 Modbus TCP 协议模拟（P1.1 / P1.2 / P1.5）
+
+`tests/test_p1_simulation.py` 启动进程内 pymodbus TCP 从站，再以子进程运行现场工具，
+走的是真实客户端/服务端，而不是 MockTransport：
+
+| 测试 | 覆盖 |
 |---|---|
-| 原始字 | `0x404C 0xCCCD` |
-| big | 3.200000047683716 kW |
-| little | -107610720.0 kW |
-| 匹配 | big=true，little=false |
-| 建议 | `big`（与档案一致） |
+| `test_tcp_readonly_checks_address_and_values` | 只读核对：`--expect-raw` 命中 `0x404C,0xCCCD`，`--expect` 命中 220.0 V，全部 `quality=good` |
+| `test_tcp_write_readback_estop_and_audit` | 写入 `relay_8=on` → `applied`/`verified=true`/`audit_ok=true`；急停 1 个可写位点；审计文件可查 |
+| `test_tcp_word_order_big_and_little` | 同一从站上的 big / little 两个档案，探针分别建议 `big` / `little` |
+| `test_tcp_slave_exception_marks_quality_error` | 地址超出从站数据区 → 异常码 2 → 读 `quality=error`，验收退出码 1 |
+| `test_tcp_offline_marks_quality_error` | 从站停止 → 连接失败、全部读 `quality=error`，验收退出码 1 |
 
-另外用临时 `word_order: little` 的 mock 档案验证了反向判定：
-原始字为 `0xCCCD 0x404C`，建议 `little`，与档案一致（见 `tests/test_word_order_probe.py`）。
+结果：5 项全部通过。
 
-## 4. 这次演练确认了什么
+## 4. RTU 的模拟边界
+
+RTU 没有可用的串口回环，因此只在传输层用假 client 覆盖：
+
+- `tests/test_modbus_transport.py`：同一 COM 口多从站共用一个 client、不同 `unit_id`
+  路由、超时后重连且兄弟从站不会继续用旧 client、写命令不重放、串口参数冲突在装载期报错。
+- 缺 pyserial 时归一化为 `TransportUnavailable`。
+
+这些测试证明了 RTU 的协议与生命周期逻辑，但**没有**真实串口时序、波特率/校验、
+帧间隔与断线重连的现场证据。
+
+## 5. 这次演练确认了什么
 
 - P1 清单里的命令可以直接执行，参数格式与输出字段可用。
 - `--expect-raw` 能核对 32 位原始字，`word_order_probe` 能给出明确的 big/little 建议。
 - 写入回执与审计字段（`verified`、`audit_ok`、`warning`）满足验收记录的要求。
+- 真实 Modbus TCP 路径上的异常码与离线会如实变成 `quality=error` / 验收失败，不会静默。
 - 证据文件命名与归档位置可用。
 
-## 5. 不能证明什么
+## 6. 不能证明什么
 
-mock 没有真实串口时序、总线干扰、从站异常码与多主站并发。以下任务仍然**必须有现场证据**：
+模拟没有真实串口时序、总线干扰、设备固件差异与 PLC 并发。以下任务仍然**必须有现场证据**：
 
 - P1.1 / P1.2：真实 TCP 设备的地址、字序、写入与回读。
 - P1.3 / P1.4：真实串口参数、多从站、断线重连。
 - P1.5：现场设备手册的已知寄存器。
-- P1.6：PLC 实际改写同一批寄存器时的告警行为。
+- P1.6：PLC 实际改写同一批寄存器时的告警行为（目前由
+  `tests/test_gateway.py::test_non_exclusive_mismatch_is_warning_not_fault` 在网关层覆盖）。
 
 在硬件与参数到位之前，这些任务保持未关闭状态。
