@@ -230,3 +230,16 @@ P0.1 解除条件：配置任一支持 tools 的 provider key（推荐 DeepSeek 
 5. 允许的现场窗口。
 
 在硬件与参数到位前，P1.1–P1.6 保持未关闭；mock 演练结果不用于验收。
+
+### P2 离线准备（2026-12-08）
+
+| 项目 | 状态 | 证据 |
+|---|---|---|
+| 浸泡脚本 | 完成 | `scripts/soak.py`：poll + 可选周期写入，采样 Task/内存/审计 |
+| 加速浸泡演练 | 完成 | 60s / poll 100ms / 60 次写入：无 Task 泄漏、审计轮转 2 文件 60 条；[`docs/field/evidence/soak-mock.json`](field/evidence/soak-mock.json) |
+| 审计抽查与导出 | 完成 | 最后 10 条全部 applied、ID 唯一、时间戳单调；导出与当前文件一致 |
+| 急停模拟 | 完成 | CLI `stop` 8/8；HTTP `/api/estop` 由 `tests/test_server.py` 覆盖 |
+| P2.1–P2.4 现场任务 | **待现场** | 8h 真机、物理按钮、现场故障注入与审计抽查 |
+
+模拟记录见 [`docs/field/p2-simulation.md`](field/p2-simulation.md)。模拟不能关闭 8h 真机、
+物理急停按钮与现场磁盘/权限相关的任务。

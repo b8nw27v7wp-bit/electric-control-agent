@@ -270,10 +270,14 @@ HTTP API + 极简 Web（对话、设备状态、急停、审计、确认弹窗�
 分别解码，与已知工程值比对后给出建议；P1 执行清单见
 [`docs/p1-checklist.md`](docs/p1-checklist.md)。
 
+`scripts/soak.py` 用于稳定性浸泡：按指定 poll 周期运行，可选周期写入，
+采样 Task 数、内存与审计文件轮转；P2 离线演练记录见
+[`docs/field/p2-simulation.md`](docs/field/p2-simulation.md)。
+
 `switchboard selftest` 覆盖 8 个环节：初始读取、写后回读、越界拒绝、
 跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性——当前 8/8 通过；
-`tests/` 171 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
-非独占告警用例、`hardware_check.py` 与 `word_order_probe.py` 的现场工具回归），
+`tests/` 174 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
+非独占告警用例、`hardware_check.py` / `word_order_probe.py` / `soak.py` 的现场工具回归），
 `scripts/check.py --full` 一条命令跑完 pytest → ruff → mypy → selftest。
 
 Modbus TCP 已用进程内 pymodbus 从站做过回环验证：连接、写入、回读校验、
@@ -287,6 +291,6 @@ TCP 客户端/服务端模拟了 P1 只读核对、安全点写入与急停、bi
 
 1. 真实厂商的模型冒烟（需要对应 key；目前用 echo 与假网关验证协议）
 2. RTU 真实串口与 TCP 真实设备的现场联调（M6.3 / M6.4）
-3. 8h 连续运行稳定性与多主站现场现象（M6.5 / M6.6 的现场部分）
+3. 8h 真机连续运行与现场多主站现象（`soak.py` 已提供加速演练；M6.5 / M6.6 现场部分）
 4. 策略热更新（当前改 `policy.yaml` 需重启）
 
