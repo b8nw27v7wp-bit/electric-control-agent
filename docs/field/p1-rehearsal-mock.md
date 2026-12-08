@@ -52,16 +52,25 @@ python scripts/word_order_probe.py --config config `
 | `test_tcp_word_order_big_and_little` | 同一从站上的 big / little 两个档案，探针分别建议 `big` / `little` |
 | `test_tcp_slave_exception_marks_quality_error` | 地址超出从站数据区 → 异常码 2 → 读 `quality=error`，验收退出码 1 |
 | `test_tcp_offline_marks_quality_error` | 从站停止 → 连接失败、全部读 `quality=error`，验收退出码 1 |
+| `test_tcp_multi_master_mismatch_is_warning` | 另一主站同时写同一线圈 → `verify_mismatch` + `warning`，审计带同一告警 |
 
-结果：5 项全部通过。
+结果：6 项全部通过。
 
-## 4. RTU 的模拟边界
+## 4. RTU 运行时模拟（P1.3 / P1.4）
 
-RTU 没有可用的串口回环，因此只在传输层用假 client 覆盖：
+`tests/test_p1_rtu_simulation.py` 用真实 `ModbusRtuTransport` + 假串口 client，
+走完整 Runtime → DeviceRegistry → CommandGateway 链路：
 
-- `tests/test_modbus_transport.py`：同一 COM 口多从站共用一个 client、不同 `unit_id`
-  路由、超时后重连且兄弟从站不会继续用旧 client、写命令不重放、串口参数冲突在装载期报错。
-- 缺 pyserial 时归一化为 `TransportUnavailable`。
+| 测试 | 覆盖 |
+|---|---|
+| `test_rtu_two_units_share_one_client_and_route_unit_id` | 同一 COM 口两个从站共用一个 client；请求分别带 `unit_id` 1/2；写入回读通过 |
+| `test_rtu_read_timeout_reconnects_and_sibling_uses_new_client` | 读超时后重建 client；兄弟从站不会继续用旧 client，下一次读落到新 client |
+| `test_rtu_write_timeout_is_not_replayed` | 写超时返回 `failed`；即使配置了 `retries=2` 也只尝试一次 |
+
+结果：3 项全部通过。
+
+传输层另有 `tests/test_modbus_transport.py` 覆盖串口参数冲突、缺 pyserial 归一化、
+位响应截断与寄存器掩码等协议细节。
 
 这些测试证明了 RTU 的协议与生命周期逻辑，但**没有**真实串口时序、波特率/校验、
 帧间隔与断线重连的现场证据。

@@ -272,14 +272,15 @@ HTTP API + 极简 Web（对话、设备状态、急停、审计、确认弹窗�
 
 `switchboard selftest` 覆盖 8 个环节：初始读取、写后回读、越界拒绝、
 跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性——当前 8/8 通过；
-`tests/` 167 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
+`tests/` 171 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
 非独占告警用例、`hardware_check.py` 与 `word_order_probe.py` 的现场工具回归），
 `scripts/check.py --full` 一条命令跑完 pytest → ruff → mypy → selftest。
 
 Modbus TCP 已用进程内 pymodbus 从站做过回环验证：连接、写入、回读校验、
 量程拒绝、变位频率拒绝全部走通；`tests/test_p1_simulation.py` 进一步用真实
 TCP 客户端/服务端模拟了 P1 只读核对、安全点写入与急停、big/little 字序判定、
-从站异常码与设备离线。RTU 的帧收发、多从站与断线重连有单元测试覆盖，
+从站异常码、设备离线与多主站告警。RTU 的帧收发、同口多从站、读超时重连与写不重放
+有传输层与运行时级测试覆盖（`tests/test_p1_rtu_simulation.py`），
 但尚未在真实串口/RS-485 总线上联调。
 
 **还没有实现**：

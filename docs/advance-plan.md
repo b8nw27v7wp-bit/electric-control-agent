@@ -217,7 +217,8 @@ P0.1 解除条件：配置任一支持 tools 的 provider key（推荐 DeepSeek 
 | P1 执行清单 | 完成 | [`docs/p1-checklist.md`](p1-checklist.md)（P1.1–P1.6 逐项命令、通过标准、证据命名） |
 | 字序核对工具 | 完成 | `scripts/word_order_probe.py`；`tests/test_word_order_probe.py` 6 项 |
 | 流程 mock 演练 | 完成 | [`docs/field/p1-rehearsal-mock.md`](field/p1-rehearsal-mock.md)；`docs/field/evidence/` |
-| 真实 TCP 协议模拟 | 完成 | `tests/test_p1_simulation.py` 5 项：只读核对、写入/急停/审计、big/little 字序、异常码、离线 |
+| 真实 TCP 协议模拟 | 完成 | `tests/test_p1_simulation.py` 6 项：只读核对、写入/急停/审计、big/little 字序、异常码、离线、多主站告警 |
+| RTU 运行时模拟 | 完成 | `tests/test_p1_rtu_simulation.py` 3 项：同口多从站、读超时重连、写不重放 |
 | P1.1–P1.6 现场任务 | **待硬件** | 现场证据缺失，不得标记完成 |
 
 现场开始前需要提供：

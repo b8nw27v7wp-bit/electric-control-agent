@@ -149,8 +149,9 @@ exclusive_write: false
 P1 的流程已在两个层级上排练过，见 [`docs/field/p1-rehearsal-mock.md`](field/p1-rehearsal-mock.md)：
 
 - MockTransport：`hardware_check` 只读/写入/急停、`word_order_probe`。
-- 真实 Modbus TCP 协议：`tests/test_p1_simulation.py` 5 项，覆盖只读核对、写入回读与审计、
-  big/little 字序、从站异常码、设备离线。
+- 真实 Modbus TCP 协议：`tests/test_p1_simulation.py` 6 项，覆盖只读核对、写入回读与审计、
+  big/little 字序、从站异常码、设备离线、多主站告警。
+- RTU 运行时：`tests/test_p1_rtu_simulation.py` 3 项，覆盖同口多从站、读超时重连、写不重放。
 
 它证明了命令、字段与证据格式可用，但**不能**关闭任何 P1 现场任务：
 真机的地址、字序、串口时序、异常码与多主站行为都必须有现场证据。

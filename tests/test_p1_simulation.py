@@ -57,6 +57,7 @@ async def _start_slave(
     hr_count: int = 256,
     hr_values: list[int] | None = None,
     ir_values: list[int] | None = None,
+    action: Any = None,
 ) -> tuple[Any, asyncio.Task[None], int]:
     hr = list(hr_values) if hr_values is not None else [0] * hr_count
     if len(hr) < hr_count:
@@ -71,7 +72,9 @@ async def _start_slave(
         address=0, count=hr_count, values=hr, datatype=DataType.REGISTERS
     )
     inputs = SimData(address=0, count=16, values=ir, datatype=DataType.REGISTERS)
-    device = SimDevice(1, simdata=([coils], [discrete], [holding], [inputs]))
+    device = SimDevice(
+        1, simdata=([coils], [discrete], [holding], [inputs]), action=action
+    )
 
     port = _free_port()
     server = ModbusTcpServer(device, address=("127.0.0.1", port))
@@ -104,6 +107,7 @@ def make_config(
     *,
     little: bool = True,
     bad_address: int | None = None,
+    exclusive_write: bool = True,
 ) -> Path:
     config_dir = tmp_path / "config"
     devices = config_dir / "devices"
@@ -136,6 +140,7 @@ points:
     (devices / "sim.yaml").write_text(
         f"""
 id: sim
+exclusive_write: {str(exclusive_write).lower()}
 transport:
   kind: modbus_tcp
   host: 127.0.0.1
@@ -336,3 +341,51 @@ async def test_tcp_offline_marks_quality_error(tmp_path) -> None:
     assert all(row["quality"] == "error" for row in report["reads"])
     connect = next(item for item in report["checks"] if item["name"].startswith("连接"))
     assert connect["ok"] is False
+
+
+async def test_tcp_multi_master_mismatch_is_warning(tmp_path) -> None:
+    """模拟另一主站同时写同一线圈：回读不一致只告警，不判设备故障。"""
+
+    async def other_master(
+        function_code: int,
+        start_address: int,
+        address: int,
+        count: int,
+        current_registers: list[Any],
+        set_values: list[Any] | None,
+    ) -> None:
+        # 本系统写线圈 7 后，另一主站立刻把它改回 False
+        if function_code in (5, 15) and address == 7 and set_values is not None:
+            set_values[0] = False
+
+    async with slave(hr_values=seeded_hr(), action=other_master) as port:
+        config_dir = make_config(
+            tmp_path, port, little=False, exclusive_write=False
+        )
+        proc = await run_script(
+            "hardware_check.py",
+            "--config",
+            str(config_dir),
+            "--write",
+            "sim.relay_8=on",
+            "--json",
+        )
+    report = report_of(proc)
+
+    assert proc[0] == 1, "回读不一致在验收里必须算失败"
+    write = report["writes"][0]
+    assert write["status"] == "verify_mismatch"
+    assert write["verified"] is False
+    assert "非独占" in write["warning"]
+
+    lines = [
+        json.loads(line)
+        for line in (tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    record = next(
+        item
+        for item in reversed(lines)
+        if item["device"] == "sim" and item["point"] == "relay_8"
+    )
+    assert record["status"] == "verify_mismatch"
+    assert record["warning"] == write["warning"], "告警必须进审计"
