@@ -106,6 +106,8 @@ switchboard/
 │   ├── architecture.md             # 分层、时序、扩展点
 │   ├── harness-plan.md             # 搭建计划：里程碑、任务、测试矩阵、风险
 │   ├── advance-plan.md             # 推进排期：M6 收尾、真机接入与 v1 交付
+│   ├── completion-plan.md          # 第一版完善计划（P1/P2，已关闭）
+│   ├── completion-plan-2.md        # 第二版完善计划（R1–R10）
 │   ├── p1-runbook.md               # P1 现场接入执行手册
 │   ├── p1-checklist.md             # P1.1–P1.6 逐项执行清单
 │   ├── ops-runbook.md              # 安装、启停、审计、故障与回滚

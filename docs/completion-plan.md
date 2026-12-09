@@ -6,6 +6,8 @@
 > 维护规则：每项关闭时补「验证证据」；没有证据的项不得标记完成。
 > 与 `docs/harness-plan.md` 的关系：里程碑定义与不变量仍以那份为准，本文是当前这一轮的
 > **差距清单与执行排期**；两者冲突时先改 `harness-plan.md` 再改这里。
+> 后续：本文 P1/P2 关闭后，第二轮差距与任务见
+> [`docs/completion-plan-2.md`](completion-plan-2.md)。
 
 ---
 
