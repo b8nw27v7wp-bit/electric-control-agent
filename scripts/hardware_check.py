@@ -20,11 +20,16 @@
     .venv/Scripts/python scripts/hardware_check.py --config config \
         --write relay_board_1.relay_8=on --estop
 
+    # 只演练一台设备：--estop 只断这台设备的输出，不碰其他设备
+    .venv/Scripts/python scripts/hardware_check.py --config config \
+        --device relay_board_1 --estop
+
     # 机器可读报告
     .venv/Scripts/python scripts/hardware_check.py --config config --json
 
 所有写入都经过 `CommandGateway`：策略判定、写后回读、审计一条不少。
 本脚本不提供跳过回读校验的开关——那正是现场验收要验证的东西。
+`--estop` 默认跟随 `--device`；不传 `--device` 才是全局急停。
 """
 
 from __future__ import annotations
@@ -206,12 +211,25 @@ async def _run(args: argparse.Namespace) -> int:
         )
 
     # --- 急停（可选）：确定性路径，不经过策略确认 ----------------------- #
+    # `--estop` 跟随 `--device`：演练某台设备时不能顺手断开别的设备。
+    # 不传 `--device` 才是全局急停。
     if args.estop:
         runtime.pause_refresh()
-        receipts = await runtime.gateway.emergency_stop(actor="hardware_check-estop")
+        estop_scope = list(args.device) if args.device else None
+        receipts = []
+        if estop_scope is None:
+            receipts = await runtime.gateway.emergency_stop(actor="hardware_check-estop")
+        else:
+            for device_id in estop_scope:
+                receipts.extend(
+                    await runtime.gateway.emergency_stop(
+                        device_id=device_id, actor="hardware_check-estop"
+                    )
+                )
         estop = [receipt.model_dump(mode="json") for receipt in receipts]
+        scope_text = "、".join(estop_scope) if estop_scope else "全部设备"
         check(
-            "急停",
+            f"急停（{scope_text}）",
             bool(receipts) and all(receipt.ok for receipt in receipts),
             f"{len(receipts)} 个回路，成功 {sum(receipt.ok for receipt in receipts)} 个",
         )
@@ -221,6 +239,10 @@ async def _run(args: argparse.Namespace) -> int:
 
     failures = [item for item in checks if not item["ok"]]
     warnings = [receipt for receipt in writes if receipt.get("warning")]
+    # 只有确实执行了急停才填范围：只读验收的报告不该看起来像断过输出。
+    estop_scope = ""
+    if args.estop:
+        estop_scope = "、".join(args.device) if args.device else "全部设备"
     report = {
         "config": str(args.config),
         "started_at": started_at.isoformat(),
@@ -230,6 +252,7 @@ async def _run(args: argparse.Namespace) -> int:
         "reads": reads,
         "writes": writes,
         "estop": estop,
+        "estop_scope": estop_scope,
         "ok": not failures,
         "failures": len(failures),
     }
@@ -267,7 +290,7 @@ def _print_text(report: dict[str, Any], warnings: list[dict[str, Any]]) -> None:
             if receipt["warning"]:
                 print(f"    [告警] {receipt['warning']}")
     if report["estop"]:
-        print(f"\n急停：{len(report['estop'])} 个回路")
+        print(f"\n急停（{report['estop_scope']}）：{len(report['estop'])} 个回路")
     print("\n检查：")
     for item in report["checks"]:
         mark = "PASS" if item["ok"] else "FAIL"
@@ -275,9 +298,7 @@ def _print_text(report: dict[str, Any], warnings: list[dict[str, Any]]) -> None:
     if warnings:
         print(f"\n告警 {len(warnings)} 条（不判失败）：")
         for receipt in warnings:
-            print(
-                f"  - {receipt['device_id']}.{receipt['point']}: {receipt['warning']}"
-            )
+            print(f"  - {receipt['device_id']}.{receipt['point']}: {receipt['warning']}")
     print("=" * 60)
     print("结果：通过" if report["ok"] else f"结果：失败 {report['failures']} 项")
 
@@ -288,9 +309,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description="现场验收：读点核对、可选写入与急停（默认只读）",
     )
     parser.add_argument("--config", default="config", help="配置目录（默认 ./config）")
-    parser.add_argument(
-        "--device", action="append", default=None, help="只检查这台设备（可重复）"
-    )
+    parser.add_argument("--device", action="append", default=None, help="只检查这台设备（可重复）")
     parser.add_argument(
         "--expect",
         action="append",
@@ -319,7 +338,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="--write 的风险等级，影响确认规则（默认 low）",
     )
     parser.add_argument(
-        "--estop", action="store_true", help="写完后执行急停（显式给出才会断输出）"
+        "--estop",
+        action="store_true",
+        help="写完后执行急停（显式给出才会断输出；范围跟随 --device）",
     )
     parser.add_argument("--json", action="store_true", help="输出 JSON 报告")
     return parser

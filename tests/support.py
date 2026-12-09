@@ -69,17 +69,24 @@ def make_rig(
     policy_config: PolicyConfig | None = None,
     audit: AuditLog | None = None,
     profile: dict | None = None,
+    *,
+    verify_readback: bool = True,
 ):
     """返回 `(gateway, registry, factory)`；调用方负责 `await registry.connect_all()`。
 
-    `profile` 可覆盖默认档案，用于验证字序、非独占写入等档案级开关。
+    `profile` 可覆盖默认档案，用于验证字序、非独占写入等档案级开关；
+    `verify_readback=False` 用于验证「跳过回读必须显式 unverified」。
     """
     profile_model = DeviceProfile.model_validate(profile or PROFILE)
     factory = MockTransportFactory()
     registry = DeviceRegistry.build({"board": profile_model}, factory)
     policy = PolicyEngine(policy_config or PolicyConfig(), registry)
     gateway = CommandGateway(
-        registry, policy, ShadowState(), audit if audit is not None else AuditLog()
+        registry,
+        policy,
+        ShadowState(),
+        audit if audit is not None else AuditLog(),
+        verify_readback=verify_readback,
     )
     return gateway, registry, factory
 

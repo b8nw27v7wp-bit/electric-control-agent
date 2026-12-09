@@ -8,6 +8,9 @@ state_refresh:
   mode: poll
   interval_s: 1.0
   max_consecutive_errors: 3
+  # 点数超过这个上限时只刷新「互锁条件点 + 可写点」，其余点按 stale_after
+  # 判陈旧。大点表现场用它把总线负载压在可控范围内。
+  max_full_poll_points: 200
 
 audit:
   enabled: true

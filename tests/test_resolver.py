@@ -81,9 +81,7 @@ def test_binding_to_missing_device_fails_at_load() -> None:
     reg = registry()
     with pytest.raises(SignalError, match="不存在的设备"):
         DeviceResolver(
-            SignalConfig.model_validate(
-                {"signals": {"ghost": {"device": "nope", "point": "r1"}}}
-            ),
+            SignalConfig.model_validate({"signals": {"ghost": {"device": "nope", "point": "r1"}}}),
             reg,
         )
 
@@ -103,9 +101,7 @@ def test_duplicate_alias_rejected() -> None:
 def test_catalog_marks_readonly_signals() -> None:
     reg = registry()
     resolver = DeviceResolver(
-        SignalConfig.model_validate(
-            {"signals": {"lamp": {"device": "board", "point": "r1"}}}
-        ),
+        SignalConfig.model_validate({"signals": {"lamp": {"device": "board", "point": "r1"}}}),
         reg,
     )
 

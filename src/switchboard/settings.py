@@ -115,6 +115,9 @@ class StateRefreshSettings(BaseModel):
 
     `poll` 由后台任务周期刷新，Web 状态区与互锁条件点保持新鲜；
     `pull` 保持旧行为，只在读写发生时更新。
+
+    点数超过 `max_full_poll_points` 时不再全量刷新，只刷互锁条件点与可写点
+    （见 `config.build_runtime`）；被跳过的点按 `stale_after` 自然判陈旧。
     """
 
     model_config = ConfigDict(frozen=True)
@@ -122,6 +125,11 @@ class StateRefreshSettings(BaseModel):
     mode: Literal["pull", "poll"] = "poll"
     interval_s: float = Field(default=1.0, gt=0.05)
     max_consecutive_errors: int = Field(default=3, ge=1)
+    max_full_poll_points: int = Field(
+        default=200,
+        ge=1,
+        description="全量轮询的点数上限；超过后只刷新互锁条件点与可写点",
+    )
 
 
 class AuditSettings(BaseModel):

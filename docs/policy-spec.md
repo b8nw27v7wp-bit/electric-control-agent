@@ -115,8 +115,9 @@ write(cmd) → decision.verdict == "confirm", token = <sig>
 ```
 
 token 绑定的内容：`device_id + point + value`。
-任一变化则 token 失效。默认有效期 120 秒。**单次使用**：确认成功后立即作废，
-重放同一 token 返回 rejected（`rule_id=confirm_token`）。
+任一变化则 token 失效。默认有效期 120 秒。**单次使用**：复核通过后、执行前标记已用，
+重放同一 token 返回 rejected（`rule_id=confirm_token`）。先标记再执行，是为了让
+执行失败也不留下可重放的 token。
 
 ## 紧急路径
 
@@ -148,10 +149,15 @@ token 绑定的内容：`device_id + point + value`。
   "verdict": "allow",
   "rule_id": null,
   "reason": "用户要求关闭三号回路照明",
+  "decision_reason": "",
   "transport": "modbus_tcp 192.168.1.50:502 unit=1",
   "warning": ""
 }
 ```
+
+`reason` 是操作发起原因（`command.reason`）；`decision_reason` 是命中规则当时给出的
+解释（`decision.reason`），拒绝与要求确认时非空。旧版本落盘的 JSONL 没有这个字段，
+读取时按空串处理，不影响历史文件。
 
 拒绝的记录 `final` 与 `prev` 相同（没发生写入），但 `verdict` 与 `rule_id` 有值。
 这样"谁在什么时候试图做什么被拦下来了"是可查的。
@@ -160,11 +166,11 @@ token 绑定的内容：`device_id + point + value`。
 回读不一致仍记录为 `verify_mismatch`，但 `warning` 会写明另一主站可能并发写入。
 **warning 是告警，不改变回读不一致的 `verify_mismatch` 状态，也不参与规则判定。**
 
-## 待决
+## 已定事项
 
-1. **策略热更新**：改 `policy.yaml` 是否需要重启？
-   当前实现是启动时装载；现场可能需要 SIGHUP 重载（v2 backlog）。
-2. **规则的优先级**：当前所有规则平级，命中即短路。
-   如果出现"某条 allow 要覆盖 deny"的需求，需要引入优先级。
-3. **跨设备原子性**：场景操作涉及多台设备时，中途失败的回滚策略。
-   当前实现是"尽力而为 + 如实报告部分成功"，没有回滚（v2 backlog）。
+1. **策略热更新**：已定——v1 启动时装载，改 `policy.yaml` 需重启；
+   SIGHUP / 文件监听列入 v2 backlog（`harness-plan.md` D7）。
+2. **规则的优先级**：已定——所有规则平级、命中即短路；
+   暂不引入"allow 覆盖 deny"，出现真实需求时再加优先级。
+3. **跨设备原子性**：已定——尽力而为 + 如实报告部分成功，不回滚；
+   场景 strict 模式列入 v2 backlog（`harness-plan.md` D5）。

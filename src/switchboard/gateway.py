@@ -125,9 +125,7 @@ class CommandGateway:
 
         串行读取。点数超过几百时应改成后台轮询 + 变更事件（见 docs/architecture.md）。
         """
-        targets = (
-            [self._registry.get(device_id)] if device_id is not None else self._registry.all()
-        )
+        targets = [self._registry.get(device_id)] if device_id is not None else self._registry.all()
         result: dict[PointKey, PointReading] = {}
         for device in targets:
             for spec in device.profile.points.values():
@@ -202,11 +200,7 @@ class CommandGateway:
         token **单次使用**：确认成功后立即作废，重放返回 rejected。
         """
         self._prune_used_tokens()
-        rule_id = (
-            None
-            if token in self._used_tokens
-            else self._policy.verify_token(token, command)
-        )
+        rule_id = None if token in self._used_tokens else self._policy.verify_token(token, command)
         if rule_id is None:
             receipt = CommandReceipt(
                 command_id=command.command_id,
@@ -269,9 +263,7 @@ class CommandGateway:
         **确定性路径**：不经过 LLM、不排队、不要求确认。
         跳过互锁与变位频率限制；仍保留设备/点存在性与量程校验。
         """
-        targets = (
-            [self._registry.get(device_id)] if device_id is not None else self._registry.all()
-        )
+        targets = [self._registry.get(device_id)] if device_id is not None else self._registry.all()
         commands = [
             DeviceCommand(
                 device_id=device.id,
@@ -390,8 +382,9 @@ class CommandGateway:
 
         # 推进影子状态，让下一个决策看到真实世界。
         # 回读成功时上面已用真实读数更新过（保留其 quality）；
-        # 只有跳过回读时才需要用请求值补一条。回读失败则保持原读数，
-        # 不把一次未校验的写入伪装成 good。
+        # 跳过回读时用请求值补一条，但**不能标成 good**——没有证据证明设备动了。
+        # 标 stale 让互锁 fail-closed、页面显示不可信；随后 poller 读到真实值
+        # 会自然恢复 good。回读失败则保持原读数，同样不伪装成 good。
         if final is not None and not self._verify_readback:
             self._shadow.update(
                 PointReading(
@@ -399,13 +392,17 @@ class CommandGateway:
                     point=command.point,
                     value=final,
                     unit=spec.unit,
-                    quality=Quality.GOOD,
+                    quality=Quality.STALE,
                 )
             )
 
         if readback_failed:
             # 写命令已经发出去了，但没有回读证据——既不能算 applied，
             # 也不该算 failed。单列一个终态，让调用方/审计能区分。
+            status = ReceiptStatus.UNVERIFIED
+        elif not self._verify_readback:
+            # 主动跳过回读同样是「没有证据证明设备动了」。
+            # 不能因为值是按请求写下去的就当成 applied——那等于把假设当事实。
             status = ReceiptStatus.UNVERIFIED
         elif verified is False:
             status = ReceiptStatus.VERIFY_MISMATCH

@@ -10,6 +10,10 @@ from switchboard.devices.profile import DeviceProfile
 from switchboard.errors import ProfileError, TransportError
 from switchboard.transport.base import Seedable, TransportFactory
 
+#: 启动连接失败后的有界重试。总等待远小于一个现场操作，不拖慢启动。
+_CONNECT_ATTEMPTS = 2
+_CONNECT_RETRY_DELAY_S = 0.05
+
 
 def _apply_initial(device: Device) -> None:
     """把档案里的 `transport.initial` 预置进可 seeding 的传输层。"""
@@ -73,18 +77,34 @@ class DeviceRegistry:
 
     # -- 生命周期 ---------------------------------------------------------- #
 
-    async def connect_all(self) -> dict[str, str | None]:
+    async def connect_all(
+        self,
+        *,
+        attempts: int = _CONNECT_ATTEMPTS,
+        delay_s: float = _CONNECT_RETRY_DELAY_S,
+    ) -> dict[str, str | None]:
         """并发连接。返回 `device_id → 错误信息（None 表示成功）`。
 
         单台失败不阻断其他设备——一套系统里总有一台在检修。
+
+        `connect()` 失败后会做**有界**重试，并用 `Device.probe()` 确认设备是否
+        其实可达：部分传输层在首次读写时惰性建链，`connect()` 失败并不等于
+        设备离线。重试只等几十毫秒，不拖慢启动；最终仍失败则如实返回错误。
         """
 
         async def _connect(device: Device) -> tuple[str, str | None]:
-            try:
-                await device.connect()
-                return device.id, None
-            except TransportError as exc:
-                return device.id, str(exc)
+            last_error: str | None = None
+            for attempt in range(max(attempts, 1)):
+                try:
+                    await device.connect()
+                    return device.id, None
+                except TransportError as exc:
+                    last_error = str(exc)
+                if await device.probe():
+                    return device.id, None
+                if attempt + 1 < attempts:
+                    await asyncio.sleep(delay_s)
+            return device.id, last_error
 
         results = await asyncio.gather(*(_connect(d) for d in self.all()))
         return dict(results)

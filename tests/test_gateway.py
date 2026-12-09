@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from support import (
     PROFILE,
     command,
@@ -12,6 +14,7 @@ from support import (
 
 from switchboard.errors import TransportError
 from switchboard.models import PointKind, PointReading, Quality, ReceiptStatus
+from switchboard.policy import engine as engine_module
 from switchboard.policy.engine import PolicyConfig
 from switchboard.skills.base import SkillContext
 from switchboard.skills.builtin.emergency import EmergencyStopSkill
@@ -242,9 +245,7 @@ async def test_confirm_rechecks_interlock_after_state_change() -> None:
             "initial": {"r1": False, "r2": False, "gate": False},
         },
     }
-    gateway, registry, factory = make_rig(
-        _confirm_and_interlock_config(), profile=profile
-    )
+    gateway, registry, factory = make_rig(_confirm_and_interlock_config(), profile=profile)
     await registry.connect_all()
     await gateway.read("board", "gate")  # 总闸断开，互锁不成立
 
@@ -337,6 +338,51 @@ async def test_batch_rejects_duplicate_point() -> None:
 # --------------------------------------------------------------------------- #
 # 回读失败语义（P1.4）
 # --------------------------------------------------------------------------- #
+
+
+async def test_skipped_readback_is_unverified() -> None:
+    """`verify_readback=False` 等于「没有证据」，不能算 applied。"""
+    gateway, registry, _ = make_rig(verify_readback=False)
+    await registry.connect_all()
+
+    receipt = await gateway.write(command("r1", True))
+
+    assert receipt.status is ReceiptStatus.UNVERIFIED
+    assert receipt.ok is False
+    assert receipt.verified is None
+    assert "已跳过回读" in receipt.detail
+    assert gateway.audit.recent()[-1].status is ReceiptStatus.UNVERIFIED
+
+    reading = gateway.shadow.get("board", "r1")
+    assert reading is not None
+    assert reading.quality is Quality.STALE, (
+        "未验证的写入不能伪装成 good；否则互锁与页面都会把它当真"
+    )
+
+
+async def test_expired_confirm_token_is_rejected(monkeypatch) -> None:
+    """token 过期后重放必须 rejected，而不是继续放行。"""
+    gateway, registry, _ = make_rig(PolicyConfig.model_validate({"confirm_threshold": "low"}))
+    await registry.connect_all()
+
+    pending = await gateway.write(command("r1", True))
+    assert pending.decision is not None and pending.decision.confirm_token
+    token = pending.decision.confirm_token
+
+    real_utcnow = engine_module.utcnow
+    ttl = gateway.policy.config.confirm_ttl_s
+    monkeypatch.setattr(
+        engine_module,
+        "utcnow",
+        lambda: real_utcnow() + timedelta(seconds=ttl + 1),
+    )
+
+    expired = await gateway.confirm(command("r1", True), token)
+
+    assert expired.status is ReceiptStatus.REJECTED
+    assert expired.decision is not None
+    assert expired.decision.rule_id == "confirm_token"
+    assert "校验失败" in expired.detail
 
 
 async def test_readback_failure_is_unverified(monkeypatch) -> None:

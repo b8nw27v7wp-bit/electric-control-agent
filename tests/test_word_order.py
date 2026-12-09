@@ -43,13 +43,9 @@ def test_float32_little_word_order_swaps_words_only() -> None:
     high, low = big_words(3.2)
 
     assert spec.encode(3.2, word_order=WordOrder.LITTLE) == [low, high]
-    assert spec.decode([low, high], word_order=WordOrder.LITTLE) == pytest.approx(
-        3.2, rel=1e-6
-    )
+    assert spec.decode([low, high], word_order=WordOrder.LITTLE) == pytest.approx(3.2, rel=1e-6)
     # 用反了字序必须读出差几个数量级的值，而不是悄悄成功
-    assert spec.decode([low, high], word_order=WordOrder.BIG) != pytest.approx(
-        3.2, rel=1e-3
-    )
+    assert spec.decode([low, high], word_order=WordOrder.BIG) != pytest.approx(3.2, rel=1e-3)
 
 
 def test_int32_little_word_order_roundtrip() -> None:

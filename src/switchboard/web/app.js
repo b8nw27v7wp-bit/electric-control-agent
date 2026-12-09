@@ -5,6 +5,8 @@ const state = {
   providers: [],
   pending: [],
   mockDevice: null,
+  deviceSpecs: {},
+  openSpecs: new Set(),
   token: localStorage.getItem("switchboard.token") || "",
 };
 
@@ -139,7 +141,45 @@ function pointRow(point) {
   return row;
 }
 
-function deviceCard(device) {
+function pointSpecList(spec) {
+  const details = document.createElement("details");
+  details.className = "pointspec";
+  // refreshState 每秒重建卡片；展开状态存在 state 里，重建后恢复。
+  details.open = state.openSpecs.has(spec.id);
+  details.addEventListener("toggle", () => {
+    if (details.open) state.openSpecs.add(spec.id);
+    else state.openSpecs.delete(spec.id);
+  });
+  const summary = document.createElement("summary");
+  summary.textContent = "点表（只读）";
+  details.append(summary);
+
+  const head = document.createElement("div");
+  head.className = "pointspec-meta muted";
+  head.textContent = `${spec.transport} · word_order=${spec.word_order} · ${
+    spec.exclusive_write ? "独占写入" : "非独占写入"
+  }`;
+  details.append(head);
+
+  const grid = document.createElement("div");
+  grid.className = "pointspec-grid";
+  for (const point of spec.points) {
+    const row = document.createElement("div");
+    row.className = "pointspec-row";
+    const scope =
+      point.min !== null || point.max !== null
+        ? ` · 范围 ${point.min ?? "-"}..${point.max ?? "-"}`
+        : "";
+    row.textContent =
+      `${point.name} · ${point.kind} · ${point.dtype} · 地址 ${point.address}` +
+      `（${point.register_count} 字）· ${point.writable ? "可写" : "只读"}${scope}`;
+    grid.append(row);
+  }
+  details.append(grid);
+  return details;
+}
+
+function deviceCard(device, spec) {
   const card = document.createElement("div");
   card.className = "device";
 
@@ -171,7 +211,13 @@ function deviceCard(device) {
   const points = document.createElement("div");
   for (const point of device.points) points.append(pointRow(point));
   card.append(points);
+  if (spec) card.append(pointSpecList(spec));
   return card;
+}
+
+async function loadDeviceSpecs() {
+  const data = await api("/api/devices");
+  state.deviceSpecs = Object.fromEntries(data.devices.map((item) => [item.id, item]));
 }
 
 let stateBusy = false;
@@ -183,7 +229,7 @@ async function refreshState() {
     setConn("已连接", true);
     const box = $("devices");
     box.innerHTML = "";
-    for (const device of data.devices) box.append(deviceCard(device));
+    for (const device of data.devices) box.append(deviceCard(device, state.deviceSpecs[device.id]));
     const poller = data.poller;
     $("poll-info").textContent = poller
       ? `刷新 ${poller.interval_s}s · ${poller.running ? "运行中" : "已停止"}`
@@ -219,7 +265,10 @@ function auditRow(record) {
 
   const why = document.createElement("span");
   why.className = "why";
-  why.textContent = record.rule_id ? `${record.rule_id} · ${record.reason}` : record.reason;
+  const cause = record.rule_id ? `${record.rule_id} · ${record.reason}` : record.reason;
+  why.textContent = record.decision_reason
+    ? `${cause}（判定：${record.decision_reason}）`
+    : cause;
 
   const status = document.createElement("span");
   status.className = `status-${record.status}`;
@@ -546,8 +595,7 @@ $("new-session").onclick = () => {
 
 (async function init() {
   try {
-    await loadModels();
-    await loadScenes();
+    await Promise.all([loadModels(), loadScenes(), loadDeviceSpecs()]);
     await refreshState();
     await refreshAudit();
   } catch (error) {

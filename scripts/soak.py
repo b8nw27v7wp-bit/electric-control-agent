@@ -106,8 +106,7 @@ async def _run(args: argparse.Namespace) -> int:
             spec = device.spec(write_target[1])
             if not spec.kind.is_bit:
                 raise SystemExit(
-                    f"--write-target 必须是位点，"
-                    f"{args.write_target} 是 {spec.kind.value}"
+                    f"--write-target 必须是位点，{args.write_target} 是 {spec.kind.value}"
                 )
 
         start = monotonic()
@@ -149,9 +148,7 @@ async def _run(args: argparse.Namespace) -> int:
                         "tasks": len(asyncio.all_tasks()),
                         "memory_current_kib": round(current / 1024, 1),
                         "memory_peak_kib": round(peak / 1024, 1),
-                        "audit_bytes": audit_path.stat().st_size
-                        if audit_path.exists()
-                        else 0,
+                        "audit_bytes": audit_path.stat().st_size if audit_path.exists() else 0,
                     }
                 )
                 next_sample += sample_every
@@ -205,9 +202,7 @@ async def _run(args: argparse.Namespace) -> int:
     if args.output:
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(
-            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -245,18 +240,14 @@ def _build_parser() -> argparse.ArgumentParser:
         description="稳定性浸泡：poll + 可选周期写入，采样 Task/内存/审计",
     )
     parser.add_argument("--config", default="config", help="配置目录（默认 ./config）")
-    parser.add_argument(
-        "--duration", type=float, default=60.0, help="浸泡时长（秒，默认 60）"
-    )
+    parser.add_argument("--duration", type=float, default=60.0, help="浸泡时长（秒，默认 60）")
     parser.add_argument(
         "--poll-interval",
         type=float,
         default=1.0,
         help="后台 poll 间隔（秒，默认 1.0；模拟可降到 0.1）",
     )
-    parser.add_argument(
-        "--sample-every", type=float, default=1.0, help="采样间隔（秒，默认 1）"
-    )
+    parser.add_argument("--sample-every", type=float, default=1.0, help="采样间隔（秒，默认 1）")
     parser.add_argument(
         "--write-every",
         type=float,

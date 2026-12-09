@@ -34,9 +34,7 @@ def make_record(index: int, *, at: datetime | None = None) -> AuditRecord:
 
 
 def write_records(path: Path, records: list[AuditRecord]) -> None:
-    path.write_text(
-        "".join(f"{record.to_jsonl()}\n" for record in records), encoding="utf-8"
-    )
+    path.write_text("".join(f"{record.to_jsonl()}\n" for record in records), encoding="utf-8")
 
 
 def stdout_records(captured: str) -> list[dict]:
@@ -89,9 +87,7 @@ def test_since_filters_from_moment(tmp_path, capsys) -> None:
     path = tmp_path / "audit.jsonl"
     write_records(path, [make_record(index) for index in range(3)])
 
-    code = cli.main(
-        ["audit", "--file", str(path), "--since", "2026-12-08T10:01:00Z"]
-    )
+    code = cli.main(["audit", "--file", str(path), "--since", "2026-12-08T10:01:00Z"])
 
     assert code == 0
     records = stdout_records(capsys.readouterr().out)
@@ -102,9 +98,7 @@ def test_since_without_timezone_is_utc(tmp_path, capsys) -> None:
     path = tmp_path / "audit.jsonl"
     write_records(path, [make_record(index) for index in range(3)])
 
-    code = cli.main(
-        ["audit", "--file", str(path), "--since", "2026-12-08T10:01:00"]
-    )
+    code = cli.main(["audit", "--file", str(path), "--since", "2026-12-08T10:01:00"])
 
     assert code == 0
     records = stdout_records(capsys.readouterr().out)
@@ -129,9 +123,7 @@ def test_export_writes_selected_records(tmp_path, capsys) -> None:
     export = tmp_path / "out" / "selected.jsonl"
     write_records(path, [make_record(index) for index in range(5)])
 
-    code = cli.main(
-        ["audit", "--file", str(path), "--tail", "2", "--export", str(export)]
-    )
+    code = cli.main(["audit", "--file", str(path), "--tail", "2", "--export", str(export)])
 
     captured = capsys.readouterr()
     assert code == 0

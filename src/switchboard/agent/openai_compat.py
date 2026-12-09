@@ -154,8 +154,10 @@ class OpenAICompatLLM:
         self._supports_tool_choice = supports_tool_choice
         self._strict_tools = strict_tools
         self._system_role = system_role
-        self._client = client if client is not None else self._make_client(
-            api_key_env, timeout_s, extra_headers or {}
+        self._client = (
+            client
+            if client is not None
+            else self._make_client(api_key_env, timeout_s, extra_headers or {})
         )
 
     @staticmethod
@@ -178,10 +180,14 @@ class OpenAICompatLLM:
             if "function" in tool:
                 converted.append(tool)
                 continue
-            parameters = tool.get("input_schema") or tool.get("parameters") or {
-                "type": "object",
-                "properties": {},
-            }
+            parameters = (
+                tool.get("input_schema")
+                or tool.get("parameters")
+                or {
+                    "type": "object",
+                    "properties": {},
+                }
+            )
             function: dict[str, Any] = {
                 "name": tool.get("name", ""),
                 "description": tool.get("description", ""),
@@ -281,9 +287,7 @@ class OpenAICompatLLM:
         if isinstance(content, str):
             return content
         if isinstance(content, list):
-            return "".join(
-                part.get("text", "") for part in content if isinstance(part, dict)
-            )
+            return "".join(part.get("text", "") for part in content if isinstance(part, dict))
         return ""
 
     @staticmethod

@@ -222,3 +222,49 @@
 
 合计约 5.4 人日（不含现场等待）。每批结束跑一次 `check.py --full`，
 把实际输出回填到本文件的对应任务下，再进入下一批。
+
+---
+
+## 8. 本轮关闭记录（2026-12-09）
+
+基线 `main` @ `3b8a6b0`；实施分支 `claude/great-chaum-96ef1f`。R1–R10 全部离线关闭。
+
+| ID | 状态 | 证据（实际运行的测试 / 改动位置） |
+|---|---|---|
+| R1 | 关闭 | `gateway._execute()` 跳过回读时置 `ReceiptStatus.UNVERIFIED`；`test_gateway.py::test_skipped_readback_is_unverified`、`test_cli.py::test_set_no_verify_exits_nonzero`（退出码 1） |
+| R2 | 关闭 | `cli._selftest` 检查项改为「审计记录完整且未降级」，降级时 FAIL；`test_cli.py::test_selftest_fails_when_audit_is_degraded`（退出码 1）、`test_selftest_passes_with_healthy_audit`（8/8） |
+| R3 | 关闭 | `hardware_check --estop` 跟随 `--device`，报告新增 `estop_scope`；`test_hardware_check.py::test_estop_respects_device_filter`、`test_estop_without_device_still_covers_all` |
+| R4 | 关闭 | `AuditRecord.decision_reason`（默认空串，旧 JSONL 可读）；`test_audit.py::test_decision_reason_is_recorded_for_allow_deny_and_confirm`、`test_old_jsonl_without_decision_reason_reads_as_empty`；Web 审计行显示判定原因 |
+| R5 | 关闭 | `session_for()` 捕获 `SettingsError`→400、`LLMError`/`RuntimeError`→502，错误体带 provider；`test_server.py::test_unknown_provider_is_400`、`test_provider_without_key_is_502` |
+| R6 | 关闭 | 新增 `GET /api/devices`（型号、传输层、`word_order`、`exclusive_write`、每点 address/dtype/scale/offset/min/max/stale_after/min_interval/emergency）；Web 设备卡片「点表（只读）」折叠区；`test_server.py::test_devices_endpoint_exposes_address_level_config`、`test_web_page_has_readonly_point_table`；无新增写路径 |
+| R7 | 关闭 | `harness-plan.md`（决定 9、M2 flush、风险表、D2/D5/D6/D7）、`policy-spec.md`（token 作废时机、待决→已定、审计字段示例）、`architecture.md`（token 与刷新策略）已按代码实测对齐；旧表述 grep 为空 |
+| R8 | 关闭 | token 过期、`/api/confirm` 成功 + 重放、`read --raw` big/little、`chat --offline` 工具分发；`EchoLLM(turns=...)` 仅用于离线演练与测试；pytest 200 → 224（审查修复后 226） |
+| R9 | 关闭 | poller 超过 `max_full_poll_points` 只刷互锁条件点 ∪ 可写点；`connect_all()` 有界重试 + `Device.probe()`；`Runtime.stop()` 调 `ShadowState.forget()`；`audit --since` 内存分支走 `AuditLog.since()`；`test_r9_wiring.py`。被跳过的只读点不主动改写质量，按 `stale_after` 自然判陈旧——每 tick 强行标 stale 会把刚写入/刚读到的好读数打回旧值 |
+| R10 | 关闭 | `check.py` 增加 `ruff format --check`；一次性统一格式（35 个文件）；`git config core.hooksPath .githooks` 已设置。仓库无远端，CI 条件未满足，未新增 `.github/` |
+
+质量门（2026-12-09，本分支实际输出）：
+
+```text
+$ .venv/Scripts/python scripts/check.py --full
+  PASS  pytest      43.4s
+  PASS  ruff         0.1s
+  PASS  format       0.1s
+  PASS  mypy         0.4s
+  PASS  selftest     0.4s
+全部通过。
+```
+
+`pytest 226 passed`；`mypy 41 文件 0 错误`；`switchboard selftest 8/8`
+（第 8 项现为「审计记录完整且未降级」，本次 15 条记录）。
+
+### 代码审查后的修复（2026-12-09）
+
+- 点表折叠区：展开状态存入 `state.openSpecs`，`refreshState` 每秒重建卡片后恢复，
+  不再出现「展开 1 秒就自动合上」。
+- selftest：审计健康度改在 `rt.stop()` 排空**之后**判定，排空超时/排空期间写盘失败
+  也会 FAIL；新增 `test_cli.py::test_selftest_fails_when_audit_degrades_during_stop`。
+- 跳过回读：影子状态由 `good` 改为 `stale`，未验证值不再被互锁与页面当成可信事实；
+  `test_gateway.py::test_skipped_readback_is_unverified` 增加该断言。
+- hardware_check：`estop_scope` 只在 `--estop` 时填写，只读报告不再声称急停范围。
+- provider 切换：先建新会话、成功后再退役旧的，构造失败不再丢对话历史；
+  新增 `test_server.py::test_failed_provider_switch_keeps_existing_session`。

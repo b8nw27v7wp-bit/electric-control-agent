@@ -77,7 +77,5 @@ def test_watch_points_dedupes_and_returns_exact_condition_points() -> None:
         ]
     )
 
-    assert watch_points(config) == frozenset(
-        {("board", "gate"), ("board", "dim")}
-    )
+    assert watch_points(config) == frozenset({("board", "gate"), ("board", "dim")})
     assert ("board", "r1") not in watch_points(config), "deny 目标不是条件点"

@@ -313,9 +313,7 @@ class SceneStep(BaseModel):
     @model_validator(mode="after")
     def _exactly_one(self) -> SceneStep:
         if (self.state is None) == (self.percent is None):
-            raise ValueError(
-                f"场景步骤 {self.signal!r} 必须且只能指定 state 或 percent 之一"
-            )
+            raise ValueError(f"场景步骤 {self.signal!r} 必须且只能指定 state 或 percent 之一")
         return self
 
 
@@ -359,4 +357,3 @@ class PendingConfirmation(BaseModel):
     command: DeviceCommand
     rule_id: str | None = None
     reason: str = ""
-

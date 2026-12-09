@@ -139,9 +139,7 @@ async def test_invalid_arguments_are_fed_back_as_error() -> None:
 
 
 async def test_business_failure_is_an_error_result() -> None:
-    llm = ScriptedLLM(
-        [call("t1", "set_switch", target="garage", on=True), reply("没有这个信号。")]
-    )
+    llm = ScriptedLLM([call("t1", "set_switch", target="garage", on=True), reply("没有这个信号。")])
     session, _, _ = make_session(llm)
 
     await session.send("开车库灯")
@@ -152,9 +150,7 @@ async def test_business_failure_is_an_error_result() -> None:
 
 
 async def test_policy_rejection_is_visible_to_model() -> None:
-    llm = ScriptedLLM(
-        [call("t1", "set_switch", target="light", on=True), reply("被互锁拦下了。")]
-    )
+    llm = ScriptedLLM([call("t1", "set_switch", target="light", on=True), reply("被互锁拦下了。")])
     session, gateway, registry = make_session(llm, policy=interlock_config())
     await registry.connect_all()
     await gateway.read("board", "gate")  # 总闸闭合

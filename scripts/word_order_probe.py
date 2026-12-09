@@ -156,15 +156,16 @@ async def _run(args: argparse.Namespace) -> int:
                 f"地址={spec.address}  kind={spec.kind.value}  dtype={spec.dtype.value}  "
                 f"档案字序={current.value}"
             )
-            print(f"原始字=[{_raw_hex(raw)}]  quality={reading.quality.value}  "
-                  f"read_at={reading.read_at.isoformat()}")
+            print(
+                f"原始字=[{_raw_hex(raw)}]  quality={reading.quality.value}  "
+                f"read_at={reading.read_at.isoformat()}"
+            )
             print(f"big    → {big}{unit}")
             print(f"little → {little}{unit}")
             if expected is not None:
                 print(f"期望   → {expected}{unit}")
                 print(
-                    f"匹配   → big={big_match}  little={little_match}  "
-                    f"建议={report['recommended']}"
+                    f"匹配   → big={big_match}  little={little_match}  建议={report['recommended']}"
                 )
             print("=" * 60)
 
@@ -172,8 +173,7 @@ async def _run(args: argparse.Namespace) -> int:
             return 0
         if report["recommended"] == "none":
             print(
-                "两种字序都不匹配：地址、dtype、scale/offset 也可能不对，"
-                "先按手册核对原始字",
+                "两种字序都不匹配：地址、dtype、scale/offset 也可能不对，先按手册核对原始字",
                 file=sys.stderr,
             )
             return 1

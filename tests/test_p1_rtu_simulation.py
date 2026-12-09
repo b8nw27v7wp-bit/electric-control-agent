@@ -23,9 +23,7 @@ from switchboard.transport.modbus_rtu import ModbusRtuTransport, SerialBusPool
 class RtuFakeClient(FakeClient):
     """在 FakeClient 上补写语义：写入要真的落到共享 store，回读才看得见。"""
 
-    async def write_coil(
-        self, address: int, value: bool, *, device_id: int = 1
-    ) -> FakeResponse:
+    async def write_coil(self, address: int, value: bool, *, device_id: int = 1) -> FakeResponse:
         self.calls.append(("write_coil", address, bool(value), device_id))
         if self.write_error is not None:
             raise self.write_error
@@ -44,9 +42,7 @@ class RtuFakeClient(FakeClient):
                 self.coils[address + offset] = 1 if value else 0
         return FakeResponse(error_code=self.response_error_code)
 
-    async def write_register(
-        self, address: int, value: int, *, device_id: int = 1
-    ) -> FakeResponse:
+    async def write_register(self, address: int, value: int, *, device_id: int = 1) -> FakeResponse:
         self.calls.append(("write_register", address, value, device_id))
         if self.write_error is not None:
             raise self.write_error
@@ -72,8 +68,7 @@ def make_rtu_config(tmp_path: Path, *, retries: int = 1) -> Path:
     devices.mkdir(parents=True)
     audit_path = tmp_path / "audit.jsonl"
     (config_dir / "runtime.yaml").write_text(
-        "state_refresh:\n  mode: pull\n"
-        f"audit:\n  enabled: true\n  path: {audit_path.as_posix()}\n",
+        f"state_refresh:\n  mode: pull\naudit:\n  enabled: true\n  path: {audit_path.as_posix()}\n",
         encoding="utf-8",
     )
     for device_id, unit_id in (("rtu_a", 1), ("rtu_b", 2)):
@@ -149,9 +144,7 @@ async def test_rtu_two_units_share_one_client_and_route_unit_id(tmp_path) -> Non
     reading_b = await rt.gateway.read("rtu_b", "relay")
     assert reading_a.quality is Quality.GOOD
     assert reading_b.quality is Quality.GOOD
-    units = [
-        call[3] for call in created[0].calls[baseline:] if call[0] == "read_coils"
-    ]
+    units = [call[3] for call in created[0].calls[baseline:] if call[0] == "read_coils"]
     assert units == [1, 2], "两个从站的请求必须带各自的 unit_id"
 
     receipt = await rt.gateway.write(command("rtu_a", "relay", True))

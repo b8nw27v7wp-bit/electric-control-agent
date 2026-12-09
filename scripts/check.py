@@ -1,8 +1,8 @@
-"""一键质量门：pytest → ruff → mypy（可选 selftest）。
+"""一键质量门：pytest → ruff → ruff format → mypy（可选 selftest）。
 
 用法::
 
-    .venv/Scripts/python scripts/check.py            # 三个静态/测试步骤
+    .venv/Scripts/python scripts/check.py            # 静态检查与测试
     .venv/Scripts/python scripts/check.py --full     # 追加 switchboard selftest
     .venv/Scripts/python scripts/check.py -k audit   # 参数透传给 pytest
 
@@ -40,6 +40,19 @@ def main(argv: list[str]) -> int:
     steps: list[tuple[str, list[str]]] = [
         ("pytest", [sys.executable, "-m", "pytest", "-q", *extra_pytest]),
         ("ruff", [sys.executable, "-m", "ruff", "check", "src", "tests", "scripts"]),
+        (
+            "format",
+            [
+                sys.executable,
+                "-m",
+                "ruff",
+                "format",
+                "--check",
+                "src",
+                "tests",
+                "scripts",
+            ],
+        ),
         ("mypy", [sys.executable, "-m", "mypy", "src/switchboard"]),
     ]
     if full:

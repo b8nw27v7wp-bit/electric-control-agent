@@ -59,15 +59,20 @@ class AuditRecord(BaseModel):
     status: ReceiptStatus
     verdict: str | None = None
     rule_id: str | None = None
-    reason: str = ""
+    reason: str = Field(default="", description="command.reason：谁为什么发起这次操作")
+    decision_reason: str = Field(
+        default="",
+        description=(
+            "decision.reason：命中的规则当时给出的解释（拒绝/要求确认的原因）。"
+            "旧 JSONL 没有这个字段时按空串读"
+        ),
+    )
     emergency: bool = False
     transport: str = ""
     warning: str = Field(default="", description="非致命告警，如非独占设备上的回读不一致")
 
     def to_jsonl(self) -> str:
-        return json.dumps(
-            self.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")
-        )
+        return json.dumps(self.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":"))
 
     @classmethod
     def from_jsonl(cls, line: str) -> AuditRecord:
@@ -323,9 +328,7 @@ class JsonlSink:
         rotated = self.path.with_name(f"{self.path.stem}-{stamp}{self.path.suffix}")
         index = 1
         while rotated.exists():
-            rotated = self.path.with_name(
-                f"{self.path.stem}-{stamp}-{index}{self.path.suffix}"
-            )
+            rotated = self.path.with_name(f"{self.path.stem}-{stamp}-{index}{self.path.suffix}")
             index += 1
         self.path.rename(rotated)
         self._prune()
@@ -392,6 +395,7 @@ class AuditLog:
             verdict=receipt.decision.verdict.value if receipt.decision else None,
             rule_id=receipt.decision.rule_id if receipt.decision else None,
             reason=command.reason,
+            decision_reason=receipt.decision.reason if receipt.decision else "",
             emergency=command.emergency,
             transport=receipt.transport,
             warning=receipt.warning,

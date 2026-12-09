@@ -247,9 +247,7 @@ class PolicyEngine:
         后台刷新至少覆盖这些点，否则互锁会在空闲时读到 stale 状态并 fail-closed。
         返回 `(device_id, point)` 集合，去重。
         """
-        return frozenset(
-            (rule.when.device, rule.when.point) for rule in self._rules(InterlockRule)
-        )
+        return frozenset((rule.when.device, rule.when.point) for rule in self._rules(InterlockRule))
 
     # -- 公共入口 ---------------------------------------------------------- #
 
@@ -266,20 +264,12 @@ class PolicyEngine:
         整批共享同一个快照与批量大小——场景操作里"这批一共动 9 个点"
         是一个整体属性，不能按单条命令逐条判断。
         """
-        if len(commands) > self._config.max_points_per_command and not commands[
-            0
-        ].emergency:
+        if len(commands) > self._config.max_points_per_command and not commands[0].emergency:
             reason = (
-                f"单次操作影响 {len(commands)} 个点，超过上限 "
-                f"{self._config.max_points_per_command}"
+                f"单次操作影响 {len(commands)} 个点，超过上限 {self._config.max_points_per_command}"
             )
-            return [
-                PolicyDecision.deny("batch_size", reason) for _ in commands
-            ]
-        return [
-            self._evaluate(command, ctx, batch_size=len(commands))
-            for command in commands
-        ]
+            return [PolicyDecision.deny("batch_size", reason) for _ in commands]
+        return [self._evaluate(command, ctx, batch_size=len(commands)) for command in commands]
 
     # -- 判定主流程 -------------------------------------------------------- #
 
@@ -298,9 +288,7 @@ class PolicyEngine:
             return PolicyDecision.deny("static", str(exc))
 
         if not spec.effective_writable:
-            return PolicyDecision.deny(
-                "static", f"{command.device_id}.{command.point} 是只读点"
-            )
+            return PolicyDecision.deny("static", f"{command.device_id}.{command.point} 是只读点")
         if spec.kind.is_bit != isinstance(command.value, bool):
             kind_hint = "bool" if spec.kind.is_bit else "数值"
             return PolicyDecision.deny(
@@ -335,9 +323,7 @@ class PolicyEngine:
 
         # 4. 设备状态：离线或该点读数 error 时拒绝
         if not device.connected:
-            return PolicyDecision.deny(
-                "device_state", f"设备 {command.device_id} 未连接"
-            )
+            return PolicyDecision.deny("device_state", f"设备 {command.device_id} 未连接")
         current = ctx.snapshot.get((command.device_id, command.point))
         if current is not None and current.quality is Quality.ERROR:
             return PolicyDecision.deny(
@@ -377,8 +363,7 @@ class PolicyEngine:
         if batch_size > self._config.max_points_per_command:
             return PolicyDecision.deny(
                 "batch_size",
-                f"单次操作影响 {batch_size} 个点，超过上限 "
-                f"{self._config.max_points_per_command}",
+                f"单次操作影响 {batch_size} 个点，超过上限 {self._config.max_points_per_command}",
             )
 
         # 8. 确认
@@ -389,9 +374,7 @@ class PolicyEngine:
                 self.make_token(command, "risk_threshold"),
             )
         for rule in self._rules(RequireConfirmRule):
-            if rule.applies(command.device_id, command.point) and (
-                ctx.risk >= rule.risk_at_least
-            ):
+            if rule.applies(command.device_id, command.point) and (ctx.risk >= rule.risk_at_least):
                 return PolicyDecision.confirm(
                     rule.id,
                     rule.reason or f"{ctx.risk.label}操作需要二次确认",

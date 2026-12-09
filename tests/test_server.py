@@ -7,22 +7,35 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
+from switchboard.agent.llm import LLMTurn, ToolCall
+from switchboard.agent.session import AgentSession
 from switchboard.config import build_runtime
 from switchboard.errors import SettingsError
-from switchboard.server import MAX_SESSIONS, create_app, require_startable
+from switchboard.server import (
+    MAX_SESSIONS,
+    SessionState,
+    create_app,
+    require_startable,
+)
 from switchboard.settings import (
     AuditSettings,
     LLMConfig,
+    ProviderConfig,
     RuntimeSettings,
     ServerSettings,
     StateRefreshSettings,
 )
 from switchboard.transport.mock import MockTransportFactory
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def make_runtime(*, server: ServerSettings | None = None):
@@ -72,9 +85,7 @@ def test_chat_uses_session_and_echo_provider(client: TestClient) -> None:
     assert first["provider"] == "echo"
     session_id = first["session_id"]
 
-    second = client.post(
-        "/api/chat", json={"message": "再问一次", "session_id": session_id}
-    ).json()
+    second = client.post("/api/chat", json={"message": "再问一次", "session_id": session_id}).json()
 
     assert second["session_id"] == session_id
     assert second["reset"] is False
@@ -97,6 +108,103 @@ def test_models_marks_echo_as_keyless(client: TestClient) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# 只读点表（R6）
+# --------------------------------------------------------------------------- #
+
+
+def test_devices_endpoint_exposes_address_level_config(client: TestClient) -> None:
+    devices = {item["id"]: item for item in client.get("/api/devices").json()["devices"]}
+
+    meter = devices["energy_meter"]
+    assert meter["word_order"] == "big"
+    assert meter["exclusive_write"] is True
+    assert meter["transport_kind"] == "mock"
+    assert meter["mock"] is True
+
+    power = next(point for point in meter["points"] if point["name"] == "power_total")
+    assert power["address"] == 100
+    assert power["dtype"] == "float32"
+    assert power["kind"] == "holding_register"
+    assert power["writable"] is False
+    assert power["register_count"] == 2
+    assert {
+        "scale",
+        "offset",
+        "min",
+        "max",
+        "stale_after_s",
+        "min_interval_s",
+        "emergency_stop",
+        "emergency_value",
+    } <= set(power)
+
+    relay = devices["relay_board_1"]
+    dim = next(point for point in relay["points"] if point["name"] == "dim_1")
+    assert dim["address"] == 10
+    assert dim["min"] == 0 and dim["max"] == 100
+    assert dim["min_interval_s"] == pytest.approx(0.2)
+    assert dim["writable"] is True
+
+
+def test_web_page_has_readonly_point_table() -> None:
+    web = ROOT / "src" / "switchboard" / "web"
+    script = (web / "app.js").read_text(encoding="utf-8")
+
+    assert "/api/devices" in script
+    assert "点表（只读）" in script
+
+
+# --------------------------------------------------------------------------- #
+# HTTP 错误码（R5）
+# --------------------------------------------------------------------------- #
+
+
+def test_unknown_provider_is_400(client: TestClient) -> None:
+    response = client.post("/api/chat", json={"message": "你好", "provider": "nope"})
+
+    assert response.status_code == 400
+    assert "nope" in response.json()["detail"]
+
+
+def test_failed_provider_switch_keeps_existing_session(client: TestClient) -> None:
+    """切换 provider 失败不能先毁掉旧会话：对话历史必须留在原 session_id 下。"""
+    first = client.post("/api/chat", json={"message": "你好"}).json()
+    session_id = first["session_id"]
+
+    bad = client.post(
+        "/api/chat",
+        json={"message": "换模型", "session_id": session_id, "provider": "nope"},
+    )
+    assert bad.status_code == 400
+
+    again = client.post("/api/chat", json={"message": "继续", "session_id": session_id}).json()
+    assert again["session_id"] == session_id, "失败的切换不应重建会话"
+    assert again["reset"] is False
+
+
+def test_provider_without_key_is_502(monkeypatch) -> None:
+    monkeypatch.delenv("SB_TEST_MISSING_KEY", raising=False)
+    config = LLMConfig(
+        default="nokey",
+        providers={
+            "nokey": ProviderConfig(
+                kind="openai_compat",
+                base_url="https://example.invalid/v1",
+                model="any-model",
+                api_key_env="SB_TEST_MISSING_KEY",
+            )
+        },
+    )
+    app = create_app(make_runtime(), config)
+
+    with TestClient(app) as test_client:
+        response = test_client.post("/api/chat", json={"message": "你好"})
+
+    assert response.status_code == 502
+    assert "nokey" in response.json()["detail"]
+
+
+# --------------------------------------------------------------------------- #
 # 急停
 # --------------------------------------------------------------------------- #
 
@@ -109,9 +217,9 @@ def test_estop_works_without_any_model(client: TestClient) -> None:
     assert body["count"] > 0
     assert all(receipt["verified"] for receipt in body["receipts"])
     finals = {receipt["point"]: receipt["final"] for receipt in body["receipts"]}
-    assert all(
-        finals[point] is False for point in finals if point.startswith("relay_")
-    ), "开关位点在急停后必须断开"
+    assert all(finals[point] is False for point in finals if point.startswith("relay_")), (
+        "开关位点在急停后必须断开"
+    )
     assert finals["dim_1"] == 0, "可写模拟量在急停后回到安全值"
 
     records = client.get("/api/audit").json()["records"]
@@ -128,6 +236,87 @@ def test_unknown_confirm_token_is_404(client: TestClient) -> None:
     response = client.post("/api/confirm", json={"token": "not-a-token"})
 
     assert response.status_code == 404
+
+
+def make_confirm_runtime(tmp_path: Path):
+    """低阈值策略：任何写操作都先落成待确认。"""
+    target = tmp_path / "config"
+    shutil.copytree(ROOT / "config", target)
+    policy_path = target / "policy.yaml"
+    policy = yaml.safe_load(policy_path.read_text(encoding="utf-8"))
+    policy["confirm_threshold"] = "low"
+    policy_path.write_text(
+        yaml.safe_dump(policy, allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+    settings = RuntimeSettings(
+        state_refresh=StateRefreshSettings(mode="pull"),
+        audit=AuditSettings(enabled=False),
+        server=ServerSettings(),
+    )
+    return build_runtime(target, factory=MockTransportFactory(), settings=settings)
+
+
+class _ScriptedLLM:
+    def __init__(self, turns: list[LLMTurn]) -> None:
+        self._turns = list(turns)
+
+    async def complete(
+        self,
+        *,
+        system: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+    ) -> LLMTurn:
+        return self._turns.pop(0)
+
+
+def test_confirm_endpoint_applies_pending_and_rejects_replay(tmp_path) -> None:
+    runtime = make_confirm_runtime(tmp_path)
+    app = create_app(runtime, LLMConfig())
+
+    with TestClient(app) as client:
+        llm = _ScriptedLLM(
+            [
+                LLMTurn(
+                    tool_calls=[
+                        ToolCall(
+                            id="t1",
+                            name="set_switch",
+                            arguments={"target": "living_light", "on": True},
+                        )
+                    ]
+                ),
+                LLMTurn(text="已提交，等待确认。"),
+            ]
+        )
+        session = AgentSession(
+            llm=llm,
+            skills=runtime.skills,
+            registry=runtime.registry,
+            resolver=runtime.resolver,
+            gateway=runtime.gateway,
+            shadow=runtime.shadow,
+            scenes=runtime.scenes,
+            session_id="confirm-test",
+        )
+        app.state.sessions[session.session_id] = SessionState(
+            session=session, provider="echo", model="echo"
+        )
+
+        chat = client.post(
+            "/api/chat", json={"message": "开客厅灯", "session_id": "confirm-test"}
+        ).json()
+
+        assert chat["reply"] == "已提交，等待确认。"
+        assert len(chat["pending"]) == 1
+        token = chat["pending"][0]["token"]
+
+        first = client.post("/api/confirm", json={"token": token})
+        assert first.status_code == 200
+        assert first.json()["receipt"]["status"] == "applied"
+
+        replay = client.post("/api/confirm", json={"token": token})
+        assert replay.status_code == 404, "同一 token 不能重放"
 
 
 # --------------------------------------------------------------------------- #
@@ -222,14 +411,10 @@ def test_non_loopback_requires_bearer_token(monkeypatch) -> None:
     with TestClient(app) as client:
         assert client.get("/api/health").status_code == 401
         assert (
-            client.get("/api/health", headers={"authorization": "Bearer wrong"}).status_code
-            == 401
+            client.get("/api/health", headers={"authorization": "Bearer wrong"}).status_code == 401
         )
         assert (
-            client.get(
-                "/api/health", headers={"authorization": "Bearer s3cret"}
-            ).status_code
-            == 200
+            client.get("/api/health", headers={"authorization": "Bearer s3cret"}).status_code == 200
         )
 
 
@@ -244,10 +429,7 @@ def test_host_override_uses_effective_bind_for_auth(monkeypatch) -> None:
     with TestClient(app) as client:
         assert client.get("/api/health").status_code == 401
         assert (
-            client.get(
-                "/api/health", headers={"authorization": "Bearer s3cret"}
-            ).status_code
-            == 200
+            client.get("/api/health", headers={"authorization": "Bearer s3cret"}).status_code == 200
         )
 
 

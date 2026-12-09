@@ -218,6 +218,24 @@ button.ghost:hover { background: var(--soft); color: var(--text); }
 .q-error { color: var(--bad); border-color: #f0c2c6; }
 .q-none { border: none; padding: 0; }
 
+.pointspec { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 6px; }
+.pointspec summary {
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--muted);
+  list-style: none;
+}
+.pointspec summary::-webkit-details-marker { display: none; }
+.pointspec summary::before { content: "▸ "; }
+.pointspec[open] summary::before { content: "▾ "; }
+.pointspec-meta { font-size: 11px; padding: 6px 0 2px; }
+.pointspec-grid { display: flex; flex-direction: column; gap: 2px; padding: 2px 0 4px; }
+.pointspec-row {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--muted);
+}
+
 .audit-panel { margin: 16px 22px 24px; }
 .audit-list { padding: 6px 16px 12px; max-height: 240px; overflow-y: auto; }
 .audit-row {

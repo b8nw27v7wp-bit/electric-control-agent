@@ -19,8 +19,8 @@
 | 字序 | 档案级 `word_order: big\|little` | `tests/test_word_order.py` 7 项、`word_order_probe.py` 6 项；**真机字序未核对** |
 | 多主站 | 最小方案完成 | `exclusive_write: false` 时回读不一致为 `verify_mismatch` + `warning`，审计与 CLI 可见；TCP 模拟已覆盖，不做仲裁 |
 | 现场工具 | `scripts/hardware_check.py` 等完成 | `hardware_check.py` 5 项、`word_order_probe.py` 6 项、`soak.py` 3 项（P2 演练）、`archive_release.py` 1 项；**未在真机运行** |
-| selftest | 8/8 | 含「场景批量执行」环节 |
-| 测试 | 200 项全绿 | `scripts/check.py --full`：pytest 200、ruff、mypy 41 文件、selftest 8/8 |
+| selftest | 8/8 | 含「场景批量执行」与「审计记录完整且未降级」 |
+| 测试 | 226 项全绿（2026-12-09） | `scripts/check.py --full`：pytest 226、ruff、ruff format、mypy 41 文件、selftest 8/8 |
 | 真模型 | 未冒烟 | 目前只有 Echo 与假网关验证协议；无厂商 key |
 | 审计 | 内存 + JSONL 落盘完成 | 轮转、降级、`warning` 已测；`audit --file/--tail/--since/--json/--export` 可查历史文件 |
 | 工作区 | 离线改动已提交 | 基线 tag `v0.9.0-m6-offline`；P0.2–P3 提交见 §11；现场项未关闭 |
@@ -29,7 +29,7 @@
 
 ```powershell
 .venv/Scripts/python scripts/check.py --full
-# pytest 200 passed / ruff 通过 / mypy 41 文件 0 错误 / selftest 8/8
+# pytest 226 passed / ruff 与 ruff format 通过 / mypy 41 文件 0 错误 / selftest 8/8
 ```
 
 ---

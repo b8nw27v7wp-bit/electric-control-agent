@@ -55,10 +55,24 @@ switchboard serve --config config
 |---|---|
 | 健康 | `GET /api/health`（`ok=true`、审计未降级） |
 | 状态 | `GET /api/state`（每点 `quality`、`read_at`） |
+| 点表 | `GET /api/devices`（只读：address / dtype / scale / word_order / 边界配置） |
 | 急停 | `POST /api/estop` 或 `switchboard stop` |
 | 审计 | `GET /api/audit` 或 `switchboard audit --file ...` |
 
 停止：Ctrl+C 或终止进程。`Runtime.stop()` 会停止 poller、排空审计队列、关闭串口/TCP。
+
+### 本地质量门前置（一次性）
+
+`check.py --full` 覆盖 pytest → ruff → ruff format → mypy → selftest。可把它挂到
+`git push` 之前；仓库级设置一次即可，之后每个 clone 需要各自启用：
+
+```powershell
+git config core.hooksPath .githooks
+git config --get core.hooksPath   # 应输出 .githooks
+```
+
+钩子失败会阻止推送；确知原因时可临时 `git push --no-verify`。当前仓库没有托管远端，
+因此没有 CI 配置；接入 GitHub 后再加一条跑 `check.py --full` 的 workflow。
 
 ### 二次确认（CLI）
 
@@ -143,6 +157,7 @@ python scripts/archive_release.py --include-audit
 - [ ] `switchboard selftest` 8/8
 - [ ] `switchboard devices` 与现场点表一致
 - [ ] `hardware_check --expect-raw` 全部 PASS
+- [ ] 演练急停时用 `hardware_check --device X --estop`，确认只断开 X 的输出
 - [ ] 审计可查、可导出，抽查 10 条对得上
 - [ ] 三条急停路径验证（物理按钮由现场确认）
 - [ ] 验收记录按模板签字

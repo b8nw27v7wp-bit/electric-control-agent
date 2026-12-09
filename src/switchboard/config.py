@@ -89,6 +89,10 @@ class Runtime:
             await self.poller.stop()
         await self.audit.stop()
         await self.registry.close_all()
+        # 设备已关闭，其读数不再可信：清掉影子状态，避免下次启动/复用 Runtime
+        # 时把上一次会话的读数当成当前状态（互锁会 fail-closed，但页面会显示旧值）。
+        for device in self.registry.all():
+            self.shadow.forget(device.id)
 
     def pause_refresh(self) -> None:
         """急停前暂停后台刷新；在途读帧仍会完成，最多等一帧。"""
@@ -278,9 +282,7 @@ def build_runtime(
             keep=audit_settings.keep,
         )
     audit = AuditLog(sink=audit_sink)
-    gateway = CommandGateway(
-        registry, policy, shadow, audit, verify_readback=verify_readback
-    )
+    gateway = CommandGateway(registry, policy, shadow, audit, verify_readback=verify_readback)
     skill_registry = SkillRegistry(skills if skills is not None else default_skills())
 
     poller: StatePoller | None = None
@@ -291,12 +293,26 @@ def build_runtime(
             for device in registry.all()
             for spec in device.profile.points.values()
         ]
-        if len(points) > 200:
+        if len(points) > refresh.max_full_poll_points:
+            # 全量轮询在点很多时会把总线打满、拖慢写入。缩到「互锁条件点 +
+            # 可写点」：前者是 fail-closed 判定必须新鲜的，后者是人/模型会动的。
+            # 只读观测点不再刷新，由 stale_after 自然判陈旧（aged/snapshot），
+            # 而不是主动改写成 stale——刚写入/刚读到的好读数不该被打回旧值。
+            watched = policy.watch_points()
+            narrowed = [
+                (device.id, spec.name)
+                for device in registry.all()
+                for spec in device.profile.points.values()
+                if (device.id, spec.name) in watched or spec.effective_writable
+            ]
             logger.warning(
-                "点数为 %s，超过 200；后台轮询会明显增加总线负载，"
-                "建议在 runtime.yaml 改回 pull 或缩小轮询范围",
+                "点数为 %s，超过 max_full_poll_points=%s；后台轮询缩小到 %s 个"
+                "（互锁条件点 + 可写点），其余点按 stale_after 判陈旧",
                 len(points),
+                refresh.max_full_poll_points,
+                len(narrowed),
             )
+            points = narrowed
         poller = StatePoller(
             gateway,
             points,

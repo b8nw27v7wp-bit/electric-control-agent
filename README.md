@@ -159,13 +159,13 @@ switchboard/
 │   ├── web/                        # 极简单页（无构建链）
 │   └── cli.py
 ├── scripts/
-│   ├── check.py                    # 一条命令跑完 pytest → ruff → mypy（--full 加 selftest）
+│   ├── check.py                    # 一条命令跑完 pytest → ruff → ruff format → mypy（--full 加 selftest）
 │   ├── hardware_check.py           # 现场验收：读点核对、可选写入与急停（默认只读）
 │   ├── word_order_probe.py         # 只读核对 32 位点 big/little 字序
 │   ├── soak.py                     # 稳定性浸泡：Task / 内存 / 审计轮转采样
 │   └── archive_release.py          # 交付归档 + SHA256 manifest
 ├── uv.lock                         # 依赖锁定
-└── tests/                          # 200 项：Mock + 真实 TCP 模拟 + 假串口
+└── tests/                          # 226 项：Mock + 真实 TCP 模拟 + 假串口
 ```
 
 ---
@@ -203,7 +203,7 @@ switchboard serve                   # Web 界面，默认 http://127.0.0.1:8080/
 $env:SWITCHBOARD_CONFIRM_SECRET = "现场约定的长随机串"
 ```
 
-一条命令跑完全部检查（pytest → ruff → mypy → selftest）：
+一条命令跑完全部检查（pytest → ruff → ruff format → mypy → selftest）：
 
 ```powershell
 .venv/Scripts/python scripts/check.py --full
@@ -280,12 +280,13 @@ if receipt.status != "applied":
 （OpenAI 兼容 + Anthropic，按 `config/llm.yaml` 切换）、后台状态刷新
 （默认 poll 1s，可切 pull）、审计 JSONL 落盘（轮转、降级标记、`warning` 字段、
 `audit --file` 历史查询）、
-HTTP API + 极简 Web（对话、设备状态、急停、审计、确认弹窗、场景按钮、
+HTTP API + 极简 Web（对话、设备状态、只读点表、急停、审计、确认弹窗、场景按钮、
 虚拟设备初值与故障注入）、CLI 九个子命令（`read --raw` 打印原始字、地址、字序与 `read_at`）。
 
 `scripts/hardware_check.py` 提供现场验收入口：默认只读，`--expect-raw` / `--expect`
 核对地址基准与工程值，`--write` 的写入一律经 `CommandGateway` 且强制写后回读，
-`--estop` 可选，报告支持文本与 `--json`；尚未在真机运行。
+`--estop` 可选且**默认跟随 `--device`**（只断指定设备的输出；不传 `--device` 才是
+全局急停），报告支持文本与 `--json`；尚未在真机运行。
 
 `scripts/word_order_probe.py` 用于现场字序核对：只读一个 32 位点，按 big / little
 分别解码，与已知工程值比对后给出建议；P1 执行清单见
@@ -300,11 +301,12 @@ zip；运维步骤见 [`docs/ops-runbook.md`](docs/ops-runbook.md)，交付评�
 [`docs/v1-delivery-review.md`](docs/v1-delivery-review.md)。
 
 `switchboard selftest` 覆盖 8 个环节：初始读取、写后回读、越界拒绝、
-跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性——当前 8/8 通过；
-`tests/` 200 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
+跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性（含落盘未降级）——
+当前 8/8 通过；
+`tests/` 226 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
 非独占告警用例、`hardware_check.py` / `word_order_probe.py` / `soak.py` /
 `archive_release.py` 的交付工具回归），
-`scripts/check.py --full` 一条命令跑完 pytest → ruff → mypy → selftest。
+`scripts/check.py --full` 一条命令跑完 pytest → ruff → ruff format → mypy → selftest。
 
 Modbus TCP 已用进程内 pymodbus 从站做过回环验证：连接、写入、回读校验走通；
 量程拒绝与变位频率拒绝由策略层测试覆盖（与传输层无关）。`tests/test_p1_simulation.py`

@@ -53,9 +53,7 @@ def _runtime():
 
 
 def _cmd() -> DeviceCommand:
-    return DeviceCommand(
-        device_id="relay_board_1", point="relay_3", value=True, actor="test"
-    )
+    return DeviceCommand(device_id="relay_board_1", point="relay_3", value=True, actor="test")
 
 
 # --------------------------------------------------------------------------- #
@@ -333,9 +331,7 @@ async def test_write_keeps_readback_quality(monkeypatch) -> None:
     await gateway.read("board", "r1")  # 预热，避免写前再读一次
 
     async def degraded(point: str) -> PointReading:
-        return PointReading(
-            device_id="board", point=point, value=True, quality=Quality.ERROR
-        )
+        return PointReading(device_id="board", point=point, value=True, quality=Quality.ERROR)
 
     monkeypatch.setattr(device, "read_point", degraded)
 

@@ -69,13 +69,9 @@ async def _start_slave(
 
     coils = SimData(address=0, count=16, values=0, datatype=DataType.BITS)
     discrete = SimData(address=0, count=16, values=0, datatype=DataType.BITS)
-    holding = SimData(
-        address=0, count=hr_count, values=hr, datatype=DataType.REGISTERS
-    )
+    holding = SimData(address=0, count=hr_count, values=hr, datatype=DataType.REGISTERS)
     inputs = SimData(address=0, count=16, values=ir, datatype=DataType.REGISTERS)
-    device = SimDevice(
-        1, simdata=([coils], [discrete], [holding], [inputs]), action=action
-    )
+    device = SimDevice(1, simdata=([coils], [discrete], [holding], [inputs]), action=action)
 
     port = _free_port()
     server = ModbusTcpServer(device, address=("127.0.0.1", port))
@@ -129,8 +125,7 @@ def make_config(
     devices.mkdir(parents=True)
     audit_path = tmp_path / "audit.jsonl"
     (config_dir / "runtime.yaml").write_text(
-        "state_refresh:\n  mode: pull\n"
-        f"audit:\n  enabled: true\n  path: {audit_path.as_posix()}\n",
+        f"state_refresh:\n  mode: pull\naudit:\n  enabled: true\n  path: {audit_path.as_posix()}\n",
         encoding="utf-8",
     )
 
@@ -375,9 +370,7 @@ async def test_tcp_multi_master_mismatch_is_warning(tmp_path) -> None:
             set_values[0] = False
 
     async with slave(hr_values=seeded_hr(), action=other_master) as port:
-        config_dir = make_config(
-            tmp_path, port, little=False, exclusive_write=False
-        )
+        config_dir = make_config(tmp_path, port, little=False, exclusive_write=False)
         proc = await run_script(
             "hardware_check.py",
             "--config",
@@ -399,9 +392,7 @@ async def test_tcp_multi_master_mismatch_is_warning(tmp_path) -> None:
         for line in (tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     record = next(
-        item
-        for item in reversed(lines)
-        if item["device"] == "sim" and item["point"] == "relay_8"
+        item for item in reversed(lines) if item["device"] == "sim" and item["point"] == "relay_8"
     )
     assert record["status"] == "verify_mismatch"
     assert record["warning"] == write["warning"], "告警必须进审计"

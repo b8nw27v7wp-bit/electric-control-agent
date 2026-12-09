@@ -7,11 +7,14 @@ append-only 重启可读、超阈值轮转、落盘失败只降级不阻断硬�
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 
 from support import PROFILE, command, make_rig
 
-from switchboard.models import ReceiptStatus
-from switchboard.policy.audit import AuditLog, JsonlSink
+from switchboard.models import ReceiptStatus, RiskLevel
+from switchboard.policy import audit as audit_module
+from switchboard.policy.audit import AuditLog, AuditRecord, JsonlSink
+from switchboard.policy.engine import PolicyConfig
 
 
 def read_lines(path) -> list[dict]:
@@ -27,9 +30,7 @@ async def test_record_answers_who_what_and_why() -> None:
     gateway, registry, _ = make_rig()
     await registry.connect_all()
 
-    applied = await gateway.write(
-        command("r1", True).model_copy(update={"reason": "用户要求开灯"})
-    )
+    applied = await gateway.write(command("r1", True).model_copy(update={"reason": "用户要求开灯"}))
     rejected = await gateway.write(command("dim", 150))
 
     assert len(gateway.audit) == 2
@@ -115,7 +116,9 @@ async def test_sink_flushes_queue_on_stop(tmp_path) -> None:
 
 async def test_rotation_keeps_old_file_and_starts_new_one(tmp_path) -> None:
     path = tmp_path / "audit.jsonl"
-    sink = JsonlSink(path, rotate_bytes=1024)
+    # keep 放宽：本用例验证「轮转不丢记录」，不该被保留份数的淘汰策略干扰
+    # （记录尺寸随字段增加变化，文件数可能超过默认 keep=10）。
+    sink = JsonlSink(path, rotate_bytes=1024, keep=100)
     gateway, registry, _ = make_rig(audit=AuditLog(sink=sink))
     await registry.connect_all()
     await sink.start()
@@ -175,6 +178,68 @@ async def test_unwritable_path_degrades_but_write_still_applies(tmp_path) -> Non
 # --------------------------------------------------------------------------- #
 # 告警字段落盘
 # --------------------------------------------------------------------------- #
+
+
+# --------------------------------------------------------------------------- #
+# 决策原因（R4）
+# --------------------------------------------------------------------------- #
+
+
+async def test_decision_reason_is_recorded_for_allow_deny_and_confirm() -> None:
+    gateway, registry, _ = make_rig(PolicyConfig.model_validate({"confirm_threshold": "medium"}))
+    await registry.connect_all()
+
+    applied = await gateway.write(command("r1", True))
+    denied = await gateway.write(command("dim", 150))
+    pending = await gateway.write(command("r2", True), risk=RiskLevel.MEDIUM)
+
+    assert applied.status is ReceiptStatus.APPLIED
+    assert denied.status is ReceiptStatus.REJECTED
+    assert pending.status is ReceiptStatus.CONFIRM_PENDING
+
+    allowed, rejected, waited = list(gateway.audit)
+    assert allowed.decision_reason == "", "放行没有规则解释"
+    assert "上限" in rejected.decision_reason, "拒绝原因必须能脱离 rule_id 读懂"
+    assert waited.rule_id == "risk_threshold"
+    assert waited.decision_reason == "中风险操作需要二次确认"
+
+
+def test_old_jsonl_without_decision_reason_reads_as_empty(tmp_path) -> None:
+    record = AuditRecord(
+        command_id="cmd-old",
+        actor="test",
+        device="board",
+        point="r1",
+        requested=True,
+        status=ReceiptStatus.APPLIED,
+    )
+    payload = json.loads(record.to_jsonl())
+    payload.pop("decision_reason")  # 模拟旧版本落盘的文件
+    path = tmp_path / "old.jsonl"
+    path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+    records, problems = audit_module.read_jsonl(path)
+
+    assert problems == []
+    assert records[0].decision_reason == ""
+
+
+async def test_audit_log_since_matches_manual_filter(monkeypatch) -> None:
+    gateway, registry, _ = make_rig()
+    await registry.connect_all()
+    base = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
+    stamps = iter([base, base + timedelta(seconds=5), base + timedelta(seconds=10)])
+    monkeypatch.setattr(audit_module, "utcnow", lambda: next(stamps))
+
+    await gateway.write(command("r1", True))
+    await gateway.write(command("r2", True))
+    await gateway.write(command("dim", 20))
+
+    moment = base + timedelta(seconds=5)
+    expected = [record for record in gateway.audit if record.ts >= moment]
+
+    assert gateway.audit.since(moment) == expected
+    assert [record.point for record in gateway.audit.since(moment)] == ["r2", "dim"]
 
 
 async def test_non_exclusive_warning_reaches_jsonl(tmp_path) -> None:

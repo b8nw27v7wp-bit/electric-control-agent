@@ -120,9 +120,7 @@ async def test_range_rule_allows_value_inside_intersection() -> None:
 
 async def test_interlock_allows_when_condition_not_met() -> None:
     """总闸断开（gate=False）时，同一个互锁必须放行。"""
-    gateway, registry, _ = make_rig(
-        interlock_config(), profile=profile_with_gate(closed=False)
-    )
+    gateway, registry, _ = make_rig(interlock_config(), profile=profile_with_gate(closed=False))
     await registry.connect_all()
     gate = await gateway.read("board", "gate")
     assert gate.value is False

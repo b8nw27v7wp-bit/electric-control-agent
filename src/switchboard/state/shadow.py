@@ -106,7 +106,6 @@ class ShadowState:
             unit = f" {reading.unit}" if reading.unit else ""
             age = reading.age(now).total_seconds()
             lines.append(
-                f"{device_id}.{point} = {reading.value}{unit} "
-                f"[{reading.quality}, {age:.1f}s 前]"
+                f"{device_id}.{point} = {reading.value}{unit} [{reading.quality}, {age:.1f}s 前]"
             )
         return "\n".join(lines)

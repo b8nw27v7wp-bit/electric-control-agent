@@ -36,9 +36,7 @@ class SetSceneSkill(Skill[SetSceneArgs]):
         scene = ctx.scenes.get(args.scene)
         if scene is None:
             available = "、".join(ctx.scenes.names()) or "（未配置）"
-            return SkillResult.failure(
-                f"没有叫 {args.scene!r} 的场景。可用场景：{available}"
-            )
+            return SkillResult.failure(f"没有叫 {args.scene!r} 的场景。可用场景：{available}")
 
         label = scene.label or args.scene
         commands: list[DeviceCommand] = []

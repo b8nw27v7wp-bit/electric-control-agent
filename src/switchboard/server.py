@@ -171,8 +171,7 @@ def create_app(
         server = runtime.settings.server
         if not _is_loopback(effective_bind) and not os.environ.get(server.token_env):
             raise RuntimeError(
-                f"bind={effective_bind} 不是本机地址，"
-                f"必须设置环境变量 {server.token_env}"
+                f"bind={effective_bind} 不是本机地址，必须设置环境变量 {server.token_env}"
             )
         await runtime.start()
         try:
@@ -233,18 +232,42 @@ def create_app(
         return state
 
     async def session_for(body: ChatRequest) -> tuple[SessionState, bool]:
-        current = app.state.sessions.get(body.session_id) if body.session_id else None
-        switched = current is not None and (
-            (body.provider is not None and body.provider != current.provider)
-            or (body.model is not None and body.model != current.model)
-        )
-        if current is None:
-            return await new_session(body.provider, body.model), False
-        if switched:
-            app.state.sessions.pop(current.session.session_id, None)
-            await current.session.aclose()
-            return await new_session(body.provider, body.model), True
-        return current, False
+        """取或建会话，并把模型构造失败映射成明确的 HTTP 错误码。
+
+        - 400：provider 名未知、kind 非法等配置/参数错误；
+        - 502：provider 合法但上游不可用（缺 key、SDK 未安装）。
+        不能让这些情况落成 500，否则界面只能显示“服务器错误”，
+        现场分不清是配置写错了还是厂商不可用。
+        """
+        requested = body.provider or llm_config.default
+        try:
+            current = app.state.sessions.get(body.session_id) if body.session_id else None
+            switched = current is not None and (
+                (body.provider is not None and body.provider != current.provider)
+                or (body.model is not None and body.model != current.model)
+            )
+            if current is None:
+                return await new_session(body.provider, body.model), False
+            if switched:
+                # 先建新会话，成功后再退役旧的：构造失败（未知 provider、缺 key）
+                # 时用户的对话历史必须还在，不能因为一次错误的切换就丢掉。
+                new_state = await new_session(body.provider, body.model)
+                if app.state.sessions.pop(current.session.session_id, None) is not None:
+                    await current.session.aclose()
+                return new_state, True
+            return current, False
+        except SettingsError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"模型配置错误（provider={requested}）：{exc}",
+            ) from exc
+        except (LLMError, RuntimeError) as exc:
+            # RuntimeError：可选 SDK（anthropic）未安装时由适配器抛出，
+            # 属于上游能力不可用，不是请求本身写错了。
+            raise HTTPException(
+                status_code=502,
+                detail=f"模型不可用（provider={requested}）：{exc}",
+            ) from exc
 
     # -- 基础 -------------------------------------------------------------- #
 
@@ -268,8 +291,7 @@ def create_app(
                     "base_url": spec.base_url,
                     # echo 不读 key；不要把它显示成需要 OPENAI_API_KEY（与 CLI models 一致）
                     "key_env": None if spec.kind == "echo" else spec.api_key_env,
-                    "key_set": spec.kind == "echo"
-                    or bool(os.environ.get(spec.api_key_env)),
+                    "key_set": spec.kind == "echo" or bool(os.environ.get(spec.api_key_env)),
                 }
             )
         return {"default": llm_config.default, "providers": items}
@@ -366,6 +388,52 @@ def create_app(
             ),
         }
 
+    @app.get("/api/devices")
+    async def devices() -> dict[str, Any]:
+        """只读点表：设备型号、传输层、字序与每个点的地址级配置。
+
+        这是**观测**入口，没有任何写路径。`/api/state` 只回答「现在是多少」，
+        这里回答「这个点在哪、按什么解释、边界是什么」，供现场核对地址基准。
+        """
+        items = []
+        for device in runtime.registry.all():
+            profile = device.profile
+            points = [
+                {
+                    "name": spec.name,
+                    "label": spec.label or spec.name,
+                    "kind": spec.kind.value,
+                    "dtype": spec.dtype.value,
+                    "address": spec.address,
+                    "register_count": spec.register_count,
+                    "scale": spec.scale,
+                    "offset": spec.offset,
+                    "unit": spec.unit,
+                    "writable": spec.effective_writable,
+                    "min": spec.min_value,
+                    "max": spec.max_value,
+                    "stale_after_s": spec.stale_after.total_seconds(),
+                    "min_interval_s": spec.min_interval.total_seconds(),
+                    "emergency_stop": spec.emergency_stop,
+                    "emergency_value": spec.emergency_value,
+                }
+                for spec in profile.points.values()
+            ]
+            items.append(
+                {
+                    "id": device.id,
+                    "name": profile.name,
+                    "transport": profile.transport.describe(),
+                    "transport_kind": profile.transport.kind.value,
+                    "word_order": profile.word_order.value,
+                    "exclusive_write": profile.exclusive_write,
+                    "mock": isinstance(device.transport, MockTransport),
+                    "connected": device.connected,
+                    "points": points,
+                }
+            )
+        return {"devices": items}
+
     # -- 对话 -------------------------------------------------------------- #
 
     @app.post("/api/chat")
@@ -377,9 +445,7 @@ def create_app(
             except LLMError as exc:
                 raise HTTPException(status_code=502, detail=str(exc)) from exc
             except Exception as exc:  # noqa: BLE001 - 返回给界面而不是崩服务
-                raise HTTPException(
-                    status_code=500, detail=f"{type(exc).__name__}: {exc}"
-                ) from exc
+                raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}") from exc
 
             pending = state_obj.session.pending_confirmations
             for item in pending:
@@ -426,9 +492,7 @@ def create_app(
         return {
             "degraded": runtime.audit.degraded,
             "error": runtime.audit.last_error,
-            "records": [
-                record.model_dump(mode="json") for record in runtime.audit.recent(limit)
-            ],
+            "records": [record.model_dump(mode="json") for record in runtime.audit.recent(limit)],
         }
 
     # -- 虚拟设备管理 ------------------------------------------------------ #
@@ -502,6 +566,5 @@ def require_startable(runtime: Runtime, *, host: str | None = None) -> None:
     effective = host or server.bind
     if not _is_loopback(effective) and not os.environ.get(server.token_env):
         raise SettingsError(
-            f"监听地址 {effective} 不是本机；"
-            f"必须设置环境变量 {server.token_env} 才能启动"
+            f"监听地址 {effective} 不是本机；必须设置环境变量 {server.token_env} 才能启动"
         )

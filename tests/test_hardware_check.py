@@ -67,6 +67,7 @@ def test_read_only_check_passes_without_any_write(tmp_path) -> None:
     assert report["ok"] is True
     assert report["writes"] == []
     assert report["estop"] == [], "没有 --estop 就绝不能断开输出"
+    assert report["estop_scope"] == "", "没做急停就不能报告急停范围"
     assert {row["device"] for row in report["reads"]} == {
         "energy_meter",
         "relay_board_1",
@@ -120,10 +121,33 @@ def test_write_and_estop_are_explicit_and_applied(tmp_path) -> None:
     assert len(report["estop"]) == 9, "急停覆盖 8 路继电器与 1 路调光输出"
     assert all(receipt["status"] == "applied" for receipt in report["estop"])
     finals = {receipt["point"]: receipt["final"] for receipt in report["estop"]}
-    assert all(
-        finals[f"relay_{index}"] is False for index in range(1, 9)
-    ), "开关位点在急停后必须断开"
+    assert all(finals[f"relay_{index}"] is False for index in range(1, 9)), (
+        "开关位点在急停后必须断开"
+    )
     assert finals["dim_1"] == 0, "调光输出在急停后归零"
+
+
+def test_estop_respects_device_filter(tmp_path) -> None:
+    """`--device X --estop` 只能断 X 的输出，不能顺手断别的设备。"""
+    proc = run_check(make_config(tmp_path), "--device", "relay_board_1", "--estop")
+    report = report_of(proc)
+
+    assert proc.returncode == 0
+    assert report["estop_scope"] == "relay_board_1"
+    assert len(report["estop"]) == 9, "只覆盖这块板的 8 路继电器 + 1 路调光"
+    assert {receipt["device_id"] for receipt in report["estop"]} == {"relay_board_1"}
+    assert not any(receipt["device_id"] == "energy_meter" for receipt in report["estop"]), (
+        "只读电表没有可断输出，更不能被全局急停扫到"
+    )
+
+
+def test_estop_without_device_still_covers_all(tmp_path) -> None:
+    proc = run_check(make_config(tmp_path), "--estop")
+    report = report_of(proc)
+
+    assert proc.returncode == 0
+    assert report["estop_scope"] == "全部设备"
+    assert len(report["estop"]) == 9
 
 
 def test_little_word_order_device_is_checked_correctly(tmp_path) -> None:

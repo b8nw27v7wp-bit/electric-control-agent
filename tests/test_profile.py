@@ -60,9 +60,7 @@ def test_bit_point_rejects_register_dtype() -> None:
 
 def test_register_point_rejects_bool_dtype() -> None:
     with pytest.raises(ValueError, match="不能用 dtype=bool"):
-        PointSpec(
-            name="r", kind=PointKind.HOLDING_REGISTER, address=0, dtype=DataType.BOOL
-        )
+        PointSpec(name="r", kind=PointKind.HOLDING_REGISTER, address=0, dtype=DataType.BOOL)
 
 
 def test_readonly_kind_cannot_be_marked_writable() -> None:

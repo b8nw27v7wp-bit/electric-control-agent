@@ -37,9 +37,7 @@ class SetSwitchSkill(Skill[SetSwitchArgs]):
             return SkillResult.failure(str(exc))
 
         if not spec.kind.is_bit:
-            return SkillResult.failure(
-                f"{args.target} 是数值量而不是开关量，请改用 set_level。"
-            )
+            return SkillResult.failure(f"{args.target} 是数值量而不是开关量，请改用 set_level。")
 
         action = "打开" if args.on else "关闭"
         receipt = await ctx.gateway.write(
@@ -53,9 +51,7 @@ class SetSwitchSkill(Skill[SetSwitchArgs]):
             risk=self.risk,
         )
         # names 按**点位**索引（回执里存的是点位），值用信号别名做展示
-        ok, summary = summarize_receipts(
-            [receipt], names={spec.name: ctx.label(args.target)}
-        )
+        ok, summary = summarize_receipts([receipt], names={spec.name: ctx.label(args.target)})
         return SkillResult(
             ok=ok,
             summary=summary,
@@ -87,9 +83,7 @@ class SetLevelSkill(Skill[SetLevelArgs]):
             return SkillResult.failure(str(exc))
 
         if spec.kind.is_bit:
-            return SkillResult.failure(
-                f"{args.target} 是开关量而不是数值量，请改用 set_switch。"
-            )
+            return SkillResult.failure(f"{args.target} 是开关量而不是数值量，请改用 set_switch。")
 
         # 百分比 → 工程值。档案没写量程时按 0..100 理解。
         low = spec.min_value if spec.min_value is not None else 0.0
@@ -107,9 +101,7 @@ class SetLevelSkill(Skill[SetLevelArgs]):
             risk=self.risk,
         )
         # names 按**点位**索引（回执里存的是点位），值用信号别名做展示
-        ok, summary = summarize_receipts(
-            [receipt], names={spec.name: ctx.label(args.target)}
-        )
+        ok, summary = summarize_receipts([receipt], names={spec.name: ctx.label(args.target)})
         return SkillResult(
             ok=ok,
             summary=summary,

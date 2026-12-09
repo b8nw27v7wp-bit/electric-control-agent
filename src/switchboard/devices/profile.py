@@ -81,8 +81,7 @@ class PointSpec(BaseModel):
     emergency_value: PointValue | None = Field(
         default=None,
         description=(
-            "急停时写入的目标值。留空按类型取安全值：开关点 False，"
-            "模拟量取 min_value（未配置则 0）"
+            "急停时写入的目标值。留空按类型取安全值：开关点 False，模拟量取 min_value（未配置则 0）"
         ),
     )
     emergency_stop: bool = Field(
@@ -110,9 +109,7 @@ class PointSpec(BaseModel):
         if not self.kind.is_bit and self.dtype is DataType.BOOL:
             raise ValueError(f"{self.name}: 寄存器点不能用 dtype=bool，请指定 int16/uint16/...")
         if not self.kind.default_writable and self.writable:
-            raise ValueError(
-                f"{self.name}: {self.kind} 是只读区，writable 不能设为 true"
-            )
+            raise ValueError(f"{self.name}: {self.kind} 是只读区，writable 不能设为 true")
         if self.scale == 0:
             raise ValueError(f"{self.name}: scale 不能为 0")
         if (
@@ -134,8 +131,7 @@ class PointSpec(BaseModel):
             if self.kind.is_bit != isinstance(self.emergency_value, bool):
                 expected = "bool" if self.kind.is_bit else "数值"
                 raise ValueError(
-                    f"{self.name}: emergency_value 必须是 {expected}，"
-                    f"收到 {self.emergency_value!r}"
+                    f"{self.name}: emergency_value 必须是 {expected}，收到 {self.emergency_value!r}"
                 )
             if not self.kind.is_bit:
                 numeric = float(self.emergency_value)
@@ -148,9 +144,7 @@ class PointSpec(BaseModel):
                         f"{self.name}: emergency_value({numeric}) 高于上限 {self.max_value}"
                     )
         if not self.emergency_stop and self.emergency_value is not None:
-            raise ValueError(
-                f"{self.name}: emergency_stop=false 时不应配置 emergency_value"
-            )
+            raise ValueError(f"{self.name}: emergency_stop=false 时不应配置 emergency_value")
         return self
 
     # -- 派生属性 ---------------------------------------------------------- #
@@ -186,9 +180,7 @@ class PointSpec(BaseModel):
 
     # -- 编解码 ------------------------------------------------------------ #
 
-    def decode(
-        self, words: list[int], *, word_order: WordOrder = WordOrder.BIG
-    ) -> PointValue:
+    def decode(self, words: list[int], *, word_order: WordOrder = WordOrder.BIG) -> PointValue:
         """原始字 → 工程值。
 
         `word_order` 只影响 32 位类型（int32/uint32/float32）的高低字排列；
@@ -223,9 +215,7 @@ class PointSpec(BaseModel):
             return int(value)
         return value
 
-    def encode(
-        self, value: PointValue, *, word_order: WordOrder = WordOrder.BIG
-    ) -> list[int]:
+    def encode(self, value: PointValue, *, word_order: WordOrder = WordOrder.BIG) -> list[int]:
         """工程值 → 原始字。越界抛 `ProfileError`（编码前，不产生总线流量）。
 
         `word_order=little` 时返回 `[低字, 高字]`；字内字节序不变。
@@ -260,13 +250,9 @@ class PointSpec(BaseModel):
 
     def check_range(self, value: float) -> None:
         if self.min_value is not None and value < self.min_value:
-            raise ProfileError(
-                f"{self.name}: {value}{self.unit or ''} 低于下限 {self.min_value}"
-            )
+            raise ProfileError(f"{self.name}: {value}{self.unit or ''} 低于下限 {self.min_value}")
         if self.max_value is not None and value > self.max_value:
-            raise ProfileError(
-                f"{self.name}: {value}{self.unit or ''} 高于上限 {self.max_value}"
-            )
+            raise ProfileError(f"{self.name}: {value}{self.unit or ''} 高于上限 {self.max_value}")
 
     def out_of_range(self, value: PointValue) -> bool:
         """解码后的值是否越界。用于把读数标成 quality=error。"""
@@ -338,9 +324,7 @@ class DeviceProfile(BaseModel):
         # 同 kind 内地址不得重叠
         for kind in PointKind:
             spans = sorted(
-                (spec.occupied, name)
-                for name, spec in self.points.items()
-                if spec.kind is kind
+                (spec.occupied, name) for name, spec in self.points.items() if spec.kind is kind
             )
             for (start_a, end_a), name_a in spans:
                 for (start_b, end_b), name_b in spans:
@@ -360,9 +344,7 @@ class DeviceProfile(BaseModel):
             return self.points[point]
         except KeyError:
             known = "、".join(sorted(self.points)) or "（无）"
-            raise ProfileError(
-                f"设备 {self.id} 没有点 {point!r}；可用点: {known}"
-            ) from None
+            raise ProfileError(f"设备 {self.id} 没有点 {point!r}；可用点: {known}") from None
 
     def writable_points(self) -> list[PointSpec]:
         return [p for p in self.points.values() if p.effective_writable]

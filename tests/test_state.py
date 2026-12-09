@@ -79,9 +79,7 @@ def test_snapshot_defaults_to_five_seconds() -> None:
 def test_forget_clears_one_device_only() -> None:
     shadow = ShadowState()
     shadow.update(reading())
-    shadow.update(
-        PointReading(device_id="meter", point="voltage", value=220.0)
-    )
+    shadow.update(PointReading(device_id="meter", point="voltage", value=220.0))
 
     shadow.forget("board")
 
@@ -92,9 +90,7 @@ def test_forget_clears_one_device_only() -> None:
 def test_capacity_evicts_oldest_key() -> None:
     shadow = ShadowState(capacity=2)
     for point in ("r1", "r2", "r3"):
-        shadow.update(
-            PointReading(device_id="board", point=point, value=True)
-        )
+        shadow.update(PointReading(device_id="board", point=point, value=True))
 
     assert len(shadow) == 2
     assert ("board", "r1") not in list(shadow)
@@ -119,9 +115,9 @@ async def test_poller_refreshes_points_and_stops_cleanly() -> None:
     assert not poller.running
     assert gateway.shadow.get("board", "r1") is not None
     assert gateway.shadow.get("board", "gate") is None, "未订阅的点不该被读"
-    assert not [
-        t for t in asyncio.all_tasks() if t.get_name() == "switchboard-state-poller"
-    ], "stop() 之后不该留下后台 task"
+    assert not [t for t in asyncio.all_tasks() if t.get_name() == "switchboard-state-poller"], (
+        "stop() 之后不该留下后台 task"
+    )
 
 
 async def test_poller_stop_and_start_are_idempotent() -> None:

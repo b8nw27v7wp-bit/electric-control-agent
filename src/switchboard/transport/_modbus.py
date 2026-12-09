@@ -291,9 +291,7 @@ class ModbusTransportBase:
         try:
             if kind.is_bit:
                 if len(values) == 1:
-                    response = await client.write_coil(
-                        address, bool(values[0]), **unit
-                    )
+                    response = await client.write_coil(address, bool(values[0]), **unit)
                 else:
                     response = await client.write_coils(
                         address, [bool(value) for value in values], **unit

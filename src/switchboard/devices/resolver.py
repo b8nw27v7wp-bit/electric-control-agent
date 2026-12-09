@@ -164,12 +164,8 @@ class DeviceResolver:
             scope = "可写" if spec.effective_writable else "只读"
             unit = f" {spec.unit}" if spec.unit else ""
             label = binding.label or spec.label or binding.point
-            alias_hint = (
-                f"，也叫 {'/'.join(binding.aliases)}" if binding.aliases else ""
-            )
-            lines.append(
-                f"- {binding.name}（{label}{alias_hint}）：{scope}{unit}"
-            )
+            alias_hint = f"，也叫 {'/'.join(binding.aliases)}" if binding.aliases else ""
+            lines.append(f"- {binding.name}（{label}{alias_hint}）：{scope}{unit}")
         return "\n".join(lines)
 
 

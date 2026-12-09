@@ -1,12 +1,12 @@
 """命令行入口。
 
-    switchboard devices             列出设备与点
-    switchboard read DEVICE POINT   读一个点
-    switchboard set DEVICE POINT V  写一个点（on/off 或数值）
-    switchboard stop [--device X]   急停（确定性路径）
-    switchboard audit               查看最近的操作审计（--file 读历史 JSONL）
-    switchboard selftest            用 mock 跑一遍完整链路
-    switchboard chat                进入对话
+switchboard devices             列出设备与点
+switchboard read DEVICE POINT   读一个点
+switchboard set DEVICE POINT V  写一个点（on/off 或数值）
+switchboard stop [--device X]   急停（确定性路径）
+switchboard audit               查看最近的操作审计（--file 读历史 JSONL）
+switchboard selftest            用 mock 跑一遍完整链路
+switchboard chat                进入对话
 """
 
 from __future__ import annotations
@@ -50,20 +50,14 @@ from switchboard.skills.builtin.scene import SetSceneArgs, SetSceneSkill
 
 def _common() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument(
-        "--config", default="config", help="配置目录（默认 ./config）"
-    )
-    parser.add_argument(
-        "--no-verify", action="store_true", help="跳过写后回读校验（不推荐）"
-    )
+    parser.add_argument("--config", default="config", help="配置目录（默认 ./config）")
+    parser.add_argument("--no-verify", action="store_true", help="跳过写后回读校验（不推荐）")
     return parser
 
 
 def _build_parser() -> argparse.ArgumentParser:
     common = _common()
-    parser = argparse.ArgumentParser(
-        prog="switchboard", description="电控智能体 harness"
-    )
+    parser = argparse.ArgumentParser(prog="switchboard", description="电控智能体 harness")
     sub = parser.add_subparsers(dest="command")
 
     sub.add_parser("devices", parents=[common], help="列出设备与点")
@@ -115,9 +109,7 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="ISO8601",
         help="只输出该时刻之后的记录；不带时区按 UTC 解释",
     )
-    p_audit.add_argument(
-        "--json", action="store_true", help="输出 JSON 数组而不是 JSONL"
-    )
+    p_audit.add_argument("--json", action="store_true", help="输出 JSON 数组而不是 JSONL")
     p_audit.add_argument(
         "--export",
         default=None,
@@ -130,9 +122,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_chat = sub.add_parser("chat", parents=[common], help="进入对话")
     p_chat.add_argument("--provider", default=None, help="llm.yaml 里的 provider 名")
     p_chat.add_argument("--model", default=None, help="覆盖 provider 的 model")
-    p_chat.add_argument(
-        "--offline", action="store_true", help="不调用模型，只验证循环与分发"
-    )
+    p_chat.add_argument("--offline", action="store_true", help="不调用模型，只验证循环与分发")
 
     sub.add_parser("models", parents=[common], help="列出已配置的模型提供方")
 
@@ -299,17 +289,18 @@ async def _audit(args: argparse.Namespace) -> int:
         except OSError as exc:
             print(f"无法读取审计文件 {args.file}：{exc}", file=sys.stderr)
             return 1
+        if since is not None:
+            records = [record for record in records if record.ts >= since]
     else:
         rt = await _prepare(args)
-        records = list(rt.audit)
+        # 内存分支走 AuditLog.since()，与手工过滤保持同一条路径（可单测）。
+        records = rt.audit.since(since) if since is not None else list(rt.audit)
         degraded = rt.audit.degraded
         degraded_reason = rt.audit.last_error
         await rt.stop()
 
     for problem in problems:
         print(f"[warn] {args.file} {problem}", file=sys.stderr)
-    if since is not None:
-        records = [record for record in records if record.ts >= since]
     if args.tail > 0:
         records = records[-args.tail :]
 
@@ -453,10 +444,20 @@ async def _selftest(args: argparse.Namespace) -> int:
         f"{len(stops)} 个回路，relay_3={after.value}",
     )
 
-    # 8. 审计完整性（含场景的 3 条）
-    check("审计记录完整", len(rt.audit) >= 9, f"{len(rt.audit)} 条记录")
-
+    # 先停止运行时（排空审计队列），再判定审计健康度：JsonlSink 在 stop()
+    # 排空超时或排空期间写盘失败时才会置 degraded，提前判定会漏掉这类丢记录。
     await rt.stop()
+
+    # 8. 审计完整性（含场景的 3 条）：内存条数与落盘健康度都要检查。
+    #    只数内存条数会让「审计降级」也通过，与「审计失败要能被看见」不符。
+    audit_detail = f"{len(rt.audit)} 条记录"
+    if rt.audit.degraded:
+        audit_detail += f"；审计降级：{rt.audit.last_error or '落盘端未接受记录'}"
+    check(
+        "审计记录完整且未降级",
+        len(rt.audit) >= 9 and not rt.audit.degraded,
+        audit_detail,
+    )
 
     print("\nswitchboard selftest\n" + "-" * 48)
     for name, ok, detail in checks:
@@ -535,10 +536,7 @@ async def _models(args: argparse.Namespace) -> int:
         else:
             key_state = f"未设置 {spec.api_key_env}"
         location = spec.base_url or "-"
-        print(
-            f"{name:<{width}}  {spec.kind:<14}  {spec.model:<20}  "
-            f"{location}  key={key_state}"
-        )
+        print(f"{name:<{width}}  {spec.kind:<14}  {spec.model:<20}  {location}  key={key_state}")
     return 0
 
 
@@ -559,9 +557,7 @@ async def _serve(args: argparse.Namespace) -> int:
 
     app = create_app(runtime, llm_config, bind=host)
     print(f"switchboard Web：http://{host}:{port}/  （Ctrl+C 退出）")
-    server = uvicorn.Server(
-        uvicorn.Config(app, host=host, port=port, log_level="info")
-    )
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info"))
     await server.serve()
     return 0
 
@@ -599,9 +595,7 @@ def _export_jsonl(path: str, records: list[AuditRecord]) -> None:
     """把记录写成 JSONL（与 `JsonlSink` 的行格式一致）。目录不存在时创建。"""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        "".join(f"{record.to_jsonl()}\n" for record in records), encoding="utf-8"
-    )
+    target.write_text("".join(f"{record.to_jsonl()}\n" for record in records), encoding="utf-8")
 
 
 def _print_receipt(receipt: CommandReceipt) -> None:
@@ -627,10 +621,7 @@ def _print_receipt(receipt: CommandReceipt) -> None:
         and receipt.decision.confirm_token
     ):
         if os.environ.get(CONFIRM_SECRET_ENV):
-            print(
-                "  重新执行：switchboard set ... --confirm "
-                f"{receipt.decision.confirm_token}"
-            )
+            print(f"  重新执行：switchboard set ... --confirm {receipt.decision.confirm_token}")
         else:
             print(
                 "  确认 token 只在本进程内有效；跨进程确认请先设置 "

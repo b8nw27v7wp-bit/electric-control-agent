@@ -11,6 +11,7 @@ Agent 循环只依赖 `LLMClient` 协议，不依赖任何具体厂商。
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -66,9 +67,7 @@ class AnthropicLLM:
         try:
             import anthropic
         except ImportError as exc:  # pragma: no cover - 依赖缺失路径
-            raise RuntimeError(
-                "需要 anthropic 包：pip install -e '.[llm]'"
-            ) from exc
+            raise RuntimeError("需要 anthropic 包：pip install -e '.[llm]'") from exc
 
         self._model = model
         self.effort = effort
@@ -107,9 +106,7 @@ class AnthropicLLM:
             if block.type == "text":
                 text_parts.append(block.text)
             elif block.type == "tool_use":
-                calls.append(
-                    ToolCall(id=block.id, name=block.name, arguments=dict(block.input))
-                )
+                calls.append(ToolCall(id=block.id, name=block.name, arguments=dict(block.input)))
 
         return LLMTurn(
             text="".join(text_parts),
@@ -127,9 +124,16 @@ class AnthropicLLM:
 class EchoLLM:
     """离线占位实现。
 
-    不做任何推理，把最后一次工具结果原样回显。
+    默认不做任何推理，把最后一次工具结果原样回显。
     用途：在没有 API key 的环境里验证循环与分发逻辑是否通。
+
+    可选的 `turns` 脚本按顺序返回给定的 `LLMTurn`，用完后回到回显行为。
+    这样测试可以驱动「工具调用 → skill → gateway → tool_result」的真实路径，
+    而不必接真模型；`switchboard chat --offline` 也用它做一次端到端分发演练。
     """
+
+    def __init__(self, turns: Sequence[LLMTurn] | None = None) -> None:
+        self._turns = list(turns or [])
 
     async def complete(
         self,
@@ -138,6 +142,8 @@ class EchoLLM:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
     ) -> LLMTurn:
+        if self._turns:
+            return self._turns.pop(0)
         last = messages[-1] if messages else None
         content = last.get("content") if isinstance(last, dict) else None
         if isinstance(content, list) and content and isinstance(content[0], dict):

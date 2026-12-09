@@ -18,9 +18,7 @@ class ListDevicesArgs(BaseModel):
 
 class ListDevicesSkill(Skill[ListDevicesArgs]):
     name = "list_devices"
-    description = (
-        "列出可用设备与信号名。在不确定某个信号该叫什么时先调用它，不要猜测。"
-    )
+    description = "列出可用设备与信号名。在不确定某个信号该叫什么时先调用它，不要猜测。"
     risk = RiskLevel.READ
     args_model = ListDevicesArgs
 
@@ -53,9 +51,7 @@ class ListDevicesSkill(Skill[ListDevicesArgs]):
 
 
 class ReadMeterArgs(BaseModel):
-    targets: list[str] = Field(
-        description="信号名列表，如 ['total_power', 'voltage_l_n']"
-    )
+    targets: list[str] = Field(description="信号名列表，如 ['total_power', 'voltage_l_n']")
 
 
 class ReadMeterSkill(Skill[ReadMeterArgs]):
