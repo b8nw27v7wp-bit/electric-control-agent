@@ -9,7 +9,8 @@ LLM 上下文里出现的每个数值都必须带 quality。
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+import time
+from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime, timedelta
 
 from switchboard.models import PointReading, Quality, utcnow
@@ -18,18 +19,45 @@ PointKey = tuple[str, str]  # (device_id, point)
 
 
 class ShadowState:
-    def __init__(self, capacity: int = 4096) -> None:
+    def __init__(
+        self,
+        capacity: int = 4096,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._readings: dict[PointKey, PointReading] = {}
         self._capacity = capacity
+        #: 单调时钟。陈旧判定必须用它：墙钟会被 NTP 步进/VM 快照恢复拉回，
+        #: 让旧读数看起来永不过期（互锁 fail-open）或被误判成"来自未来"。
+        self._clock = clock
 
     # -- 写入 -------------------------------------------------------------- #
 
     def update(self, reading: PointReading) -> None:
-        self._readings[(reading.device_id, reading.point)] = reading
+        key = (reading.device_id, reading.point)
+        if key in self._readings:
+            # 热点 key 更新后移到队尾：淘汰应当是 LRU，而不是 FIFO。
+            del self._readings[key]
+        self._readings[key] = reading
         if len(self._readings) > self._capacity:
-            # dict 保序，淘汰最早插入的键
-            for key in list(self._readings)[: len(self._readings) - self._capacity]:
-                del self._readings[key]
+            for stale_key in list(self._readings)[: len(self._readings) - self._capacity]:
+                del self._readings[stale_key]
+
+    def _age_seconds(self, reading: PointReading, now: datetime) -> float:
+        """读数的年龄（秒）。
+
+        优先用读数自带的单调时钟时刻：墙钟回拨/跳变不影响年龄。
+        没有单调时刻的读数（手工构造、测试、旧数据）退回墙钟，
+        墙钟为负（读数"来自未来"）同样按陈旧处理。
+        """
+        if reading.read_mono is not None:
+            return self._clock() - reading.read_mono
+        return reading.age(now).total_seconds()
+
+    def _is_stale(self, reading: PointReading, threshold: timedelta, now: datetime) -> bool:
+        """陈旧判定。`age < 0` 一律按陈旧处理：拿"来自未来"的读数做互锁就是 fail-open。"""
+        age = self._age_seconds(reading, now)
+        return age < 0 or age > threshold.total_seconds()
 
     # -- 读取 -------------------------------------------------------------- #
 
@@ -53,7 +81,7 @@ class ShadowState:
             return None
         if reading.quality is Quality.ERROR:
             return reading
-        if reading.age(now) > stale_after:
+        if self._is_stale(reading, stale_after, now or utcnow()):
             return reading.with_quality(Quality.STALE)
         return reading
 
@@ -72,7 +100,9 @@ class ShadowState:
         result: dict[PointKey, PointReading] = {}
         for key, reading in self._readings.items():
             threshold = (stale_after or {}).get(key, default)
-            if reading.quality is not Quality.ERROR and reading.age(now) > threshold:
+            if reading.quality is not Quality.ERROR and self._is_stale(
+                reading, threshold, now
+            ):
                 result[key] = reading.with_quality(Quality.STALE)
             else:
                 result[key] = reading
@@ -104,7 +134,7 @@ class ShadowState:
         lines = []
         for (device_id, point), reading in sorted(readings.items()):
             unit = f" {reading.unit}" if reading.unit else ""
-            age = reading.age(now).total_seconds()
+            age = max(reading.age(now).total_seconds(), 0.0)
             lines.append(
                 f"{device_id}.{point} = {reading.value}{unit} "
                 f"[{reading.quality}, {age:.1f}s 前]"

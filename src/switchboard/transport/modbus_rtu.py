@@ -21,6 +21,7 @@ from contextlib import suppress
 from typing import Any
 
 from switchboard.errors import ProfileError, TransportUnavailable
+from switchboard.models import PointKind
 from switchboard.transport._modbus import ClientFactory, ModbusTransportBase
 from switchboard.transport.base import TransportConfig
 
@@ -136,10 +137,20 @@ class ModbusRtuTransport(ModbusTransportBase):
     ) -> None:
         super().__init__(config, client_factory)
         self._pool = pool if pool is not None else default_bus_pool()
-        self._bus = self._pool.acquire(config)
+        self._bus: SerialBus | None = self._pool.acquire(config)
         # 覆盖基类的单机锁：同一物理总线上的帧必须串行
         self._lock = self._bus.lock
-        self._released = False
+
+    def _attach(self) -> None:
+        """`close()` 之后重新取回总线。
+
+        `close()` 只释放引用、不把实例永久报废：同一进程 stop→start 时
+        RTU 设备必须能重连（TCP 本来就可以）。在进入锁之前同步完成，
+        避免持锁期间换锁带来的交错。
+        """
+        if self._bus is None:
+            self._bus = self._pool.acquire(self._config)
+            self._lock = self._bus.lock
 
     @property
     def connected(self) -> bool:
@@ -149,14 +160,28 @@ class ModbusRtuTransport(ModbusTransportBase):
         `_client` 这时已经陈旧。继续报告「已连接」会让下一次写直接落到
         已关闭的 client 上，而写命令不会重试。这里让状态如实反映共享总线。
         """
-        client = self._bus.client
+        bus = self._bus
+        client = bus.client if bus is not None else None
         return (
-            self._connected
+            bus is not None
+            and self._connected
             and self._client is not None
             and client is not None
             and self._client is client
             and bool(getattr(client, "connected", True))
         )
+
+    async def connect(self) -> None:
+        self._attach()
+        await super().connect()
+
+    async def read(self, kind: PointKind, address: int, count: int) -> list[int]:
+        self._attach()
+        return await super().read(kind, address, count)
+
+    async def write(self, kind: PointKind, address: int, values: list[int]) -> None:
+        self._attach()
+        await super().write(kind, address, values)
 
     async def _connect_locked(self) -> None:
         """连接前先丢掉可能被同总线兄弟从站替换掉的陈旧 client。"""
@@ -165,8 +190,8 @@ class ModbusRtuTransport(ModbusTransportBase):
         await super()._connect_locked()
 
     def _make_client(self) -> Any:
-        if self._released:
-            raise TransportUnavailable(f"{self._where()} 已关闭，不能重新连接")
+        if self._bus is None:  # pragma: no cover - _attach 保证不会走到
+            raise TransportUnavailable(f"{self._where()} 尚未附着到串口总线")
         return self._bus.client_or_create(self._create_client)
 
     def _create_client(self) -> Any:
@@ -197,15 +222,18 @@ class ModbusRtuTransport(ModbusTransportBase):
 
     async def _discard(self, client: Any) -> None:
         """丢掉坏连接但保留总线与引用，下次操作重建 client。"""
-        self._bus.disconnect()
+        if self._bus is not None:
+            self._bus.disconnect()
 
     async def close(self) -> None:
-        """关闭本从站的连接；总线上的最后一个从站关闭时才释放串口。"""
-        if self._released:
-            return
-        self._released = True
+        """关闭本从站的连接；总线上的最后一个从站关闭时才释放串口。
+
+        可重复调用，且**不**让实例报废：下一次读写会重新附着到总线（`_attach`）。
+        """
         async with self._lock:
             # 不在这里关 client：同一总线上可能还有别的从站在用
             self._client = None
             self._connected = False
-        self._pool.release(self._bus)
+            bus, self._bus = self._bus, None
+        if bus is not None:
+            self._pool.release(bus)

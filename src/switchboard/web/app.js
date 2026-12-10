@@ -15,6 +15,9 @@ async function api(path, options = {}) {
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
   const response = await fetch(path, {
     ...options,
+    // 没有超时的话，一次永不返回的 /api/state 会让 stateBusy 永远为 true，
+    // 之后的定时刷新全部静默跳过。
+    signal: options.signal || AbortSignal.timeout(20000),
     headers: { ...headers, ...(options.headers || {}) },
   });
   const data = await response.json().catch(() => ({}));
@@ -188,6 +191,7 @@ async function refreshState() {
     $("poll-info").textContent = poller
       ? `刷新 ${poller.interval_s}s · ${poller.running ? "运行中" : "已停止"}`
       : "按需刷新";
+    showResume(Boolean(data.halted));
     banner(
       data.audit_degraded
         ? `审计降级：${data.audit_error || "落盘端未接受记录"}（操作仍会执行）`
@@ -219,7 +223,13 @@ function auditRow(record) {
 
   const why = document.createElement("span");
   why.className = "why";
-  why.textContent = record.rule_id ? `${record.rule_id} · ${record.reason}` : record.reason;
+  // 审计要能回答"被哪条规则拦下、为什么"，以及写入失败/回读不一致的具体原因。
+  const bits = [];
+  if (record.rule_id) bits.push(record.rule_id);
+  const reason = record.decision_reason || record.reason;
+  if (reason) bits.push(reason);
+  if (record.detail) bits.push(record.detail);
+  why.textContent = bits.join(" · ");
 
   const status = document.createElement("span");
   status.className = `status-${record.status}`;
@@ -301,9 +311,11 @@ function openConfirm(pending) {
           body: JSON.stringify({ token: item.token }),
         });
         const receipt = result.receipt;
+        const note = receipt.detail ? ` · ${receipt.detail}` : "";
+        const warn = receipt.warning ? ` · [告警] ${receipt.warning}` : "";
         addMessage(
           receipt.status === "applied" ? "assistant" : "error",
-          `${receipt.device}.${receipt.point}：${receipt.status}${receipt.detail ? ` · ${receipt.detail}` : ""}`
+          `${receipt.device}.${receipt.point}：${receipt.status}${note}${warn}`
         );
       } catch (error) {
         addMessage("error", `确认失败：${error.message}`);
@@ -407,18 +419,22 @@ async function openMock(device) {
   offline.className = "ghost";
   offline.textContent = "切换离线";
   offline.onclick = async () => {
-    const current = await api(`/api/mock/${device.id}`);
-    await api("/api/mock/fault", {
-      method: "POST",
-      body: JSON.stringify({
-        device: device.id,
-        mode: "offline",
-        enabled: !current.offline,
-      }),
-    });
-    toast(current.offline ? "设备已恢复" : "设备已标为离线");
-    refreshMock(device, status);
-    refreshState();
+    try {
+      const current = await api(`/api/mock/${device.id}`);
+      await api("/api/mock/fault", {
+        method: "POST",
+        body: JSON.stringify({
+          device: device.id,
+          mode: "offline",
+          enabled: !current.offline,
+        }),
+      });
+      toast(current.offline ? "设备已恢复" : "设备已标为离线");
+      refreshMock(device, status);
+      refreshState();
+    } catch (error) {
+      toast(`切换离线失败：${error.message}`, true);
+    }
   };
 
   const noReadback = document.createElement("button");
@@ -426,16 +442,20 @@ async function openMock(device) {
   noReadback.className = "ghost";
   noReadback.textContent = "下一次写回读不变";
   noReadback.onclick = async () => {
-    await api("/api/mock/fault", {
-      method: "POST",
-      body: JSON.stringify({
-        device: device.id,
-        mode: "fail_next_write",
-        enabled: true,
-      }),
-    });
-    toast("下一次写入会成功但回读不变");
-    refreshMock(device, status);
+    try {
+      await api("/api/mock/fault", {
+        method: "POST",
+        body: JSON.stringify({
+          device: device.id,
+          mode: "fail_next_write",
+          enabled: true,
+        }),
+      });
+      toast("下一次写入会成功但回读不变");
+      refreshMock(device, status);
+    } catch (error) {
+      toast(`设置失败：${error.message}`, true);
+    }
   };
 
   const exception = document.createElement("button");
@@ -443,19 +463,23 @@ async function openMock(device) {
   exception.className = "ghost";
   exception.textContent = "切换从站异常码";
   exception.onclick = async () => {
-    const current = await api(`/api/mock/${device.id}`);
-    await api("/api/mock/fault", {
-      method: "POST",
-      body: JSON.stringify({
-        device: device.id,
-        mode: "exception_code",
-        enabled: current.exception_code === null,
-        code: 2,
-      }),
-    });
-    toast(current.exception_code === null ? "已注入异常码 2" : "异常码已清除");
-    refreshMock(device, status);
-    refreshState();
+    try {
+      const current = await api(`/api/mock/${device.id}`);
+      await api("/api/mock/fault", {
+        method: "POST",
+        body: JSON.stringify({
+          device: device.id,
+          mode: "exception_code",
+          enabled: current.exception_code === null,
+          code: 2,
+        }),
+      });
+      toast(current.exception_code === null ? "已注入异常码 2" : "异常码已清除");
+      refreshMock(device, status);
+      refreshState();
+    } catch (error) {
+      toast(`切换异常码失败：${error.message}`, true);
+    }
   };
 
   faults.append(offline, noReadback, exception);
@@ -510,15 +534,51 @@ async function sendChat(text) {
   }
 }
 
+function showResume(visible) {
+  $("resume").classList.toggle("hidden", !visible);
+}
+
 async function estop() {
   try {
     const result = await api("/api/estop", { method: "POST" });
-    toast(`已急停：${result.count} 个回路断开`);
-    addMessage("assistant", `急停已执行，断开 ${result.count} 个可写输出。`);
+    const receipts = result.receipts || [];
+    // 回执里的 status 才是真实结果；"目标数"不是成功数。
+    const failed = receipts.filter((receipt) => receipt.status !== "applied");
+    const applied = receipts.length - failed.length;
+    if (receipts.length && failed.length === 0) {
+      toast(`已急停：${applied} 个回路回读确认断开`);
+      addMessage("assistant", `急停已执行：${applied} 个可写输出已回读确认断开。`);
+    } else if (receipts.length === 0) {
+      toast("没有可断开的可写输出", true);
+      addMessage("error", "急停没有产生任何断开命令：没有可写输出或设备不可用。");
+    } else {
+      const points = failed
+        .map((receipt) => `${receipt.device}.${receipt.point}（${receipt.status}）`)
+        .join("；");
+      toast(`急停未全部确认：${failed.length}/${receipts.length} 个失败`, true);
+      addMessage(
+        "error",
+        `急停仅确认 ${applied}/${receipts.length} 个回路断开。未确认：${points}。请立即现场核对。`
+      );
+    }
+    showResume(Boolean(result.halted));
     refreshState();
     refreshAudit();
   } catch (error) {
-    toast(`急停失败：${error.message}`, true);
+    // 请求本身失败时更不能说"已急停"。
+    toast(`急停请求失败：${error.message}`, true);
+    addMessage("error", `急停请求失败：${error.message}。请使用物理急停或 switchboard stop。`);
+  }
+}
+
+async function resume() {
+  try {
+    await api("/api/resume", { method: "POST" });
+    showResume(false);
+    toast("急停已复位，普通写入恢复");
+    addMessage("assistant", "急停闩锁已复位。普通写入恢复。");
+  } catch (error) {
+    toast(`复位失败：${error.message}`, true);
   }
 }
 
@@ -531,6 +591,7 @@ $("chat-form").onsubmit = (event) => {
   sendChat($("chat-input").value);
 };
 $("estop").onclick = estop;
+$("resume").onclick = resume;
 $("token").value = state.token;
 $("token").oninput = (event) => {
   state.token = event.target.value.trim();

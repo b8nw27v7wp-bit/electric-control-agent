@@ -14,12 +14,13 @@ Skill 是**代码定义的**富操作，不是模型临时拼装的寄存器写�
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import Any, ClassVar, Generic, TypeVar
 
 from pydantic import BaseModel
 
 from switchboard.devices.device import Device
-from switchboard.devices.profile import PointSpec
+from switchboard.devices.profile import DeviceProfile, PointSpec
 from switchboard.devices.registry import DeviceRegistry
 from switchboard.devices.resolver import DeviceResolver
 from switchboard.gateway import CommandGateway
@@ -27,11 +28,73 @@ from switchboard.models import PointReading, RiskLevel, SceneConfig, SkillResult
 from switchboard.state.shadow import ShadowState
 
 
+@dataclass(frozen=True)
+class DeviceView:
+    """Skill 能看到的设备。
+
+    只有身份、连接状态与点定义——**没有** `write_point`，也**没有** `transport`。
+    这是结构性的收窄：新增/第三方 Skill 拿不到绕过 gateway 的写入口，
+    而不是靠约定"不要那么做"。
+    """
+
+    id: str
+    name: str
+    connected: bool
+    point_count: int
+    #: 私有：调用方只通过 `spec()` / `point_names()` 读点定义。
+    _profile: DeviceProfile
+
+    @classmethod
+    def from_device(cls, device: Device) -> DeviceView:
+        return cls(
+            id=device.id,
+            name=device.profile.name,
+            connected=device.connected,
+            point_count=len(device.profile.points),
+            _profile=device.profile,
+        )
+
+    def spec(self, point: str) -> PointSpec:
+        return self._profile.spec(point)
+
+    def point_names(self) -> list[str]:
+        return list(self._profile.points)
+
+
+class DeviceCatalog:
+    """只读的设备清单门面。写能力只存在于 `ctx.gateway`。"""
+
+    def __init__(self, registry: DeviceRegistry) -> None:
+        self._registry = registry
+
+    def get(self, device_id: str) -> DeviceView:
+        return DeviceView.from_device(self._registry.get(device_id))
+
+    def all(self) -> list[DeviceView]:
+        return [DeviceView.from_device(device) for device in self._registry.all()]
+
+    def ids(self) -> list[str]:
+        return self._registry.ids()
+
+    def __contains__(self, device_id: object) -> bool:
+        return device_id in self._registry
+
+    def __len__(self) -> int:
+        return len(self._registry)
+
+    def describe(self) -> str:
+        """描述里**不含**主机地址/端口/串口号：它们不该进模型上下文。"""
+        return "\n\n".join(
+            device.profile.describe(include_transport=False) for device in self._registry.all()
+        )
+
+
 class SkillContext:
     """Skill 能触达的能力面。
 
     刻意**不**提供 `Transport` 或裸 `Device.write_point`——
-    Skill 拿不到绕过 gateway 的手段，这是结构性的，不是靠自觉。
+    Skill 拿不到绕过 gateway 的手段，这是结构性的，不是靠自觉：
+    `ctx.registry` 是只读 `DeviceCatalog`，`ctx.resolve()` 返回 `DeviceView`。
 
     读走 `ctx.read()`，写走 `ctx.gateway`。信号名到设备点的翻译走 `ctx.resolve()`。
     """
@@ -48,34 +111,50 @@ class SkillContext:
     ) -> None:
         self.gateway = gateway
         self.shadow = shadow
-        self.registry = registry
-        self.resolver = resolver
+        self._registry = registry
+        self.catalog = DeviceCatalog(registry)
+        #: 解析器不公开：`DeviceResolver.resolve()` 返回真实 `Device`，
+        #: 公开它等于给 Skill 留了一条回到设备对象的旁路。
+        self._resolver = resolver
         self.scenes = scenes or SceneConfig()
         self.session_id = session_id
+
+    @property
+    def registry(self) -> DeviceCatalog:
+        """只读设备清单。故意不再是 `DeviceRegistry`：防止结构性旁路。"""
+        return self.catalog
 
     @property
     def actor(self) -> str:
         return f"agent:{self.session_id}"
 
-    def resolve(self, signal: str) -> tuple[Device, PointSpec]:
-        """信号名 → `(设备, 点定义)`。未定义时抛 `SignalError` 并附可用名字。"""
-        return self.resolver.resolve(signal)
+    def resolve(self, signal: str) -> tuple[DeviceView, PointSpec]:
+        """信号名 → `(设备视图, 点定义)`。未定义时抛 `SignalError` 并附可用名字。"""
+        device, spec = self._resolver.resolve(signal)
+        return DeviceView.from_device(device), spec
 
     def label(self, signal: str) -> str:
         """信号的人话名字：别名表的 label → 点档案的 label → 信号名本身。"""
-        binding = self.resolver.binding(signal)
-        _, spec = self.resolver.resolve(signal)
+        binding = self._resolver.binding(signal)
+        _, spec = self._resolver.resolve(signal)
         return binding.label or spec.label or signal
 
-    def device(self, device_id: str) -> Device:
-        return self.registry.get(device_id)
+    def signal_catalog(self) -> str:
+        """给模型看的信号清单（只读）。"""
+        return self._resolver.catalog()
+
+    def signal_names(self) -> list[str]:
+        return self._resolver.names()
+
+    def device(self, device_id: str) -> DeviceView:
+        return self.catalog.get(device_id)
 
     async def read(self, device_id: str, point: str) -> PointReading:
         """读取并刷新影子状态。"""
         return await self.gateway.read(device_id, point)
 
     def cached(self, device_id: str, point: str) -> PointReading | None:
-        device = self.registry.get(device_id)
+        device = self._registry.get(device_id)
         spec = device.spec(point)
         return self.shadow.aged(device_id, point, spec.stale_after)
 

@@ -13,12 +13,14 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -32,6 +34,7 @@ from switchboard.errors import LLMError, ProfileError, SettingsError, SignalErro
 from switchboard.models import (
     PendingConfirmation,
     PointValue,
+    finite_or_none,
     utcnow,
 )
 from switchboard.settings import LLMConfig
@@ -43,6 +46,9 @@ WEB_DIR = Path(__file__).parent / "web"
 
 #: 同时保留的会话上限。超出的按插入顺序淘汰，并关闭其模型客户端。
 MAX_SESSIONS = 32
+
+#: 同时进行的模型调用上限。慢请求不应阻塞所有客户端的所有对话。
+MAX_CONCURRENT_CHATS = 4
 
 #: 这些地址视为本机；其余地址一律要求 token。只认字面值，不做 DNS 解析。
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
@@ -63,6 +69,8 @@ class SessionState:
     provider: str
     model: str
     pending: dict[str, PendingConfirmation] = field(default_factory=dict)
+    #: 会话级锁：同一个会话的对话串行；不同会话可并发。
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 # --------------------------------------------------------------------------- #
@@ -75,6 +83,10 @@ class ChatRequest(BaseModel):
     session_id: str | None = None
     provider: str | None = None
     model: str | None = None
+    reset: bool = Field(
+        default=False,
+        description="清空该会话历史（上下文超限后的恢复入口）",
+    )
 
 
 class ConfirmRequest(BaseModel):
@@ -106,11 +118,13 @@ def _receipt(receipt: Any) -> dict[str, Any]:
         "status": receipt.status.value,
         "device": receipt.device_id,
         "point": receipt.point,
-        "requested": receipt.requested,
-        "prev": receipt.prev,
-        "final": receipt.final,
+        # NaN/Inf 不是合法 JSON；用 null + quality/detail 说明不可信。
+        "requested": finite_or_none(receipt.requested),
+        "prev": finite_or_none(receipt.prev),
+        "final": finite_or_none(receipt.final),
         "verified": receipt.verified,
         "detail": receipt.detail,
+        "warning": receipt.warning,
         "audit_ok": receipt.audit_ok,
         "decision": (
             {
@@ -139,7 +153,7 @@ def _reading(data: Any) -> dict[str, Any] | None:
     if data is None:
         return None
     return {
-        "value": data.value,
+        "value": finite_or_none(data.value),
         "unit": data.unit,
         "quality": data.quality.value,
         "read_at": data.read_at.isoformat(),
@@ -188,29 +202,84 @@ def create_app(
     app.state.llm_config = llm_config
     app.state.bind = effective_bind
     app.state.sessions = {}
-    app.state.chat_lock = asyncio.Lock()
+    #: 全局并发上限；同一会话另有会话级锁。
+    app.state.chat_semaphore = asyncio.Semaphore(MAX_CONCURRENT_CHATS)
 
-    # -- 鉴权 -------------------------------------------------------------- #
+    loopback = _is_loopback(effective_bind)
+    #: 只监听本机时，只接受这些 Host——挡住 DNS rebinding（攻击者域名解析到
+    #: 127.0.0.1 后，浏览器仍会把攻击者域名放进 Host 头）。非回环监听靠 token。
+    allowed_hosts = {"127.0.0.1", "localhost", "::1", "testserver"}
+    if not loopback:
+        allowed_hosts.add(effective_bind.lower())
+        if effective_bind.startswith("[") and effective_bind.endswith("]"):
+            allowed_hosts.add(effective_bind[1:-1].lower())
+
+    def _hostname(host: str) -> str:
+        host = host.strip().lower()
+        if host.startswith("["):
+            end = host.find("]")
+            return host[1:end] if end != -1 else host
+        return host.rsplit(":", 1)[0] if ":" in host else host
+
+    def _origin_allowed(origin: str) -> bool:
+        parts = urlsplit(origin)
+        if parts.scheme not in {"http", "https"} or not parts.hostname:
+            return False
+        if not loopback:
+            return True  # 非回环监听由 token 兜底，Origin 不构成额外权限
+        return parts.hostname.lower() in {"127.0.0.1", "localhost", "::1"}
+
+    _STATE_CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
+
+    # -- 鉴权与请求来源 ---------------------------------------------------- #
 
     @app.middleware("http")
     async def _auth(request: Request, call_next: Any) -> Response:
         server = runtime.settings.server
-        if not _is_loopback(effective_bind) and request.url.path.startswith("/api"):
+        if request.url.path.startswith("/api"):
             expected = os.environ.get(server.token_env, "")
-            if not expected:
+            if expected:
+                # 配了 token 就**始终**校验，不因绑定地址是回环而跳过：
+                # 本机上其它进程/网页同样不该拿到未授权接口。
+                received = request.headers.get("authorization", "")
+                if not hmac.compare_digest(
+                    received.encode("utf-8"), f"Bearer {expected}".encode()
+                ):
+                    return JSONResponse({"detail": "未授权"}, status_code=401)
+            elif not loopback:
                 return JSONResponse({"detail": "服务未配置 token"}, status_code=503)
-            if request.headers.get("authorization") != f"Bearer {expected}":
-                return JSONResponse({"detail": "未授权"}, status_code=401)
+
+            # Host / Origin / Sec-Fetch-Site：状态变更接口拒绝跨站来源。
+            if loopback and _hostname(request.headers.get("host", "")) not in allowed_hosts:
+                return JSONResponse({"detail": "不接受的 Host"}, status_code=400)
+            if request.method in _STATE_CHANGING:
+                origin = request.headers.get("origin")
+                if origin is not None and not _origin_allowed(origin):
+                    return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
+                if request.headers.get("sec-fetch-site") == "cross-site":
+                    return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
         response: Response = await call_next(request)
         return response
 
     # -- 会话 -------------------------------------------------------------- #
 
     async def _evict_sessions() -> None:
-        """超出上限时淘汰最旧的会话，并关闭其模型客户端（避免连接泄漏）。"""
+        """超出上限时淘汰最旧的空闲会话，并关闭其模型客户端（避免连接泄漏）。
+
+        正在处理对话的会话不淘汰：关闭正在使用的 LLM 客户端会让该请求失败。
+        """
         while len(app.state.sessions) > MAX_SESSIONS:
-            oldest_id = next(iter(app.state.sessions))
-            oldest = app.state.sessions.pop(oldest_id)
+            victim_id = next(
+                (
+                    session_id
+                    for session_id, state in app.state.sessions.items()
+                    if not state.lock.locked()
+                ),
+                None,
+            )
+            if victim_id is None:
+                return
+            oldest = app.state.sessions.pop(victim_id)
             await oldest.session.aclose()
 
     async def new_session(provider: str | None, model: str | None) -> SessionState:
@@ -254,6 +323,7 @@ def create_app(
             "ok": True,
             "sessions": len(app.state.sessions),
             "audit_degraded": runtime.audit.degraded,
+            "halted": runtime.gateway.halted,
         }
 
     @app.get("/api/models")
@@ -353,6 +423,7 @@ def create_app(
         poller = runtime.poller
         return {
             "devices": devices,
+            "halted": runtime.gateway.halted,
             "audit_degraded": runtime.audit.degraded,
             "audit_error": runtime.audit.last_error,
             "poller": (
@@ -370,8 +441,20 @@ def create_app(
 
     @app.post("/api/chat")
     async def chat(body: ChatRequest) -> dict[str, Any]:
-        state_obj, reset = await session_for(body)
-        async with app.state.chat_lock:
+        try:
+            state_obj, reset = await session_for(body)
+        except SettingsError as exc:
+            # 缺 key / 未知 provider 是配置问题，不是服务器故障。
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except LLMError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except (RuntimeError, ImportError) as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if body.reset:
+            state_obj.session.reset()
+            reset = True
+
+        async with app.state.chat_semaphore, state_obj.lock:
             try:
                 reply = await state_obj.session.send(body.message)
             except LLMError as exc:
@@ -404,7 +487,7 @@ def create_app(
             return {"receipt": _receipt(receipt)}
         raise HTTPException(status_code=404, detail="没有这个待确认操作（可能已过期）")
 
-    # -- 急停 -------------------------------------------------------------- #
+    # -- 急停与复位 -------------------------------------------------------- #
 
     @app.post("/api/estop")
     async def estop() -> dict[str, Any]:
@@ -413,10 +496,22 @@ def create_app(
             receipts = await runtime.gateway.emergency_stop(actor="web:estop")
         finally:
             runtime.resume_refresh()
+        # 急停作废所有会话里待确认的操作：确认弹窗还开着时点急停，
+        # 之后点"确认执行"不该把负载重新合闸。
+        for state_obj in app.state.sessions.values():
+            state_obj.pending.clear()
+            state_obj.session.clear_pending()
         return {
             "count": len(receipts),
             "receipts": [_receipt(receipt) for receipt in receipts],
+            "halted": runtime.gateway.halted,
         }
+
+    @app.post("/api/resume")
+    async def resume() -> dict[str, Any]:
+        """复位急停闩锁。调用前操作员必须确认现场安全。"""
+        runtime.reset_estop()
+        return {"halted": runtime.gateway.halted}
 
     # -- 审计 -------------------------------------------------------------- #
 

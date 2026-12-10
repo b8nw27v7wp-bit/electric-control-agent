@@ -126,6 +126,14 @@ def _read_row(
 
 async def _run(args: argparse.Namespace) -> int:
     runtime = build_runtime(args.config)
+    # 任何一步抛错（读点、写入、量程）都要关闭 transport、排空审计。
+    try:
+        return await _run_checks(runtime, args)
+    finally:
+        await runtime.stop()
+
+
+async def _run_checks(runtime: Runtime, args: argparse.Namespace) -> int:
     started_at = utcnow()
     checks: list[dict[str, Any]] = []
     reads: list[dict[str, Any]] = []
@@ -136,7 +144,8 @@ async def _run(args: argparse.Namespace) -> int:
         checks.append({"name": name, "ok": ok, "detail": detail})
 
     device_ids = args.device or runtime.registry.ids()
-    connect = await runtime.start()
+    # 本脚本会自己逐点读，不需要先做全量预热（P1-5）。
+    connect = await runtime.start(prewarm=False)
     for device_id in device_ids:
         error = connect.get(device_id)
         check(f"连接 {device_id}", error is None, error or "ok")
@@ -208,16 +217,20 @@ async def _run(args: argparse.Namespace) -> int:
     # --- 急停（可选）：确定性路径，不经过策略确认 ----------------------- #
     if args.estop:
         runtime.pause_refresh()
-        receipts = await runtime.gateway.emergency_stop(actor="hardware_check-estop")
+        # 给了 --device 就只停这些设备：不要因为演练某一台而误停真实负载。
+        receipts = await runtime.gateway.emergency_stop(
+            devices=device_ids if args.device else None,
+            actor="hardware_check-estop",
+        )
         estop = [receipt.model_dump(mode="json") for receipt in receipts]
         check(
             "急停",
             bool(receipts) and all(receipt.ok for receipt in receipts),
-            f"{len(receipts)} 个回路，成功 {sum(receipt.ok for receipt in receipts)} 个",
+            f"范围 {', '.join(device_ids)}；{len(receipts)} 个回路，"
+            f"成功 {sum(receipt.ok for receipt in receipts)} 个",
         )
 
     check("审计未降级", not runtime.audit.degraded, runtime.audit.last_error or "ok")
-    await runtime.stop()
 
     failures = [item for item in checks if not item["ok"]]
     warnings = [receipt for receipt in writes if receipt.get("warning")]

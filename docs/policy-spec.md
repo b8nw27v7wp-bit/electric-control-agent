@@ -115,7 +115,8 @@ write(cmd) → decision.verdict == "confirm", token = <sig>
 ```
 
 token 绑定的内容：`device_id + point + value`。
-任一变化则 token 失效。默认有效期 120 秒。**单次使用**：确认成功后立即作废，
+任一变化则 token 失效。默认有效期 120 秒。**单次使用**：确认后复核通过、执行前标记 used，
+used 表保留到过期后 5 分钟（跨进程时各进程的 used 表不共享，需要 `SWITCHBOARD_CONFIRM_SECRET`）；
 重放同一 token 返回 rejected（`rule_id=confirm_token`）。
 
 ## 紧急路径

@@ -11,9 +11,12 @@ Agent 循环只依赖 `LLMClient` 协议，不依赖任何具体厂商。
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from switchboard.errors import LLMError
 
 DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_EFFORT = "medium"
@@ -61,6 +64,7 @@ class AnthropicLLM:
         model: str = DEFAULT_MODEL,
         effort: str = DEFAULT_EFFORT,
         max_tokens: int = DEFAULT_MAX_TOKENS,
+        timeout_s: float = 60.0,
         client: Any | None = None,
     ) -> None:
         try:
@@ -73,7 +77,8 @@ class AnthropicLLM:
         self._model = model
         self.effort = effort
         self.max_tokens = max_tokens
-        self._client = client or anthropic.AsyncAnthropic()
+        self._timeout_s = timeout_s
+        self._client = client or anthropic.AsyncAnthropic(timeout=timeout_s)
 
     async def complete(
         self,
@@ -82,17 +87,21 @@ class AnthropicLLM:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
     ) -> LLMTurn:
-        response = await self._client.messages.create(
-            model=self._model,
-            max_tokens=self.max_tokens,
-            system=system,
-            messages=messages,
-            # 不传 tool_choice：Opus 5.5 拒绝 any/tool，auto 是唯一合法值
-            tools=tools,
-            # thinking 不能禁用；深度由 effort 控制
-            thinking={"type": "adaptive"},
-            output_config={"effort": self.effort},
-        )
+        try:
+            async with asyncio.timeout(self._timeout_s):
+                response = await self._client.messages.create(
+                    model=self._model,
+                    max_tokens=self.max_tokens,
+                    system=system,
+                    messages=messages,
+                    # 不传 tool_choice：Opus 5.5 拒绝 any/tool，auto 是唯一合法值
+                    tools=tools,
+                    # thinking 不能禁用；深度由 effort 控制
+                    thinking={"type": "adaptive"},
+                    output_config={"effort": self.effort},
+                )
+        except TimeoutError as exc:
+            raise LLMError(f"模型调用超时（{self._timeout_s:g}s）") from exc
 
         if response.stop_reason == "refusal":
             return LLMTurn(

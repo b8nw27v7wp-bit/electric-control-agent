@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import struct
 from datetime import timedelta
@@ -57,11 +58,13 @@ def _order_words(first: int, second: int, order: WordOrder) -> tuple[int, int]:
 class PointSpec(BaseModel):
     """一个设备点的完整定义。"""
 
-    model_config = ConfigDict(frozen=True)
+    #: extra="forbid"：`max_vlaue` 这类拼写错误必须装载期报错。
+    #: 静默忽略等于"看起来配了保护，实际全没生效"。
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str = ""
     kind: PointKind
-    address: int = Field(ge=0)
+    address: int = Field(ge=0, le=65535)
 
     dtype: DataType = DataType.BOOL
     label: str | None = None
@@ -115,6 +118,23 @@ class PointSpec(BaseModel):
             )
         if self.scale == 0:
             raise ValueError(f"{self.name}: scale 不能为 0")
+        if not math.isfinite(self.scale) or not math.isfinite(self.offset):
+            raise ValueError(f"{self.name}: scale / offset 必须是有限数值")
+        if self.address + self.register_count > 65536:
+            raise ValueError(
+                f"{self.name}: 地址 {self.address} + {self.register_count} 个单元"
+                "超出 Modbus 16 位地址空间（0..65535）"
+            )
+        for label, bound in (("min_value", self.min_value), ("max_value", self.max_value)):
+            if bound is not None and not math.isfinite(bound):
+                raise ValueError(f"{self.name}: {label} 必须是有限数值，收到 {bound!r}")
+            if bound is not None:
+                # 装载期就检查：工程值映射回 raw 后必须能被 dtype 表示。
+                # 否则写入会在编码层静默回绕，把完全不同的值送上总线。
+                self._check_raw_representable(
+                    (float(bound) - self.offset) / self.scale,
+                    what=f"{label}({bound})",
+                )
         if (
             self.min_value is not None
             and self.max_value is not None
@@ -184,6 +204,41 @@ class PointSpec(BaseModel):
         """该点占用的地址区间 `[start, end)`。"""
         return self.address, self.address + self.register_count
 
+    def _raw_bounds(self) -> tuple[int, int] | None:
+        """dtype 的整型表示范围。浮点/位返回 None（由 struct/布尔本身约束）。"""
+        return {
+            DataType.INT16: (-(1 << 15), (1 << 15) - 1),
+            DataType.UINT16: (0, (1 << 16) - 1),
+            DataType.INT32: (-(1 << 31), (1 << 31) - 1),
+            DataType.UINT32: (0, (1 << 32) - 1),
+        }.get(self.dtype)
+
+    def _check_raw_representable(self, raw: float, *, what: str = "值") -> None:
+        """校验 raw 能被 dtype 表示。
+
+        整数类型必须在位宽范围内：`& 0xFFFF` 式的静默回绕会把
+        70000 写成 4464、把 -1 写成 65535——错误值已经落在总线上。
+        float32 则检查是否超出 IEEE754 单精度范围。
+        """
+        if not math.isfinite(raw):
+            raise ProfileError(f"{self.name}: {what} 映射到非有限原始值 {raw!r}")
+        bounds = self._raw_bounds()
+        if bounds is not None:
+            low, high = bounds
+            rounded = int(round(raw))
+            if not low <= rounded <= high:
+                raise ProfileError(
+                    f"{self.name}: {what} 映射到 {rounded}，超出 {self.dtype.value} "
+                    f"可表示范围 {low}..{high}"
+                )
+        elif self.dtype is DataType.FLOAT32:
+            try:
+                struct.pack(">f", raw)
+            except (OverflowError, struct.error) as exc:
+                raise ProfileError(
+                    f"{self.name}: {what} 映射到 {raw!r}，超出 float32 可表示范围"
+                ) from exc
+
     # -- 编解码 ------------------------------------------------------------ #
 
     def decode(
@@ -237,9 +292,12 @@ class PointSpec(BaseModel):
             raise ProfileError(f"{self.name}: 期望数值，收到 bool {value}")
 
         numeric = float(value)
+        if not math.isfinite(numeric):
+            raise ProfileError(f"{self.name}: 拒绝写入非有限值 {numeric!r}（NaN/Inf）")
         self.check_range(numeric)
 
         raw = (numeric - self.offset) / self.scale
+        self._check_raw_representable(raw, what=f"工程值 {numeric}")
 
         if self.dtype is DataType.FLOAT32:
             high, low = struct.unpack(">HH", struct.pack(">f", raw))
@@ -259,6 +317,8 @@ class PointSpec(BaseModel):
         raise ProfileError(f"{self.name}: 不支持的 dtype {self.dtype}")  # pragma: no cover
 
     def check_range(self, value: float) -> None:
+        if not math.isfinite(value):
+            raise ProfileError(f"{self.name}: 拒绝非有限值 {value!r}（NaN/Inf）")
         if self.min_value is not None and value < self.min_value:
             raise ProfileError(
                 f"{self.name}: {value}{self.unit or ''} 低于下限 {self.min_value}"
@@ -269,12 +329,19 @@ class PointSpec(BaseModel):
             )
 
     def out_of_range(self, value: PointValue) -> bool:
-        """解码后的值是否越界。用于把读数标成 quality=error。"""
+        """解码后的值是否越界/不可信。用于把读数标成 quality=error。
+
+        非有限值（float32 的 NaN/Inf，常见于 `0x7FC00000` 这类"无效"编码）
+        一律视为不可信：NaN 与任何阈值比较都是 False，按普通比较会 fail-open。
+        """
         if isinstance(value, bool):
             return False
-        if self.min_value is not None and float(value) < self.min_value:
+        numeric = float(value)
+        if not math.isfinite(numeric):
             return True
-        return self.max_value is not None and float(value) > self.max_value
+        if self.min_value is not None and numeric < self.min_value:
+            return True
+        return self.max_value is not None and numeric > self.max_value
 
     def display(self) -> str:
         """进 LLM 上下文的一行描述。"""
@@ -296,7 +363,8 @@ class PointSpec(BaseModel):
 class DeviceProfile(BaseModel):
     """一台设备的完整档案。"""
 
-    model_config = ConfigDict(frozen=True)
+    #: extra="forbid"：档案里拼错的保护字段（`exclusive_wirte` 之类）必须报错。
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     id: str
     name: str = ""
@@ -335,6 +403,15 @@ class DeviceProfile(BaseModel):
         if not self.points:
             raise ValueError(f"{self.id}: 至少需要一个点定义")
 
+        # 点名的唯一真源是字典键。YAML 里显式写一个不同的 `name:` 会让
+        # 下游按 spec.name 寻址、`Device.spec()` 按键寻址，出现"没有点 X"。
+        for key, spec in self.points.items():
+            if spec.name != key:
+                raise ValueError(
+                    f"{self.id}: 点位键 {key!r} 与 name {spec.name!r} 不一致；"
+                    "点名以字典键为准，不要在点定义里另写 name"
+                )
+
         # 同 kind 内地址不得重叠
         for kind in PointKind:
             spans = sorted(
@@ -367,13 +444,20 @@ class DeviceProfile(BaseModel):
     def writable_points(self) -> list[PointSpec]:
         return [p for p in self.points.values() if p.effective_writable]
 
-    def describe(self) -> str:
+    def describe(self, *, include_transport: bool = True) -> str:
+        """人类可读档案摘要。
+
+        `include_transport=False` 给**进 LLM 上下文**的场景用：
+        主机地址、端口、串口号、从站号不该发给第三方模型。CLI/Web/审计
+        仍用默认值，排查时需要这些信息。
+        """
         flags = []
         if self.word_order is not WordOrder.BIG:
             flags.append(f"word_order={self.word_order.value}")
         if not self.exclusive_write:
             flags.append("非独占写入（多主站）")
         suffix = f"  {'，'.join(flags)}" if flags else ""
-        lines = [f"{self.id}  {self.name}  [{self.transport.describe()}]{suffix}"]
+        transport = f"  [{self.transport.describe()}]" if include_transport else ""
+        lines = [f"{self.id}  {self.name}{transport}{suffix}"]
         lines.extend(f"  - {spec.display()}" for spec in self.points.values())
         return "\n".join(lines)

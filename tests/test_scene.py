@@ -11,6 +11,7 @@ from support import interlock_config, make_context, make_rig, scene_config
 from switchboard.models import PointKind, ReceiptStatus, Scene, SceneStep
 from switchboard.policy.engine import PolicyConfig
 from switchboard.skills.builtin.scene import SetSceneArgs, SetSceneSkill
+from switchboard.skills.builtin.switch import SetLevelArgs, SetLevelSkill
 
 
 async def run_scene(rig, name: str, *, scenes=None):
@@ -35,6 +36,19 @@ async def test_scene_expands_to_ordered_commands() -> None:
     assert [r.requested for r in result.receipts] == [False, True, 30.0]
     assert all(r.verified for r in result.receipts)
     assert result.data["applied"] == 3
+
+
+async def test_set_level_success_path() -> None:
+    gateway, registry, _ = make_rig()
+    await registry.connect_all()
+    ctx = make_context(gateway, registry)
+
+    result = await SetLevelSkill().run(SetLevelArgs(target="dimmer", percent=40), ctx)
+
+    assert result.ok
+    assert result.receipts[0].status is ReceiptStatus.APPLIED
+    assert result.receipts[0].final == 40
+    assert "40" in result.summary
 
 
 async def test_scene_unknown_name_lists_alternatives() -> None:

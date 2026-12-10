@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sys
 import tracemalloc
 from collections import Counter
@@ -168,12 +169,19 @@ async def _run(args: argparse.Namespace) -> int:
 
     records, problems = _audit_stats(audit_path)
     audit_files = 1 + len(list(audit_path.parent.glob(f"{audit_path.stem}-*{audit_path.suffix}")))
-    failed = (
-        receipts.get(ReceiptStatus.FAILED.value, 0)
-        + receipts.get(ReceiptStatus.VERIFY_MISMATCH.value, 0)
-        + receipts.get(ReceiptStatus.UNVERIFIED.value, 0)
+    # 任何非 APPLIED 回执都算失败：REJECTED（被频率限制/互锁拦下）与
+    # CONFIRM_PENDING（策略要求确认）不是"稳定通过"，而是脚本根本没写进去。
+    not_applied = sum(
+        count for status, count in receipts.items() if status != ReceiptStatus.APPLIED.value
     )
-    ok = not leaked and not problems and not runtime.audit.degraded and failed == 0
+    applied = receipts.get(ReceiptStatus.APPLIED.value, 0)
+    ok = (
+        not leaked
+        and not problems
+        and not runtime.audit.degraded
+        and not_applied == 0
+        and (writes == 0 or applied > 0)
+    )
 
     report = {
         "config": str(args.config),
@@ -198,6 +206,8 @@ async def _run(args: argparse.Namespace) -> int:
             "audit_records": records,
             "audit_problems": problems,
             "audit_degraded": runtime.audit.degraded,
+            "applied": applied,
+            "not_applied": not_applied,
             "ok": ok,
         },
     }
@@ -287,11 +297,23 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
-    if args.duration <= 0:
-        print("--duration 必须为正", file=sys.stderr)
+    # `nan <= 0` 是 False，会让 `end = start + nan` 永远等不到——必须显式检查有限性。
+    if not math.isfinite(args.duration) or args.duration <= 0:
+        print("--duration 必须是正的有限数值", file=sys.stderr)
         return 2
-    if args.poll_interval <= 0.05:
+    if not math.isfinite(args.poll_interval) or args.poll_interval <= 0.05:
         print("--poll-interval 必须大于 0.05", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.sample_every) or args.sample_every <= 0:
+        print("--sample-every 必须是正的有限数值", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.write_every) or args.write_every < 0:
+        print("--write-every 必须是非负的有限数值", file=sys.stderr)
+        return 2
+    if args.rotate_kb is not None and (
+        not math.isfinite(args.rotate_kb) or args.rotate_kb <= 0
+    ):
+        print("--rotate-kb 必须是正的有限数值", file=sys.stderr)
         return 2
     try:
         return asyncio.run(_run(args))

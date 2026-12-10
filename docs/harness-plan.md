@@ -20,7 +20,7 @@
 | 6 | 审计失败：降级继续；`audit_ok=False` + Web 告警条 + CLI 非零退出；32MB 轮转留 10 份 |
 | 7 | 场景失败：尽力而为 + 如实报告；不回滚、不做 strict |
 | 8 | 二次确认：一次操作一个确认框；token 单次、单点、120s；确认前展示详情 |
-| 9 | 模型接入：第三方 OpenAI 兼容网关，协议级兼容 + 能力开关；实测 OpenAI / DeepSeek / 通义；不自建网关 |
+| 9 | 模型接入：第三方 OpenAI 兼容网关，协议级兼容 + 能力开关；离线回环测试通过，真模型冒烟待厂商 key（M4.6）；不自建网关 |
 | 10 | 模型切换：页面顶部 provider/model 下拉，切换即新开会话；CLI 对应 `--provider/--model` |
 | 11 | 账号：不做；默认只监听 127.0.0.1，非本机地址必须带 token |
 | 12 | 节奏：先搭框架、测试后置；一周内出可演示骨架 |
@@ -250,7 +250,9 @@
 - `models.py`：`CommandReceipt` 增加 `audit_ok: bool = True`（默认值保证旧测试不破）。
 - `gateway.py`：`_execute()` 记录审计后，若失败用 `model_copy(update={"audit_ok": False})` 标记回执；
   `SkillResult.summary` 追加「审计降级」提示，让模型和人都知道。
-- 轮转：按大小（默认 32MB）切到 `audit-YYYYmmdd-HHMMSS.jsonl`；启动时校验目录可写。
+- 轮转：按大小（默认 32MB）切到 `audit-YYYYmmdd-HHMMSS-NNNN.jsonl`
+  （补零序号保证文件名字典序 = 创建顺序）；Windows 上活动文件被其它进程占用、
+  rename 失败时直接切新分片，读取端合并活动文件与全部分片。
 - `cli.py`：`audit --tail N / --since ISO8601 / --json / --export PATH`；`--file` 可读历史文件。
 
 | ID | 任务 | 测试 |
@@ -395,7 +397,7 @@ token 校验仍在 `gateway.confirm()`。
 
 | 风险 | 影响 | 缓解 | 归属 |
 |---|---|---|---|
-| 后台轮询与写抢总线 | 写延迟、偶发超时 | 共用 transport 锁；默认 pull；逐点低频 | M1 |
+| 后台轮询与写抢总线 | 写延迟、偶发超时 | 共用 transport 锁；默认 poll 1s（可切 pull）；逐点低频 | M1 |
 | 审计异步生命周期泄漏 task | 退出卡住/丢最后几条 | stop 排空队列 + 超时；测试断言无 pending task | M2 |
 | 落盘失败被静默吞掉 | 事故无法追溯 | 回执 `audit_ok=False` + 明显告警；不阻塞硬件 | M2 |
 | 场景部分失败被模型说成全部成功 | 误判现场状态 | summary 强制「N/M + 失败项 + 规则」；测试覆盖 | M3 |
@@ -413,11 +415,11 @@ token 校验仍在 `gateway.confirm()`。
 | # | 问题 | 建议默认 | 何时定 |
 |---|---|---|---|
 | D1 | 确认 token 作用域（单次/单点/会话） | 单次、单点、120s | M4 前 |
-| D2 | 影子状态刷新：拉取 vs 后台轮询 | 默认 pull；`runtime.yaml` 可切 poll，2s | M1 前 |
+| D2 | 影子状态刷新：拉取 vs 后台轮询 | 默认 poll 1s（`runtime.yaml` 可切 `pull`；pull 下写入/确认前会刷新陈旧或缺失的互锁条件点） | 已定 |
 | D3 | 写失败重试语义 | 传输层只重试读；写不重放（已实现） | 已定 |
 | D4 | 多主站冲突 | v1 只做「非独占」标记 + 告警，不做仲裁（最小方案已实现：`exclusive_write` + `CommandReceipt.warning` + 审计 `warning`） | 已定（M6.6 离线部分） |
 | D5 | 场景失败是否回滚 | 不回滚，如实报告部分成功 | M3 前 |
-| D6 | 审计 fsync 频率 | 1s 定时 flush；断电最多丢 1s | M2 前 |
+| D6 | 审计 fsync 频率 | 每条写入后台 `flush()`；进程崩溃可能丢队列中尚未落盘的记录，`stop()` 排空队列（5s 上限） | 已定 |
 | D7 | 策略热更新 | v1 重启生效；v2 再做 SIGHUP | v2 |
 | D8 | HTTP 鉴权形态 | Bearer token + 默认 localhost | M5 前 |
 | D9 | ShadowState 变更监听器（M1.1） | **v1 不做**：当前唯一消费者是 Web 状态区与策略判定，两者都靠 poller 或调用时读取拿到新鲜值；在没有第二个消费者（如 WebSocket 推送）之前，事件总线只是多余的一层间接。补做时机＝接入实时推送或点数 >200 需要增量更新 | 已定 |

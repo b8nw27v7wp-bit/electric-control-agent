@@ -14,11 +14,11 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+import time
 
 from support import PROFILE, command, interlock_config, make_rig
 
-from switchboard.models import PolicyDecision, ReceiptStatus, RiskLevel, utcnow
+from switchboard.models import PolicyDecision, ReceiptStatus, RiskLevel
 from switchboard.policy.engine import PolicyConfig, PolicyContext
 
 
@@ -177,13 +177,15 @@ async def test_require_confirm_rule_does_not_trigger_for_low_risk() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def _evaluate(gateway, last_write_at) -> PolicyDecision:
+def _evaluate(gateway, seconds_since_last_write: float) -> PolicyDecision:
+    """`last_writes`/`now` 用单调时钟秒（与 gateway 实际传入口径一致）。"""
+    now = time.monotonic()
     return gateway.policy.evaluate(
         command("r1", True),
         PolicyContext(
             snapshot={},
-            last_writes={("board", "r1"): last_write_at},
-            now=utcnow(),
+            last_writes={("board", "r1"): now - seconds_since_last_write},
+            now=now,
         ),
     )
 
@@ -191,19 +193,18 @@ def _evaluate(gateway, last_write_at) -> PolicyDecision:
 async def test_min_interval_rule_denies_inside_policy_interval() -> None:
     gateway, registry, _ = make_rig(min_interval_config())
     await registry.connect_all()
-    now = utcnow()
 
-    decision = _evaluate(gateway, now - timedelta(seconds=1))
+    decision = _evaluate(gateway, 1.0)
 
     assert decision.verdict.value == "deny"
-    assert decision.rule_id == "min_interval"
+    # 策略级频率规则命中时，审计要能回答是哪条规则（P3-12）。
+    assert decision.rule_id == "MI-r1"
 
 
 async def test_min_interval_rule_allows_after_interval_elapsed() -> None:
     gateway, registry, _ = make_rig(min_interval_config())
     await registry.connect_all()
-    now = utcnow()
 
-    decision = _evaluate(gateway, now - timedelta(seconds=10))
+    decision = _evaluate(gateway, 10.0)
 
     assert decision.verdict.value == "allow"

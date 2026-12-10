@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from dataclasses import dataclass, field
@@ -17,11 +18,17 @@ import yaml
 from switchboard.devices.profile import DeviceProfile
 from switchboard.devices.registry import DeviceRegistry
 from switchboard.devices.resolver import DeviceResolver, SignalConfig, empty_resolver
-from switchboard.errors import PolicyConfigError, ProfileError, SignalError
+from switchboard.errors import PolicyConfigError, ProfileError, SettingsError, SignalError
 from switchboard.gateway import CommandGateway
 from switchboard.models import SceneConfig, TransportKind
 from switchboard.policy.audit import AuditLog, JsonlSink
-from switchboard.policy.engine import PolicyConfig, PolicyEngine
+from switchboard.policy.engine import (
+    InterlockRule,
+    PolicyConfig,
+    PolicyEngine,
+    RuleBase,
+    ScopedRule,
+)
 from switchboard.settings import RuntimeSettings, load_runtime_settings
 from switchboard.skills.base import Skill
 from switchboard.skills.builtin.emergency import EmergencyStopSkill
@@ -43,6 +50,12 @@ SCENES_FILENAME = "scenes.yaml"
 #: `set --confirm`）可以互相校验 token；不设置则每个进程随机生成，进程退出即失效。
 CONFIRM_SECRET_ENV = "SWITCHBOARD_CONFIRM_SECRET"
 
+#: 确认密钥的最小长度（字节）。短密钥可被离线爆破，伪造任意确认 token。
+MIN_CONFIRM_SECRET_BYTES = 32
+
+#: 启动预热的**总**预算（秒）。超过后剩余设备交给后台刷新，HTTP 不无限等待。
+PREWARM_BUDGET_S = 15.0
+
 logger = logging.getLogger(__name__)
 
 
@@ -63,32 +76,74 @@ class Runtime:
     poller: StatePoller | None = None
     _started: bool = field(default=False, repr=False)
     _start_results: dict[str, str | None] = field(default_factory=dict, repr=False)
+    _start_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
-    async def start(self) -> dict[str, str | None]:
+    async def start(self, *, prewarm: bool = True) -> dict[str, str | None]:
         """连接全部设备并预热影子状态。可重复调用（HTTP 生命周期与测试共用）。
 
         预热不是可选项：互锁 fail-closed，没有初始读数会拒绝一切写入。
         `state_refresh.mode == "poll"` 时在预热后启动后台刷新。
+
+        `prewarm=False` 是**急停专用**启动路径：只连接设备，不读全部点、
+        不起后台轮询。总线慢或有设备离线时，全量预热能让 `switchboard stop`
+        等几十秒才发出第一条断开命令，与"急停不排队"冲突。
         """
-        if self._started:
-            return dict(self._start_results)
-        results = await self.registry.connect_all()
-        await self.audit.start()
-        await self.gateway.refresh()
-        if self.poller is not None:
-            await self.poller.start()
-        self._started = True
-        self._start_results = dict(results)
-        return results
+        async with self._start_lock:
+            if self._started:
+                return dict(self._start_results)
+            results = await self.registry.connect_all()
+            for device_id, error in results.items():
+                if error:
+                    # 连不上的设备不保留上次进程的读数：那些值已经无法核对。
+                    self.shadow.forget(device_id)
+            await self.audit.start()
+            if prewarm:
+                await self._prewarm(results)
+                if self.poller is not None:
+                    await self.poller.start()
+            self._started = True
+            self._start_results = dict(results)
+            return results
+
+    async def _prewarm(self, connect: dict[str, str | None]) -> None:
+        """并发预热各设备；先 probe 一次，连不通的设备不必等全部点超时。"""
+
+        async def _one(device: Any) -> None:
+            if connect.get(device.id):
+                return
+            try:
+                if not await device.probe():
+                    logger.warning(
+                        "设备 %s 探测失败，跳过初始预热（互锁将 fail-closed）", device.id
+                    )
+                    return
+                await self.gateway.refresh(device.id)
+            except Exception as exc:  # noqa: BLE001 - 单设备预热失败不能击穿启动
+                logger.warning("预热设备 %s 失败：%s", device.id, exc)
+
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*(_one(device) for device in self.registry.all())),
+                timeout=PREWARM_BUDGET_S,
+            )
+        except TimeoutError:
+            logger.warning(
+                "初始预热超过 %ss 预算，未完成的设备由后台刷新继续补齐", PREWARM_BUDGET_S
+            )
 
     async def stop(self) -> None:
-        if not self._started:
-            return
-        self._started = False
-        if self.poller is not None:
-            await self.poller.stop()
-        await self.audit.stop()
-        await self.registry.close_all()
+        async with self._start_lock:
+            if not self._started:
+                return
+            self._started = False
+            if self.poller is not None:
+                await self.poller.stop()
+            await self.audit.stop()
+            await self.registry.close_all()
+
+    def reset_estop(self) -> None:
+        """复位急停闩锁；调用前必须由人确认现场安全。"""
+        self.gateway.reset_estop()
 
     def pause_refresh(self) -> None:
         """急停前暂停后台刷新；在途读帧仍会完成，最多等一帧。"""
@@ -169,14 +224,71 @@ def load_signals(path: Path, registry: DeviceRegistry) -> DeviceResolver:
     return DeviceResolver(config, registry)
 
 
-def load_policy(path: Path) -> PolicyConfig:
+def load_policy(path: Path, registry: DeviceRegistry | None = None) -> PolicyConfig:
+    """装载策略。给了 registry 时，装载期校验规则引用的设备/点都存在。
+
+    引用校验不能省：`deny.device` 拼一个字母，互锁**永远不命中**（fail-open）；
+    `when.device` 拼错，目标点被永久拒绝。两种都要在启动时炸，而不是现场才发现。
+    """
     if not path.exists():
+        logger.warning(
+            "策略文件不存在：%s。站点互锁/确认规则为空"
+            "（档案级量程与 min_interval 仍然生效）",
+            path,
+        )
         return PolicyConfig()
     raw = _read_yaml(path)
     try:
-        return PolicyConfig.model_validate(raw)
+        config = PolicyConfig.model_validate(raw)
     except Exception as exc:
         raise PolicyConfigError(f"{path.name} 策略非法: {exc}") from exc
+    if registry is not None:
+        validate_policy(config, registry)
+    return config
+
+
+def _check_device(registry: DeviceRegistry, device_id: str, rule_id: str) -> None:
+    if device_id not in registry:
+        known = "、".join(registry.ids()) or "（无）"
+        raise PolicyConfigError(
+            f"策略规则 {rule_id!r} 引用了不存在的设备 {device_id!r}；已注册: {known}"
+        )
+
+
+def _check_point(registry: DeviceRegistry, device_id: str, point: str, rule_id: str) -> None:
+    try:
+        registry.get(device_id).spec(point)
+    except ProfileError as exc:
+        raise PolicyConfigError(f"策略规则 {rule_id!r} 引用了不存在的点: {exc}") from None
+
+
+def _check_scope(rule: ScopedRule, registry: DeviceRegistry) -> None:
+    """校验 `device` / `points`。device 为空时，point 至少要存在于某台设备。"""
+    if rule.device is not None:
+        _check_device(registry, rule.device, rule.id)
+        for point in rule.points:
+            _check_point(registry, rule.device, point, rule.id)
+        return
+    for point in rule.points:
+        if not any(point in device.profile.points for device in registry.all()):
+            raise PolicyConfigError(
+                f"策略规则 {rule.id!r} 引用的点 {point!r} 不存在于任何设备"
+            )
+
+
+def validate_policy(config: PolicyConfig, registry: DeviceRegistry) -> None:
+    """装载期校验每条规则引用的设备与点。"""
+    for rule in config.rules:
+        if isinstance(rule, InterlockRule):
+            _check_device(registry, rule.when.device, rule.id)
+            _check_point(registry, rule.when.device, rule.when.point, rule.id)
+            _check_device(registry, rule.deny.device, rule.id)
+            for point in rule.deny.points:
+                _check_point(registry, rule.deny.device, point, rule.id)
+        elif isinstance(rule, ScopedRule):
+            _check_scope(rule, registry)
+        elif isinstance(rule, RuleBase):  # pragma: no cover - 当前类型已穷尽
+            raise PolicyConfigError(f"未知策略规则类型: {type(rule).__name__}")
 
 
 def load_scenes(path: Path) -> SceneConfig:
@@ -228,6 +340,21 @@ def default_transport_factory(config: TransportConfig) -> Transport:
 # --------------------------------------------------------------------------- #
 
 
+def _confirm_secret() -> bytes | None:
+    """读取跨进程确认密钥。弱密钥直接拒绝：拿到一个已签发 token 的人
+    可以用短密钥离线爆破，伪造任意 `设备|点|值` 的确认 token。"""
+    secret_text = os.environ.get(CONFIRM_SECRET_ENV)
+    if not secret_text:
+        return None
+    secret = secret_text.encode("utf-8")
+    if len(secret) < MIN_CONFIRM_SECRET_BYTES:
+        raise SettingsError(
+            f"{CONFIRM_SECRET_ENV} 至少需要 {MIN_CONFIRM_SECRET_BYTES} 字节，"
+            f"当前 {len(secret)} 字节；弱密钥可被离线爆破"
+        )
+    return secret
+
+
 def default_skills() -> list[Skill[Any]]:
     return [
         ListDevicesSkill(),
@@ -250,19 +377,16 @@ def build_runtime(
     """从配置目录装配一套运行时。**不连接设备**——调用方负责 `await rt.start()`。"""
     root = Path(config_dir)
     profiles = load_devices(root / DEVICES_DIRNAME)
-    policy_config = load_policy(root / POLICY_FILENAME)
     runtime_settings = settings if settings is not None else load_runtime_settings(root)
 
+    # 设备先于策略：策略规则引用的设备/点要在装载期拿 registry 校验。
     registry = DeviceRegistry.build(profiles, factory or default_transport_factory)
+    policy_config = load_policy(root / POLICY_FILENAME, registry)
     resolver = load_signals(root / SIGNALS_FILENAME, registry)
     scenes = load_scenes(root / SCENES_FILENAME)
     validate_scenes(scenes, resolver)
-    secret_text = os.environ.get(CONFIRM_SECRET_ENV)
-    policy = PolicyEngine(
-        policy_config,
-        registry,
-        secret=secret_text.encode("utf-8") if secret_text else None,
-    )
+    secret = _confirm_secret()
+    policy = PolicyEngine(policy_config, registry, secret=secret)
     shadow = ShadowState()
 
     audit_settings = runtime_settings.audit

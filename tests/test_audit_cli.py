@@ -229,6 +229,39 @@ def test_file_reads_what_sink_wrote(tmp_path, capsys) -> None:
     assert payload["verified"] is True
 
 
+def test_default_query_merges_rotation_shards(tmp_path, monkeypatch, capsys) -> None:
+    """默认查询（不给 --file）必须把轮转分片一起读出来。
+
+    Windows 上 rename 失败切分片后，活动文件停在旧内容；只读活动文件会让
+    最新记录看起来"消失"。
+    """
+    base = tmp_path / "audit.jsonl"
+    write_records(base, [make_record(0)])
+    write_records(tmp_path / "audit-20261210-120000-0001.jsonl", [make_record(1)])
+    monkeypatch.setattr(cli, "_default_audit_path", lambda config: base)
+
+    code = cli.main(["audit"])
+
+    assert code == 0
+    assert [record["command_id"] for record in stdout_records(capsys.readouterr().out)] == [
+        "cmd-0",
+        "cmd-1",
+    ]
+
+
+def test_default_query_reads_shards_when_base_is_gone(tmp_path, monkeypatch, capsys) -> None:
+    base = tmp_path / "audit.jsonl"
+    write_records(tmp_path / "audit-20261210-120000-0001.jsonl", [make_record(0)])
+    monkeypatch.setattr(cli, "_default_audit_path", lambda config: base)
+
+    code = cli.main(["audit"])
+
+    assert code == 0
+    assert [
+        record["command_id"] for record in stdout_records(capsys.readouterr().out)
+    ] == ["cmd-0"]
+
+
 def test_read_jsonl_normalizes_naive_timestamp(tmp_path) -> None:
     path = tmp_path / "audit.jsonl"
     payload = json.loads(make_record(0).to_jsonl())

@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import sys
 from datetime import UTC, datetime
@@ -35,11 +36,17 @@ from switchboard.models import (
     DeviceCommand,
     PointKind,
     PointValue,
+    Quality,
     ReceiptStatus,
     RiskLevel,
 )
-from switchboard.policy.audit import AuditRecord, read_jsonl
-from switchboard.settings import load_llm_config
+from switchboard.policy.audit import (
+    AuditRecord,
+    audit_files,
+    read_audit_log,
+    read_jsonl,
+)
+from switchboard.settings import load_llm_config, load_runtime_settings
 from switchboard.skills.base import SkillContext
 from switchboard.skills.builtin.scene import SetSceneArgs, SetSceneSkill
 
@@ -193,9 +200,9 @@ async def _dispatch(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------- #
 
 
-async def _prepare(args: argparse.Namespace) -> Runtime:
+async def _prepare(args: argparse.Namespace, *, prewarm: bool = True) -> Runtime:
     rt = build_runtime(args.config, verify_readback=not args.no_verify)
-    results = await rt.start()
+    results = await rt.start(prewarm=prewarm)
     for device_id, error in results.items():
         if error:
             print(f"[warn] {device_id} 连接失败：{error}", file=sys.stderr)
@@ -219,6 +226,8 @@ async def _read(args: argparse.Namespace) -> int:
     reading = await rt.gateway.read(args.device, args.point)
     unit = f" {reading.unit}" if reading.unit else ""
     print(f"{reading.device_id}.{reading.point} = {reading.value}{unit}  [{reading.quality}]")
+    if reading.error:
+        print(f"  读取失败：{reading.error}")
     if args.raw:
         device = rt.registry.get(args.device)
         spec = device.spec(args.point)
@@ -229,7 +238,8 @@ async def _read(args: argparse.Namespace) -> int:
             f"read_at={reading.read_at.isoformat()}"
         )
     await rt.stop()
-    return 0
+    # 设备离线/地址错/传感器越界都要非零退出：巡检脚本不能把失败当成功。
+    return 0 if reading.quality is Quality.GOOD else 1
 
 
 async def _set(args: argparse.Namespace) -> int:
@@ -257,8 +267,13 @@ async def _set(args: argparse.Namespace) -> int:
 
 
 async def _stop(args: argparse.Namespace) -> int:
-    rt = await _prepare(args)
-    rt.pause_refresh()
+    # 急停不做全量预热、不起后台轮询，也**不允许**跳过回读：
+    # 总线慢或设备离线时，预热能让第一条断开命令等几十秒。
+    rt = build_runtime(args.config, verify_readback=True)
+    results = await rt.start(prewarm=False)
+    for device_id, error in results.items():
+        if error:
+            print(f"[warn] {device_id} 连接失败：{error}", file=sys.stderr)
     receipts = await rt.gateway.emergency_stop(device_id=args.device, actor="cli-estop")
     if not receipts:
         print("没有可断开的开关点。")
@@ -293,18 +308,33 @@ async def _audit(args: argparse.Namespace) -> int:
     problems: list[str] = []
     degraded = False
     degraded_reason = ""
-    if args.file:
+    source = args.file
+    #: 显式 --file 只读那一个文件；默认路径要把轮转分片一起读进来，
+    #: 否则 Windows 上 rename 失败切分片之后，最新记录会"消失"。
+    explicit_source = bool(source)
+    if not source:
+        # 不给 --file 时默认读 runtime.yaml 配置的审计文件；
+        # 每个 CLI 进程都是新内存，只查内存永远是空的。
+        configured = _default_audit_path(args.config)
+        # 活动文件可能不存在（被清理/只留下轮转分片），分片同样算有历史。
+        if audit_files(configured):
+            source = str(configured)
+    if source:
         try:
-            records, problems = read_jsonl(args.file)
+            if explicit_source:
+                records, problems = read_jsonl(source)
+            else:
+                records, problems = read_audit_log(source)
         except OSError as exc:
-            print(f"无法读取审计文件 {args.file}：{exc}", file=sys.stderr)
+            print(f"无法读取审计文件 {source}：{exc}", file=sys.stderr)
             return 1
     else:
         rt = await _prepare(args)
-        records = list(rt.audit)
+        records = rt.audit.since(since) if since is not None else list(rt.audit)
         degraded = rt.audit.degraded
         degraded_reason = rt.audit.last_error
         await rt.stop()
+    args.file = source
 
     for problem in problems:
         print(f"[warn] {args.file} {problem}", file=sys.stderr)
@@ -453,8 +483,14 @@ async def _selftest(args: argparse.Namespace) -> int:
         f"{len(stops)} 个回路，relay_3={after.value}",
     )
 
-    # 8. 审计完整性（含场景的 3 条）
+    # 8. 审计完整性（含场景的 3 条）与落盘健康
     check("审计记录完整", len(rt.audit) >= 9, f"{len(rt.audit)} 条记录")
+    # 只数内存条数会在磁盘满/目录不可写时给出虚假的全绿结论。
+    check(
+        "审计未降级",
+        not rt.audit.degraded,
+        rt.audit.last_error or "ok",
+    )
 
     await rt.stop()
 
@@ -502,7 +538,9 @@ async def _chat(args: argparse.Namespace) -> int:
     try:
         while True:
             try:
-                line = input("> ").strip()
+                # 不要直接在事件循环里阻塞 input()：poll 模式的后台刷新与审计
+                # writer 会在用户思考期间全部停摆。
+                line = (await asyncio.to_thread(input, "> ")).strip()
             except EOFError:
                 break
             if not line:
@@ -515,10 +553,39 @@ async def _chat(args: argparse.Namespace) -> int:
                 print(f"[error] {type(exc).__name__}: {exc}")
                 continue
             print(reply)
+            await _chat_pending(session, rt)
     finally:
         await session.aclose()
         await rt.stop()
     return 0
+
+
+async def _chat_pending(session: AgentSession, rt: Runtime) -> None:
+    """把本轮产生的待确认操作摆给用户，而不是静默丢掉 token。"""
+    pending = session.pending_confirmations
+    if not pending:
+        return
+    print("以下操作需要人工确认：")
+    for item in pending:
+        command = item.command
+        print(
+            f"  {command.device_id}.{command.point} → {command.value!r}"
+            f"（{item.reason or item.rule_id or '策略要求'}）"
+        )
+    try:
+        answer = (await asyncio.to_thread(input, "确认执行？[y/N] ")).strip().lower()
+    except EOFError:
+        answer = ""
+    if answer in {"y", "yes", "是"}:
+        for item in pending:
+            receipt = await rt.gateway.confirm(item.command, item.token)
+            _print_receipt(receipt)
+    else:
+        print(
+            "已跳过。token 只在本进程有效；跨进程确认请在同一 "
+            f"{CONFIRM_SECRET_ENV} 下用 set --confirm 重试。"
+        )
+    session.clear_pending()
 
 
 async def _models(args: argparse.Namespace) -> int:
@@ -581,9 +648,21 @@ def _parse_value(raw: str, spec: PointSpec) -> PointValue:
         raise ProfileError(f"无法把 {raw!r} 解析为开关值（on / off）")
     try:
         text = raw.strip()
-        return int(text) if text.lstrip("-").isdigit() else float(text)
+        value = int(text) if text.lstrip("-").isdigit() else float(text)
     except ValueError:
         raise ProfileError(f"无法把 {raw!r} 解析为数值") from None
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ProfileError(f"无法把 {raw!r} 解析为有限数值（NaN/Inf 不能写入设备）")
+    return value
+
+
+def _default_audit_path(config_dir: str) -> Path:
+    """按 `runtime.yaml` 的 `audit.path` 解析审计文件位置（与 build_runtime 一致）。"""
+    settings = load_runtime_settings(config_dir)
+    path = Path(settings.audit.path)
+    if not path.is_absolute():
+        path = Path(config_dir).resolve().parent / path
+    return path
 
 
 def _parse_since(raw: str) -> datetime:

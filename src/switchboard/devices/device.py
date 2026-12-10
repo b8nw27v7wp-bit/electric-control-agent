@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import time
+
 from switchboard.devices.profile import DeviceProfile, PointSpec
 from switchboard.errors import ProfileError, TransportError
 from switchboard.models import PointReading, PointValue, Quality, utcnow
@@ -64,13 +66,18 @@ class Device:
             value=value,
             unit=spec.unit,
             read_at=utcnow(),
+            read_mono=time.monotonic(),
             quality=quality,
             raw=list(words),
         )
 
-    async def write_point(self, point: str, value: PointValue) -> None:
-        """下发一次写入。不做回读——回读是 gateway 的责任。
+    async def _write_point(self, point: str, value: PointValue) -> None:
+        """下发一次写入。**只允许 CommandGateway 调用**（唯一写入口）。
 
+        命名带下划线是刻意的：SkillContext / DeviceView 都不暴露它，
+        新增 Skill 拿不到绕过策略与审计的写方法。
+
+        不做回读——回读是 gateway 的责任。
         `value` 越界抛 `ProfileError`，且**不会**产生任何总线流量。
         """
         spec = self.spec(point)

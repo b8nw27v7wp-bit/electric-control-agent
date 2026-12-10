@@ -52,6 +52,20 @@ async def test_range_rejected_before_any_bus_traffic() -> None:
     assert factory.created[0].write_log == [], "越界值不应该产生任何总线写入"
 
 
+async def test_static_denies_readonly_unknown_and_wrong_type() -> None:
+    gateway, registry, factory = make_rig()
+    await registry.connect_all()
+
+    readonly = await gateway.write(command("gate", True))
+    unknown = await gateway.write(command("nope", True))
+    wrong_type = await gateway.write(command("r1", 1))
+
+    for receipt in (readonly, unknown, wrong_type):
+        assert receipt.status is ReceiptStatus.REJECTED
+        assert receipt.decision is not None and receipt.decision.rule_id == "static"
+    assert factory.created[0].write_log == [], "静态拒绝不能产生任何总线流量"
+
+
 async def test_verify_mismatch_detected() -> None:
     gateway, registry, factory = make_rig()
     await registry.connect_all()
@@ -64,6 +78,7 @@ async def test_verify_mismatch_detected() -> None:
     assert "回读不一致" in receipt.detail
     assert "设备可能未执行" in receipt.detail
     assert receipt.warning == "", "独占设备上的不一致是故障，不是告警"
+    assert factory.created[0].write_log, "必须证明写命令真的下发过（而不是被系统拦住）"
 
 
 async def test_non_exclusive_mismatch_is_warning_not_fault() -> None:

@@ -62,13 +62,15 @@ def test_soak_reports_no_task_leak_and_rotates_audit(tmp_path) -> None:
             "--config",
             str(config_dir),
             "--duration",
-            "2",
+            "3",
             "--poll-interval",
             "0.1",
             "--sample-every",
             "0.5",
+            # 必须慢于档案 min_interval(500ms)：REJECTED 现在也算失败。
+            # 3 秒内约 4 次写入，足以跨过 1 KiB 的轮转阈值。
             "--write-every",
-            "0.25",
+            "0.6",
             "--write-target",
             "relay_board_1.relay_8",
             "--audit-path",
@@ -113,7 +115,7 @@ def test_audit_export_matches_current_file(tmp_path) -> None:
             "--sample-every",
             "0.5",
             "--write-every",
-            "0.5",
+            "0.75",
             "--write-target",
             "relay_board_1.relay_8",
             "--audit-path",
@@ -148,6 +150,39 @@ def test_audit_export_matches_current_file(tmp_path) -> None:
     ]
     assert export_lines == current_lines
     assert all(json.loads(line)["command_id"] for line in export_lines)
+
+
+def test_cli_read_exits_nonzero_on_read_failure(tmp_path) -> None:
+    """读失败不能以退出码 0 结束（P3-5）。"""
+    config_dir = tmp_path / "config"
+    devices = config_dir / "devices"
+    devices.mkdir(parents=True)
+    (config_dir / "runtime.yaml").write_text(
+        "state_refresh:\n  mode: pull\naudit:\n  enabled: false\n", encoding="utf-8"
+    )
+    (devices / "dead.yaml").write_text(
+        """
+id: dead
+transport:
+  kind: modbus_tcp
+  host: 127.0.0.1
+  port: 1
+  unit_id: 1
+  timeout_s: 0.2
+  retries: 0
+points:
+  relay: {kind: coil, address: 0, dtype: bool, writable: false}
+""",
+        encoding="utf-8",
+    )
+
+    proc = run(
+        ["-m", "switchboard.cli", "read", "--config", str(config_dir), "dead", "relay"]
+    )
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[error]" in proc.stdout
+    assert "读取失败" in proc.stdout
 
 
 def test_cli_estop_opens_every_writable_output(tmp_path) -> None:

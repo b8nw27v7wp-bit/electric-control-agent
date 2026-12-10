@@ -11,6 +11,14 @@ from switchboard.errors import ProfileError, TransportError
 from switchboard.transport.base import Seedable, TransportFactory
 
 
+def _bind_layout(device: Device) -> None:
+    """把档案点表登记进可寻址的 mock 传输层，让越界地址像真设备一样报错。"""
+    if not isinstance(device.transport, Seedable):
+        return
+    for spec in device.profile.points.values():
+        device.transport.define_span(spec.kind, spec.address, spec.register_count)
+
+
 def _apply_initial(device: Device) -> None:
     """把档案里的 `transport.initial` 预置进可 seeding 的传输层。"""
     initial = device.profile.transport.initial
@@ -43,6 +51,7 @@ class DeviceRegistry:
             if device_id != profile.id:
                 raise ProfileError(f"注册键 {device_id} 与档案 id {profile.id} 不一致")
             device = Device(profile, factory(profile.transport))
+            _bind_layout(device)
             _apply_initial(device)
             devices[device_id] = device
         return cls(devices)
@@ -94,5 +103,8 @@ class DeviceRegistry:
 
     # -- 描述 -------------------------------------------------------------- #
 
-    def describe(self) -> str:
-        return "\n\n".join(d.profile.describe() for d in self.all())
+    def describe(self, *, include_transport: bool = True) -> str:
+        """设备清单。进 LLM 上下文时用 `include_transport=False`，不要泄露地址。"""
+        return "\n\n".join(
+            d.profile.describe(include_transport=include_transport) for d in self.all()
+        )

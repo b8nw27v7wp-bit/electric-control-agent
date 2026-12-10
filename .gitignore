@@ -9,6 +9,9 @@ venv/
 .ruff_cache/
 .pytest_cache/
 
+# 工具本地状态（Claude 启动器与 worktree，含各自 .venv）
+.claude/
+
 # 运行期产物
 *.log
 audit/*.jsonl

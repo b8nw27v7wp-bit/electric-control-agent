@@ -3,7 +3,21 @@
 # 注意：这里的范围与档案里的 min_value/max_value 取交集。
 # 两处都写是刻意的——档案描述设备能力，策略描述现场许可，二者可能不同。
 
-confirm_threshold: high     # 高风险操作需要二次确认
+# 确认语义（默认配置）：
+# - 全局 `confirm_threshold: high`：只有 HIGH 风险操作（CLI `--risk high`、
+#   脚本显式声明、以后新增的高风险 Skill）才命中全局阈值。
+# - 暴露给模型的 Skill 自带风险是 LOW（开关/调光）或 MEDIUM（场景），
+#   单靠全局阈值**不会**触发确认——所以默认配置必须有一条 scoped
+#   `require_confirm`（下面的 CF-pump），二次确认在 agent 路径上才真正可达。
+# - `risk_at_least: low` 表示模型发起的普通开关（LOW）也会命中；
+#   `medium` 只影响场景（MEDIUM）与更高风险操作。
+# - 想让整个场景都确认：把相关点加进 `points`，或把 `SetSceneSkill.risk`
+#   提到 HIGH（会同时改变 Web 场景按钮的行为）。
+# - 高风险操作写入后仍要回读；确认只解除"需要确认"这一条规则，
+#   其余规则（互锁/量程/设备状态）在确认时按**当前**状态重新判定。
+# - CLI 跨进程完成确认要设置 `SWITCHBOARD_CONFIRM_SECRET`（token 签名密钥）；
+#   Web 的确认在同一进程内完成，不需要。
+confirm_threshold: high
 max_points_per_command: 12  # 单次操作最多影响多少个点
 confirm_ttl_s: 120
 
@@ -37,8 +51,24 @@ rules:
       [relay_1, relay_2, relay_3, relay_4, relay_5, relay_6, relay_7, relay_8]
     seconds: 0.5
 
-  # 高风险操作统一要求确认。
-  - id: CF-high
+  # 水泵是高后果回路：任何来源的启停都要求人工确认。
+  # 这是默认配置下**实际生效**的确认规则，用来保证 /api/confirm 与
+  # CLI --confirm 在 agent 路径上可达（不是示例，不要当成注释）。
+  # 注意它与全局阈值是"先到先短路"的关系：全局阈值只拦 HIGH，
+  # LOW/MEDIUM 操作会走到这里。
+  - id: CF-pump
     type: require_confirm
-    risk_at_least: high
-    reason: 高风险操作需要二次确认
+    device: relay_board_1
+    points: [relay_7]
+    risk_at_least: low
+    reason: 水泵回路需要人工确认
+
+  # 示例：厨房插座 / 工作间插座在场景（MEDIUM）中要求确认。
+  # 取消注释即可生效；只影响 MEDIUM 及以上的操作（开关的 LOW 不受影响）。
+  #
+  # - id: CF-sockets
+  #   type: require_confirm
+  #   device: relay_board_1
+  #   points: [relay_4, relay_5]
+  #   risk_at_least: medium
+  #   reason: 插座回路需要人工确认

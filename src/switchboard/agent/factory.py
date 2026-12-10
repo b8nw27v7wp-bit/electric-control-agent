@@ -32,6 +32,7 @@ def _build_one(spec: ProviderConfig, model: str) -> LLMClient:
             model=model,
             effort=spec.effort,
             max_tokens=spec.max_tokens,
+            timeout_s=spec.timeout_s,
         )
     if spec.kind == "openai_compat":
         return OpenAICompatLLM(

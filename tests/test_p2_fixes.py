@@ -65,7 +65,7 @@ def _cmd() -> DeviceCommand:
 
 def test_confirm_secret_is_shared_across_processes(monkeypatch) -> None:
     """设置同一密钥后，一个进程签发的 token 另一个进程能校验。"""
-    monkeypatch.setenv(CONFIRM_SECRET_ENV, "shared-secret")
+    monkeypatch.setenv(CONFIRM_SECRET_ENV, "shared-secret-0123456789abcdefghij")
     first, second = _runtime(), _runtime()
     cmd = _cmd()
 
@@ -341,7 +341,10 @@ async def test_write_keeps_readback_quality(monkeypatch) -> None:
 
     receipt = await gateway.write(command("r1", True))
 
-    assert receipt.status is ReceiptStatus.APPLIED
+    # P3-13：ERROR 质量的回读不是"写成功"的证据。
+    assert receipt.status is ReceiptStatus.UNVERIFIED
+    assert receipt.ok is False
+    assert receipt.verified is None
     reading = gateway.shadow.get("board", "r1")
     assert reading is not None
     assert reading.quality is Quality.ERROR, "回读带回的 error 质量不能被无条件改回 good"

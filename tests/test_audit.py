@@ -115,7 +115,8 @@ async def test_sink_flushes_queue_on_stop(tmp_path) -> None:
 
 async def test_rotation_keeps_old_file_and_starts_new_one(tmp_path) -> None:
     path = tmp_path / "audit.jsonl"
-    sink = JsonlSink(path, rotate_bytes=1024)
+    # keep 足够大：本用例只验证"轮转不丢记录"，不验证按数量清理。
+    sink = JsonlSink(path, rotate_bytes=1024, keep=100)
     gateway, registry, _ = make_rig(audit=AuditLog(sink=sink))
     await registry.connect_all()
     await sink.start()

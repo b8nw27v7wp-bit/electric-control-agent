@@ -6,12 +6,13 @@
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime, timedelta
 from enum import IntEnum, StrEnum
 from typing import Any, Final
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 #: 设备点的工程值。bool 用于位点，int/float 用于寄存器点。
 PointValue = bool | int | float
@@ -23,6 +24,18 @@ def utcnow() -> datetime:
 
 def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid4().hex[:12]}"
+
+
+def finite_or_none(value: PointValue | None) -> PointValue | None:
+    """JSON 安全化：NaN/Inf 不能进入响应或审计 JSON。
+
+    严格 JSON（`allow_nan=False`）遇到 NaN 会直接抛错；而 Python 的
+    `json.dumps` 会写出非法字面量 `NaN`。两者都不可接受——读数不可信时
+    用 `None` 表示"没有可用数值"，quality/detail 负责说明原因。
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
 
 
 # --------------------------------------------------------------------------- #
@@ -129,8 +142,19 @@ class PointReading(BaseModel):
     value: PointValue
     unit: str | None = None
     read_at: datetime = Field(default_factory=utcnow)
+    #: 单调时钟读数时刻（`time.monotonic()`），只在本进程内使用，不序列化。
+    #: 陈旧判定用它：墙钟（`read_at`）会被 NTP 步进/VM 快照恢复拉回过去或未来，
+    #: 让旧读数看起来"刚刚读到"或"永远新鲜"。`read_at` 仍然是给人/审计看的时间。
+    read_mono: float | None = Field(default=None, exclude=True)
     quality: Quality = Quality.GOOD
     raw: list[int] | None = Field(default=None, description="原始寄存器字，排查用")
+    error: str | None = Field(
+        default=None,
+        description=(
+            "quality=error 时的异常类型名（如 ProtocolError）。后台刷新据此区分"
+            "点级确定性错误（不整设备退避）与链路级错误"
+        ),
+    )
 
     def age(self, now: datetime | None = None) -> timedelta:
         return (now or utcnow()) - self.read_at
@@ -149,9 +173,14 @@ class DeviceCommand(BaseModel):
 
     这是 agent → 硬件的**唯一**表达形式。构造后不可变：
     命令在流水线上被改写会让审计日志和确认 token 失去意义。
+
+    **急停不是命令的属性。** 跳过互锁/频率/确认是一种授权，不是数据；
+    把它放在命令里，任何能构造 `DeviceCommand` 的代码都能伪造。
+    急停路径由 `CommandGateway.emergency_stop()` 内部标记（`PolicyContext.
+    emergency`），Skill 与第三方代码无法通过这个模型获得它。
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     command_id: str = Field(default_factory=lambda: new_id("cmd"))
     device_id: str
@@ -160,7 +189,18 @@ class DeviceCommand(BaseModel):
     actor: str = Field(description="谁发起的，如 agent:session-7f2a / cli / estop")
     reason: str = Field(default="", description="人类可读的操作理由，进审计日志")
     requested_at: datetime = Field(default_factory=utcnow)
-    emergency: bool = Field(default=False, description="急停路径，跳过互锁/频率/确认")
+
+    @field_validator("value")
+    @classmethod
+    def _finite_value(cls, value: PointValue) -> PointValue:
+        """NaN/Inf 不是可下发的工程值。
+
+        让它进入编码层会在整数点变成 `ValueError`、在 float32 点被原样写进
+        寄存器（`0x7FC00000`），两种结果都不可接受。在构造期拒绝。
+        """
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(f"value 必须是有限数值，收到 {value!r}")
+        return value
 
     def fingerprint(self) -> str:
         """确认 token 的绑定内容。设备、点、值任一变化则 token 失效。"""
@@ -243,6 +283,10 @@ class CommandReceipt(BaseModel):
         default=True,
         description="审计是否被落盘端接受；False 表示已降级（内存记录仍在）",
     )
+    emergency: bool = Field(
+        default=False,
+        description="是否急停路径；只由 gateway 内部设置，用于审计区分",
+    )
 
     @property
     def ok(self) -> bool:
@@ -304,7 +348,7 @@ class SceneStep(BaseModel):
     字段用 `state` 而不是 `on`：YAML 1.1 会把裸 `on` 解析成布尔键。
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     signal: str
     state: bool | None = None
@@ -320,7 +364,7 @@ class SceneStep(BaseModel):
 
 
 class Scene(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     label: str = ""
     description: str = ""
@@ -330,7 +374,7 @@ class Scene(BaseModel):
 class SceneConfig(BaseModel):
     """`config/scenes.yaml` 的模型。缺文件时为空。"""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     scenes: dict[str, Scene] = Field(default_factory=dict)
 

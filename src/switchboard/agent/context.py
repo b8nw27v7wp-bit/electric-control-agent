@@ -51,7 +51,8 @@ def build_system_prompt(
     sections = [
         _ROLE,
         _RULES,
-        "## 可用设备\n" + registry.describe(),
+        # 不把主机地址/端口/串口号送进第三方模型上下文。
+        "## 可用设备\n" + registry.describe(include_transport=False),
         "## 可用信号\n" + resolver.catalog(),
         "## 可用技能\n" + skills.catalog(),
         "## 当前状态\n" + shadow.describe(stale_after),

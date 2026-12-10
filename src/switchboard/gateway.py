@@ -7,18 +7,40 @@
 任何一层被省略的"捷径"都是事故伏笔。特别是回读：
 工业现场最常见的事故形态是"命令发出去了，设备没动"，
 而不是"命令发不出去"。
+
+并发与急停
+----------
+
+判定、下发、回读三步在**同一把全局写锁**内完成：两个并发场景不会都拿旧快照
+通过 `min_interval`，也不会交错写同一批点。
+
+只加锁不够——若急停排在普通批次后面，普通批次仍会在急停之后执行。所以急停
+同时推进一个**代次**（epoch）并置上**停机闩锁**（halted）：
+
+- 普通批次在锁内快照代次，并在每个点下发前复核；代次变化即中止剩余命令；
+- `halted` 未复位前，普通写入与确认一律拒绝；
+- 急停自行调用内部 `_write_many(..., emergency=True)`，不受闩锁与代次中止影响。
+  `emergency` 不是 `DeviceCommand` 的字段：它是 gateway 内部的授权，
+  Skill/第三方代码无法通过构造命令伪造急停路径。
+
+这样"急停已执行"之后不会再有普通写入落到硬件上，除非显式 `reset_estop()`。
 """
 
 from __future__ import annotations
 
+import asyncio
+import math
+import time
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
 from switchboard.devices.device import Device
+from switchboard.devices.profile import PointSpec
 from switchboard.devices.registry import DeviceRegistry
-from switchboard.errors import ProfileError, TransportError
+from switchboard.errors import ProfileError, TransportError, TransportTimeout
 from switchboard.models import (
     CommandReceipt,
+    DataType,
     DeviceCommand,
     PointReading,
     PointValue,
@@ -35,16 +57,27 @@ from switchboard.state.shadow import ShadowState
 
 PointKey = tuple[str, str]
 
+#: 已用 token 在过期后仍保留多久。与 verify_token 的过期边界一起，
+#: 堵住"过期时刻刚过、used 表已清理、签名仍有效"的重放窗口。
+_USED_TOKEN_GRACE_S = 300.0
 
-def _values_match(spec_scale: float, expected: PointValue, actual: PointValue) -> bool:
+
+def _values_match(spec: PointSpec, expected: PointValue, actual: PointValue) -> bool:
     """回读比对。
 
-    浮点与缩放会引入量化误差，所以按量级容差比较，不做精确相等。
+    整型经过量化步长（scale），用半个 LSB 作容差；float32 没有量化步长，
+    半个 scale 的容差会把明显错误的读数当成成功，因此用相对容差。
+    非有限值永远不算匹配。
     """
     if isinstance(expected, bool) or isinstance(actual, bool):
         return bool(expected) == bool(actual)
-    tolerance = max(abs(spec_scale) * 0.51, 1e-6)
-    return abs(float(expected) - float(actual)) <= tolerance
+    exp, act = float(expected), float(actual)
+    if not (math.isfinite(exp) and math.isfinite(act)):
+        return False
+    if spec.dtype is DataType.FLOAT32:
+        return math.isclose(exp, act, rel_tol=1e-6, abs_tol=1e-9)
+    tolerance = max(abs(spec.scale) * 0.51, 1e-6)
+    return abs(exp - act) <= tolerance
 
 
 class CommandGateway:
@@ -63,8 +96,17 @@ class CommandGateway:
         # 注意用 is None 判断：AuditLog 定义了 __len__，空实例是 falsy
         self._audit = audit if audit is not None else AuditLog()
         self._verify_readback = verify_readback
-        self._last_writes: dict[PointKey, datetime] = {}
+        #: 变位时刻用单调时钟秒：墙钟回拨不能让刚发生的写入绕过 min_interval。
+        self._last_writes: dict[PointKey, float] = {}
         self._used_tokens: dict[str, float] = {}
+        #: 覆盖"判定 → 下发 → 回读"的全局写锁。读（轮询）不参与。
+        self._write_lock = asyncio.Lock()
+        #: 急停代次。急停递增；批次在锁内快照并在每个点前复核。
+        self._estop_epoch = 0
+        #: 停机闩锁。为 True 时普通写入/确认一律拒绝，直到 `reset_estop()`。
+        self._halted = False
+        #: 最近一次急停时刻。早于它签发的确认 token 一律作废。
+        self._estop_at: datetime | None = None
         self._staleness: dict[PointKey, timedelta] = {
             (device.id, spec.name): spec.stale_after
             for device in registry.all()
@@ -76,10 +118,6 @@ class CommandGateway:
     @property
     def shadow(self) -> ShadowState:
         return self._shadow
-
-    @property
-    def registry(self) -> DeviceRegistry:
-        return self._registry
 
     @property
     def policy(self) -> PolicyEngine:
@@ -94,24 +132,34 @@ class CommandGateway:
         """每个点的陈旧阈值。给上下文装配与 Web 展示用：状态永远要判陈旧再给人看。"""
         return dict(self._staleness)
 
+    @property
+    def halted(self) -> bool:
+        """急停闩锁是否生效。普通写入在复位前一律拒绝。"""
+        return self._halted
+
     async def read(self, device_id: str, point: str) -> PointReading:
         """读取一个点并刷新影子状态。
 
         总线故障**不抛错**——返回一条 `quality=ERROR` 的读数，
-        保留上一次的值以便排查。读不到和读到错值是两件事，用 quality 区分。
+        保留上一次的值与**读取时刻**以便排查（不要把旧读数伪装成刚读到）。
+        读不到和读到错值是两件事，用 quality 区分。
         """
         device = self._registry.get(device_id)
         spec = device.spec(point)  # 点位不存在是编程错误，直接抛
+        last = self._shadow.get(device_id, point)
         try:
             reading = await device.read_point(point)
-        except TransportError:
-            last = self._shadow.get(device_id, point)
+        except TransportError as exc:
             reading = PointReading(
                 device_id=device_id,
                 point=point,
                 value=last.value if last is not None else (False if spec.kind.is_bit else 0),
                 unit=spec.unit,
+                # 读失败保留上一次的读取时刻：旧值不能被伪装成"刚读到"。
+                read_at=last.read_at if last is not None else utcnow(),
+                read_mono=last.read_mono if last is not None else None,
                 quality=Quality.ERROR,
+                error=type(exc).__name__,
             )
         self._shadow.update(reading)
         return reading
@@ -120,19 +168,26 @@ class CommandGateway:
         """把所有点（或指定设备的所有点）读一遍，预热影子状态。
 
         为什么必须有：互锁是 **fail-closed** 的——读不到条件点就按"条件成立"处理。
-        如果不预热，启动后第一次写入会被所有互锁拦下，系统看起来是坏的，
+        如果不是每次都先预热，第一次写入会被所有互锁拦下，系统看起来是坏的，
         实际是在正确地拒绝在"状态未知"时动手。
 
-        串行读取。点数超过几百时应改成后台轮询 + 变更事件（见 docs/architecture.md）。
+        设备之间**并发**读取：串行会让一个慢设备把总时长拖成所有设备之和
+        （拿不到总预算的启动会一直等下去）。同一设备内部仍串行，避免抢同一条总线。
         """
         targets = (
             [self._registry.get(device_id)] if device_id is not None else self._registry.all()
         )
-        result: dict[PointKey, PointReading] = {}
-        for device in targets:
+
+        async def _one(device: Device) -> dict[PointKey, PointReading]:
+            out: dict[PointKey, PointReading] = {}
             for spec in device.profile.points.values():
-                result[(device.id, spec.name)] = await self.read(device.id, spec.name)
-        return result
+                out[(device.id, spec.name)] = await self.read(device.id, spec.name)
+            return out
+
+        merged: dict[PointKey, PointReading] = {}
+        for part in await asyncio.gather(*(_one(device) for device in targets)):
+            merged.update(part)
+        return merged
 
     # -- 写入口 ------------------------------------------------------------ #
 
@@ -143,7 +198,7 @@ class CommandGateway:
         risk: RiskLevel = RiskLevel.LOW,
     ) -> CommandReceipt:
         """单点写入。返回回执，不抛业务异常。"""
-        receipts = await self.write_many([command], risk=risk)
+        receipts = await self._write_many([command], risk=risk, emergency=False)
         return receipts[0]
 
     async def write_many(
@@ -157,39 +212,91 @@ class CommandGateway:
         整批共享同一个影子状态快照与批量规模——场景操作里
         "这批一共动 N 个点"是一个整体属性，不能逐条判断。
         执行是**串行**的：现场设备常有顺序依赖（先断负载再断主回路）。
+
+        整批判定与执行在同一把写锁内；急停代次在锁内快照，
+        每个点下发前复核——急停插进来时，剩余命令直接中止。
+
+        急停路径**不**经过本方法：`emergency` 是内部参数，只有
+        `emergency_stop()` 能置位。外部代码拿到 `DeviceCommand` 也伪造不了它。
         """
+        return await self._write_many(commands, risk=risk, emergency=False)
+
+    async def _write_many(
+        self,
+        commands: Sequence[DeviceCommand],
+        *,
+        risk: RiskLevel,
+        emergency: bool,
+    ) -> list[CommandReceipt]:
         if not commands:
             return []
 
-        ctx = PolicyContext(
-            snapshot=self._shadow.snapshot(self._staleness),
-            last_writes=dict(self._last_writes),
-            risk=risk,
-            batch_size=len(commands),
-        )
-        decisions = self._policy.evaluate_batch(commands, ctx)
-        # 同一批次里重复写同一个点时，后续命令没有独立的目标状态可判定
-        # （快照是写前的，频率检查也看不到同批前面的写入）。直接拒绝，
-        # 而不是让第二条靠共享快照绕过 min_interval。
-        seen: set[PointKey] = set()
-        final_decisions: list[PolicyDecision] = []
-        for command, decision in zip(commands, decisions, strict=True):
-            key = (command.device_id, command.point)
-            if key in seen:
-                final_decisions.append(
-                    PolicyDecision.deny(
-                        "duplicate_point",
-                        f"同一批次里重复写 {command.device_id}.{command.point}；"
-                        "一次操作对一个点只能有一个目标值",
-                    )
+        if self._halted and not emergency:
+            return [
+                self._rejected(
+                    command,
+                    "estop_latch",
+                    "急停尚未复位，拒绝普通写入；确认现场安全后执行 resume",
                 )
-                continue
-            seen.add(key)
-            final_decisions.append(decision)
-        return [
-            await self._execute(command, decision)
-            for command, decision in zip(commands, final_decisions, strict=True)
-        ]
+                for command in commands
+            ]
+
+        async with self._write_lock:
+            if self._halted and not emergency:
+                return [
+                    self._rejected(
+                        command,
+                        "estop_latch",
+                        "急停尚未复位，拒绝普通写入；确认现场安全后执行 resume",
+                    )
+                    for command in commands
+                ]
+            epoch = self._estop_epoch
+            if not emergency:
+                await self._refresh_interlock_points()
+
+            ctx = PolicyContext(
+                snapshot=self._shadow.snapshot(self._staleness),
+                last_writes=dict(self._last_writes),
+                risk=risk,
+                batch_size=len(commands),
+                emergency=emergency,
+            )
+            decisions = self._policy.evaluate_batch(commands, ctx)
+            # 同一批次里重复写同一个点时，后续命令没有独立的目标状态可判定
+            # （快照是写前的，频率检查也看不到同批前面的写入）。直接拒绝，
+            # 而不是让第二条靠共享快照绕过 min_interval。
+            seen: set[PointKey] = set()
+            final_decisions: list[PolicyDecision] = []
+            for command, decision in zip(commands, decisions, strict=True):
+                key = (command.device_id, command.point)
+                if key in seen:
+                    final_decisions.append(
+                        PolicyDecision.deny(
+                            "duplicate_point",
+                            f"同一批次里重复写 {command.device_id}.{command.point}；"
+                            "一次操作对一个点只能有一个目标值",
+                        )
+                    )
+                    continue
+                seen.add(key)
+                final_decisions.append(decision)
+
+            receipts: list[CommandReceipt] = []
+            for command, decision in zip(commands, final_decisions, strict=True):
+                if not emergency and (self._halted or self._estop_epoch != epoch):
+                    receipts.append(
+                        self._rejected(
+                            command,
+                            "estop_abort",
+                            "急停已触发，本批次剩余命令中止（未下发）",
+                        )
+                    )
+                    continue
+                receipts.append(
+                    await self._execute(command, decision, emergency=emergency)
+                )
+            return receipts
 
     async def confirm(
         self,
@@ -200,67 +307,63 @@ class CommandGateway:
 
         token 绑定 `设备|点|值|规则|过期时刻`；任一变化即失效。
         token **单次使用**：确认成功后立即作废，重放返回 rejected。
+        急停之后签发的旧 token 与停机闩锁都会让确认失败。
         """
-        self._prune_used_tokens()
-        rule_id = (
-            None
-            if token in self._used_tokens
-            else self._policy.verify_token(token, command)
-        )
-        if rule_id is None:
-            receipt = CommandReceipt(
-                command_id=command.command_id,
-                status=ReceiptStatus.REJECTED,
-                device_id=command.device_id,
-                point=command.point,
-                requested=command.value,
-                prev=self._shadow_value(command),
-                final=self._shadow_value(command),
-                decision=PolicyDecision.deny(
-                    "confirm_token", "确认 token 无效、已过期或已使用，请重新发起操作"
+        rejection = self._confirm_rejection(command, token)
+        if rejection is not None:
+            return rejection
+
+        async with self._write_lock:
+            rejection = self._confirm_rejection(command, token)
+            if rejection is not None:
+                return rejection
+
+            # 复核：确认只解除「需要二次确认」这一条，其余规则仍按**当前**状态判定。
+            # 签发 token 之后世界可能变了（总闸闭合、设备掉线、值越界），
+            # 不能拿旧判定当通行证。风险按 LOW 传入，避免复核时再次要求确认。
+            await self._refresh_interlock_points()
+            ctx = PolicyContext(
+                snapshot=self._shadow.snapshot(self._staleness),
+                last_writes=dict(self._last_writes),
+                risk=RiskLevel.LOW,
+                batch_size=1,
+            )
+            recheck = self._policy.evaluate(command, ctx)
+            if recheck.verdict is PolicyVerdict.DENY:
+                receipt = CommandReceipt(
+                    command_id=command.command_id,
+                    status=ReceiptStatus.REJECTED,
+                    device_id=command.device_id,
+                    point=command.point,
+                    requested=command.value,
+                    prev=self._shadow_value(command),
+                    final=self._shadow_value(command),
+                    decision=recheck,
+                    transport=self._transport_desc(command.device_id),
+                    detail=f"确认后复核未通过：{recheck.reason}",
+                )
+                return self._record(command, receipt)
+
+            rule_id = self._policy.verify_token(token, command) or "confirm_token"
+            self._mark_token_used(token)
+            if self._halted:
+                return self._rejected(
+                    command, "estop_latch", "急停尚未复位，确认被拒绝"
+                )
+            return await self._execute(
+                command,
+                PolicyDecision(
+                    verdict=PolicyVerdict.ALLOW,
+                    rule_id=rule_id,
+                    reason=f"已确认（{rule_id}）",
                 ),
-                detail="确认 token 校验失败",
             )
-            return self._record(command, receipt)
-
-        # 复核：确认只解除「需要二次确认」这一条，其余规则仍按**当前**状态判定。
-        # 签发 token 之后世界可能变了（总闸闭合、设备掉线、值越界），
-        # 不能拿旧判定当通行证。风险按 LOW 传入，避免复核时再次要求确认。
-        ctx = PolicyContext(
-            snapshot=self._shadow.snapshot(self._staleness),
-            last_writes=dict(self._last_writes),
-            risk=RiskLevel.LOW,
-            batch_size=1,
-        )
-        recheck = self._policy.evaluate(command, ctx)
-        if recheck.verdict is PolicyVerdict.DENY:
-            receipt = CommandReceipt(
-                command_id=command.command_id,
-                status=ReceiptStatus.REJECTED,
-                device_id=command.device_id,
-                point=command.point,
-                requested=command.value,
-                prev=self._shadow_value(command),
-                final=self._shadow_value(command),
-                decision=recheck,
-                detail=f"确认后复核未通过：{recheck.reason}",
-            )
-            return self._record(command, receipt)
-
-        self._mark_token_used(token)
-        return await self._execute(
-            command,
-            PolicyDecision(
-                verdict=PolicyVerdict.ALLOW,
-                rule_id=rule_id,
-                reason=f"已确认（{rule_id}）",
-            ),
-        )
 
     async def emergency_stop(
         self,
         *,
         device_id: str | None = None,
+        devices: Sequence[str] | None = None,
         actor: str = "estop",
         reason: str = "急停：断开全部可写开关位点",
     ) -> list[CommandReceipt]:
@@ -268,10 +371,24 @@ class CommandGateway:
 
         **确定性路径**：不经过 LLM、不排队、不要求确认。
         跳过互锁与变位频率限制；仍保留设备/点存在性与量程校验。
+
+        `device_id` 只停一台；`devices` 只停给定集合（现场验收脚本按 `--device`
+        过滤后使用）。两者都不给表示全部设备。
+
+        先置闩锁与推进代次（同步完成），再排队拿写锁：在途普通批次会在
+        下一个点前看到代次变化并中止，而急停自己的命令不受影响。
         """
-        targets = (
-            [self._registry.get(device_id)] if device_id is not None else self._registry.all()
-        )
+        self._halted = True
+        self._estop_at = utcnow()
+        self._estop_epoch += 1
+
+        if devices is not None:
+            targets = [self._registry.get(item) for item in devices]
+        elif device_id is not None:
+            targets = [self._registry.get(device_id)]
+        else:
+            targets = self._registry.all()
+
         commands = [
             DeviceCommand(
                 device_id=device.id,
@@ -279,7 +396,6 @@ class CommandGateway:
                 value=spec.emergency_safe_value,
                 actor=actor,
                 reason=reason,
-                emergency=True,
             )
             for device in targets
             for spec in device.profile.writable_points()
@@ -287,7 +403,16 @@ class CommandGateway:
         ]
         if not commands:
             return []
-        return await self.write_many(commands, risk=RiskLevel.HIGH)
+        # 急停授权只存在于这一行：外部拿不到 emergency=True 的命令。
+        return await self._write_many(commands, risk=RiskLevel.HIGH, emergency=True)
+
+    def reset_estop(self) -> None:
+        """复位急停闩锁。
+
+        只解除"拒绝普通写入"这一条；急停已经发生的事实（审计、代次、
+        旧 token 作废）不可撤销。复位前必须由人确认现场安全。
+        """
+        self._halted = False
 
     # -- 执行 -------------------------------------------------------------- #
 
@@ -295,20 +420,35 @@ class CommandGateway:
         self,
         command: DeviceCommand,
         decision: PolicyDecision,
+        *,
+        emergency: bool = False,
     ) -> CommandReceipt:
-        device = self._registry.get(command.device_id)
-        transport_desc = device.profile.transport.describe()
-        prev_value = self._shadow_value(command)
+        try:
+            device = self._registry.get(command.device_id)
+            spec = device.spec(command.point)
+            transport_desc = device.profile.transport.describe()
+        except ProfileError as exc:
+            # 未知设备/点：判定层已给出 static DENY。这里不碰总线，
+            # 也不把业务拒绝升级成异常——调用方永远拿得到回执。
+            return self._record(
+                command,
+                CommandReceipt(
+                    command_id=command.command_id,
+                    status=ReceiptStatus.REJECTED,
+                    device_id=command.device_id,
+                    point=command.point,
+                    requested=command.value,
+                    prev=self._shadow_value(command),
+                    final=self._shadow_value(command),
+                    decision=decision,
+                    transport="",
+                    detail=decision.reason or str(exc),
+                    emergency=emergency,
+                ),
+            )
 
-        # 影子状态里没有这个点时，先读一次。
-        # 审计必须能回答"改之前是什么"；读失败不阻断写入，但 prev 会留空。
-        if prev_value is None:
-            try:
-                pre = await device.read_point(command.point)
-                self._shadow.update(pre)
-                prev_value = pre.value
-            except TransportError:
-                prev_value = None
+        prev_reading = self._shadow.get(command.device_id, command.point)
+        prev_value = prev_reading.value if prev_reading is not None else None
 
         # --- 拒绝 --- #
         if decision.verdict is PolicyVerdict.DENY:
@@ -323,6 +463,7 @@ class CommandGateway:
                 decision=decision,
                 transport=transport_desc,
                 detail=decision.reason,
+                emergency=emergency,
             )
             return self._record(command, receipt)
 
@@ -339,26 +480,67 @@ class CommandGateway:
                 decision=decision,
                 transport=transport_desc,
                 detail=decision.reason,
+                emergency=emergency,
             )
             return self._record(command, receipt)
 
         # --- 放行：执行 --- #
+        # 影子状态里没有这个点时，先读一次。
+        # 审计必须能回答"改之前是什么"；读失败不阻断写入，但 prev 会留空。
+        # 急停不做这一步：它要的是尽快下发，不是补全审计上下文。
+        if prev_value is None and not emergency:
+            try:
+                pre = await device.read_point(command.point)
+                self._shadow.update(pre)
+                prev_value = pre.value
+            except TransportError:
+                prev_value = None
+
         if not device.connected:
-            receipt = self._failed(command, device, "设备未连接", decision)
-            return receipt
+            if not emergency:
+                return self._failed(command, device, "设备未连接", decision)
+            # 急停尽力下发：若连接还没建立，先补一次连接。
+            try:
+                await device.connect()
+            except TransportError as exc:
+                return self._failed(
+                    command, device, f"设备未连接: {exc}", decision, emergency=emergency
+                )
 
         try:
-            await device.write_point(command.point, command.value)
-        except (TransportError, ProfileError) as exc:
-            return self._failed(command, device, f"写入失败: {exc}", decision)
+            await device._write_point(command.point, command.value)
+        except TransportTimeout as exc:
+            # 写帧可能已经发出，只是没等到回应。这里既不能断言失败（重试可能
+            # 让物理动作执行两次），也不能断言成功。记下变位时刻以便频率保护
+            # 继续有效，并如实标成 UNVERIFIED。
+            self._last_writes[(command.device_id, command.point)] = time.monotonic()
+            receipt = CommandReceipt(
+                command_id=command.command_id,
+                status=ReceiptStatus.UNVERIFIED,
+                device_id=command.device_id,
+                point=command.point,
+                requested=command.value,
+                prev=prev_value,
+                final=None,
+                verified=None,
+                decision=decision,
+                transport=transport_desc,
+                detail=f"写入超时，设备可能未收到也可能已执行；不自动重放：{exc}",
+                emergency=emergency,
+            )
+            return self._record(command, receipt)
+        except (TransportError, ProfileError, ValueError, OverflowError) as exc:
+            return self._failed(
+                command, device, f"写入失败: {exc}", decision, emergency=emergency
+            )
 
         # 无论后续回读成败，硬件已经收到命令——先记下变位时刻
-        self._last_writes[(command.device_id, command.point)] = utcnow()
+        self._last_writes[(command.device_id, command.point)] = time.monotonic()
 
-        spec = device.spec(command.point)
         final: PointValue | None = None
         verified: bool | None = None
         readback_failed = False
+        untrusted_readback = False
         detail = ""
         warning = ""
 
@@ -367,44 +549,44 @@ class CommandGateway:
                 readback = await device.read_point(command.point)
                 self._shadow.update(readback)
                 final = readback.value
-                verified = _values_match(spec.scale, command.value, final)
-                if not verified:
-                    detail = f"回读不一致：期望 {command.value!r}，实际 {final!r}。"
-                    if device.profile.exclusive_write:
-                        detail += "设备可能未执行或存在总线干扰。"
-                    else:
-                        # 非独占设备上，另一个主站可能在本系统写完之后又写了同一个点。
-                        # 这种情况无法从回读单独区分，只能如实标成告警，不能当成设备故障。
-                        warning = (
-                            "设备标记为非独占写入，另一主站可能同时写入了该点；"
-                            "按告警处理，不判定为设备故障"
-                        )
+                if readback.quality is not Quality.GOOD:
+                    # 越界/NaN 等不可信读数不能当"写成功"的证据。
+                    untrusted_readback = True
+                    detail = (
+                        f"回读质量不可信（{readback.quality.value}），"
+                        "不能作为写入生效的证据。"
+                    )
+                else:
+                    verified = _values_match(spec, command.value, final)
+                    if not verified:
+                        detail = f"回读不一致：期望 {command.value!r}，实际 {final!r}。"
+                        if device.profile.exclusive_write:
+                            detail += "设备可能未执行或存在总线干扰。"
+                        else:
+                            # 非独占设备上，另一个主站可能在本系统写完之后又写了同一个点。
+                            # 这种情况无法从回读单独区分，只能如实标成告警，不能当成设备故障。
+                            warning = (
+                                "设备标记为非独占写入，另一主站可能同时写入了该点；"
+                                "按告警处理，不判定为设备故障"
+                            )
             except TransportError as exc:
                 final = None
                 verified = None
                 readback_failed = True
                 detail = f"写入成功但回读失败：{exc}"
         else:
-            final = command.value
-            detail = "已跳过回读校验（verify_readback=False）"
+            # 跳过回读 = 没有证据。不要拿请求值伪造一条 GOOD 影子状态：
+            # 后续互锁/策略会把虚构读数当成事实。保留原读数并标 STALE。
+            final = None
+            verified = None
+            detail = "已跳过回读校验（--no-verify）；写入是否生效未知"
+            current = self._shadow.get(command.device_id, command.point)
+            if current is not None:
+                # 保留原值，但不能继续标 GOOD：它可能是写前的读数。
+                self._shadow.update(current.with_quality(Quality.STALE))
 
-        # 推进影子状态，让下一个决策看到真实世界。
-        # 回读成功时上面已用真实读数更新过（保留其 quality）；
-        # 只有跳过回读时才需要用请求值补一条。回读失败则保持原读数，
-        # 不把一次未校验的写入伪装成 good。
-        if final is not None and not self._verify_readback:
-            self._shadow.update(
-                PointReading(
-                    device_id=command.device_id,
-                    point=command.point,
-                    value=final,
-                    unit=spec.unit,
-                    quality=Quality.GOOD,
-                )
-            )
-
-        if readback_failed:
-            # 写命令已经发出去了，但没有回读证据——既不能算 applied，
+        if readback_failed or untrusted_readback or not self._verify_readback:
+            # 写命令已经发出去了，但没有可信的回读证据——既不能算 applied，
             # 也不该算 failed。单列一个终态，让调用方/审计能区分。
             status = ReceiptStatus.UNVERIFIED
         elif verified is False:
@@ -424,18 +606,89 @@ class CommandGateway:
             transport=transport_desc,
             detail=detail,
             warning=warning,
+            emergency=emergency,
         )
         return self._record(command, receipt)
 
     # -- 辅助 -------------------------------------------------------------- #
 
+    async def _refresh_interlock_points(self) -> None:
+        """写前刷新陈旧/缺失的互锁条件点。
+
+        `state_refresh.mode=pull` 下没有后台轮询；不刷新的话，启动 `stale_after`
+        之后互锁条件点永远过期，被互锁覆盖的点会被**永久**拒绝。
+        只读缺失或过期的点，poll 模式下通常一次总线访问都不产生。
+        """
+        for device_id, point in self._policy.watch_points():
+            try:
+                device = self._registry.get(device_id)
+                spec = device.spec(point)
+            except ProfileError:  # 装载期已校验；防御装配期被替换的情况
+                continue
+            # 用影子状态的陈旧判定（单调时钟），不要拿墙钟自己算 age：
+            # 墙钟回拨会让旧读数看起来"还新鲜"，互锁随后按 stale fail-closed 拒绝，
+            # 系统就只能靠人重启恢复。
+            reading = self._shadow.aged(device_id, point, spec.stale_after)
+            if reading is None or reading.quality is not Quality.GOOD:
+                try:
+                    await self.read(device_id, point)
+                except ProfileError:
+                    # 解码层异常不应让写入直接抛出去；保持 fail-closed 语义。
+                    continue
+
+    def _confirm_rejection(
+        self, command: DeviceCommand, token: str
+    ) -> CommandReceipt | None:
+        """确认前的廉价检查（不碰总线）。返回非 None 表示拒绝。"""
+        if self._halted:
+            return self._rejected(
+                command, "estop_latch", "急停尚未复位，确认被拒绝"
+            )
+        self._prune_used_tokens()
+        if self._token_issued_before_estop(token):
+            return self._rejected(
+                command,
+                "confirm_token",
+                "该确认 token 在最近一次急停之前签发，已作废，请重新发起操作",
+            )
+        if token in self._used_tokens or self._policy.verify_token(token, command) is None:
+            return self._rejected(
+                command,
+                "confirm_token",
+                "确认 token 无效、已过期或已使用，请重新发起操作",
+            )
+        return None
+
+    def _token_issued_before_estop(self, token: str) -> bool:
+        if self._estop_at is None:
+            return False
+        parts = token.split(".")
+        if len(parts) != 3:
+            return False
+        try:
+            expires = float(parts[1])
+        except ValueError:
+            return False
+        issued = expires - self._policy.config.confirm_ttl_s
+        return issued < self._estop_at.timestamp()
+
     def _shadow_value(self, command: DeviceCommand) -> PointValue | None:
         reading = self._shadow.get(command.device_id, command.point)
         return reading.value if reading is not None else None
 
+    def _transport_desc(self, device_id: str) -> str:
+        try:
+            return self._registry.get(device_id).profile.transport.describe()
+        except ProfileError:
+            return ""
+
     def _prune_used_tokens(self) -> None:
         now = utcnow().timestamp()
-        for token in [t for t, expires in self._used_tokens.items() if expires <= now]:
+        for token in [
+            token
+            for token, expires in self._used_tokens.items()
+            if expires + _USED_TOKEN_GRACE_S <= now
+        ]:
             del self._used_tokens[token]
 
     def _mark_token_used(self, token: str) -> None:
@@ -447,12 +700,36 @@ class CommandGateway:
             expires = utcnow().timestamp() + self._policy.config.confirm_ttl_s
         self._used_tokens[token] = expires
 
+    def _rejected(
+        self,
+        command: DeviceCommand,
+        rule_id: str,
+        detail: str,
+        *,
+        decision: PolicyDecision | None = None,
+    ) -> CommandReceipt:
+        receipt = CommandReceipt(
+            command_id=command.command_id,
+            status=ReceiptStatus.REJECTED,
+            device_id=command.device_id,
+            point=command.point,
+            requested=command.value,
+            prev=self._shadow_value(command),
+            final=self._shadow_value(command),
+            decision=decision or PolicyDecision.deny(rule_id, detail),
+            transport=self._transport_desc(command.device_id),
+            detail=detail,
+        )
+        return self._record(command, receipt)
+
     def _failed(
         self,
         command: DeviceCommand,
         device: Device,
         detail: str,
         decision: PolicyDecision,
+        *,
+        emergency: bool = False,
     ) -> CommandReceipt:
         receipt = CommandReceipt(
             command_id=command.command_id,
@@ -465,6 +742,7 @@ class CommandGateway:
             decision=decision,
             transport=device.profile.transport.describe(),
             detail=detail,
+            emergency=emergency,
         )
         return self._record(command, receipt)
 

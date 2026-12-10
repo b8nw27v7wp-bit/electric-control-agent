@@ -131,6 +131,54 @@ def test_unknown_confirm_token_is_404(client: TestClient) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# 跨站 / Host 防护（P1-8）
+# --------------------------------------------------------------------------- #
+
+
+def test_cross_site_state_change_is_rejected(client: TestClient) -> None:
+    assert (
+        client.post("/api/estop", headers={"origin": "http://evil.example"}).status_code
+        == 403
+    )
+    assert (
+        client.post("/api/estop", headers={"sec-fetch-site": "cross-site"}).status_code
+        == 403
+    )
+    assert client.post("/api/scenes/home").status_code == 200, "同源 POST 不受影响"
+
+
+def test_unknown_host_is_rejected(client: TestClient) -> None:
+    """DNS rebinding：攻击者域名解析到 127.0.0.1，Host 头仍是攻击者域名。"""
+    response = client.get("/api/health", headers={"host": "evil.example"})
+
+    assert response.status_code == 400
+
+
+def test_same_origin_estop_sets_latch(client: TestClient) -> None:
+    body = client.post(
+        "/api/estop", headers={"origin": "http://127.0.0.1:8080"}
+    ).json()
+
+    assert body["halted"] is True
+    assert client.post("/api/resume").json()["halted"] is False
+
+
+def test_token_is_enforced_on_loopback_when_configured(monkeypatch) -> None:
+    """配了 token 就必须校验，不能因为绑定地址是回环而跳过（P1-8）。"""
+    monkeypatch.setenv("SWITCHBOARD_TOKEN", "s3cret")
+    app = create_app(make_runtime(), LLMConfig())
+
+    with TestClient(app) as client:
+        assert client.get("/api/health").status_code == 401
+        assert (
+            client.get(
+                "/api/health", headers={"authorization": "Bearer s3cret"}
+            ).status_code
+            == 200
+        )
+
+
+# --------------------------------------------------------------------------- #
 # 虚拟设备控制
 # --------------------------------------------------------------------------- #
 

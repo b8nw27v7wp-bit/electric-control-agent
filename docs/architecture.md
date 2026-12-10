@@ -57,7 +57,9 @@ power_kw: { kind: holding_register, address: 100, dtype: uint32, scale: 0.001, u
 
 1. **静态拒绝**：点不存在、不可写、值类型不符。
 2. **量程**：超出档案或策略量程。
-3. **急停短路**：`emergency=True` 在此直接放行（只保留前两条）。
+3. **急停短路**：`PolicyContext.emergency` 为真时直接放行（只保留前两条）。
+   它不是 `DeviceCommand` 的字段——只有 `CommandGateway.emergency_stop()`
+   能置位，Skill/第三方代码伪造不了。
 4. **设备状态**：设备离线，或该点影子状态为 `error`。
 5. **互锁**：任一 `InterlockRule` 的条件成立（状态不可信时 fail-closed）。
 6. **频率**：距上次同点写入不足 `min_interval`。
@@ -143,8 +145,9 @@ handle(user_text):
 
 这几处骨架曾给出保守默认值，当前结论如下：
 
-1. **确认 token 的时效与作用域**：已定为单次、单点、120 秒，确认成功后立即作废
-   （`gateway.confirm()` 维护 used-token 表）。
+1. **确认 token 的时效与作用域**：已定为单次、单点、120 秒。确认时先按当前状态复核，
+   复核通过、执行前标记 used（`gateway.confirm()` 维护 used-token 表，保留到过期后 5 分钟）；
+   急停会作废此前签发的 token。
 2. **影子状态的刷新策略**：已定并实现——后台轮询（默认 1s 刷全部点），
    `runtime.yaml` 可切回 `pull`；点数超过 ~200 会 warning，建议缩小刷新范围。
 3. **写失败的重试语义**：传输层重试 vs 业务层重试。当前规定**传输层可重试读，

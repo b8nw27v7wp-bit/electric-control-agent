@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import socket
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -35,14 +34,6 @@ SimDevice = pymodbus_simulator.SimDevice
 ROOT = Path(__file__).resolve().parent.parent
 POWER_WORDS = [0x404C, 0xCCCD]  # float32 big-endian 3.2
 LITTLE_WORDS = [0xCCCD, 0x404C]  # 同一工程值，little 字序
-
-
-def _free_port() -> int:
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    return port
 
 
 def _seed(values: list[int], index: int, words: list[int]) -> list[int]:
@@ -77,14 +68,16 @@ async def _start_slave(
         1, simdata=([coils], [discrete], [holding], [inputs]), action=action
     )
 
-    port = _free_port()
-    server = ModbusTcpServer(device, address=("127.0.0.1", port))
+    # 绑定 0 让内核分配端口，再从监听 socket 读实际端口：
+    # 先 bind 再 close 的"找空闲端口"写法有 TOCTOU（P2-24）。
+    server = ModbusTcpServer(device, address=("127.0.0.1", 0))
     task = asyncio.create_task(server.serve_forever())
     for _ in range(100):
         if server.is_active():
             break
         await asyncio.sleep(0.02)
     assert server.is_active(), "模拟从站没有启动"
+    port = server.transport.sockets[0].getsockname()[1]
     return server, task, port
 
 

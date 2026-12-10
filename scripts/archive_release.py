@@ -64,12 +64,28 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _has_symlink_component(path: Path) -> bool:
+    """路径上任何一段是符号链接都返回 True。
+
+    不能只查 `path.is_symlink()`：`config/` 下指向仓库外的目录链接会让
+    `rglob` 跟进去，把目标内容打进发布包。
+    """
+    current = ROOT
+    for part in path.relative_to(ROOT).parts:
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
+
+
 def _iter_files(include_audit: bool, include_dist: bool):
     for name in INCLUDE_DIRS:
         base = ROOT / name
         if not base.exists():
             continue
         for path in sorted(base.rglob("*")):
+            if _has_symlink_component(path):
+                continue
             if not path.is_file():
                 continue
             if any(part in EXCLUDE_DIRS for part in path.relative_to(ROOT).parts):
@@ -77,7 +93,7 @@ def _iter_files(include_audit: bool, include_dist: bool):
             yield path
     for name in INCLUDE_FILES:
         path = ROOT / name
-        if path.is_file():
+        if path.is_file() and not path.is_symlink():
             yield path
     if include_audit:
         audit_dir = ROOT / "audit"
@@ -94,7 +110,14 @@ def _iter_files(include_audit: bool, include_dist: bool):
 
 
 def build_archive(output: Path, *, include_audit: bool, include_dist: bool) -> dict[str, Any]:
-    files = list(_iter_files(include_audit, include_dist))
+    resolved_output = output.resolve()
+    # 输出文件若落在被归档目录里（如 docs/release.zip），不能把"正在写的自己"
+    # 收进清单：先算哈希、再以 "w" 截断，manifest 与内容会不一致。
+    files = [
+        path
+        for path in _iter_files(include_audit, include_dist)
+        if path.resolve() != resolved_output
+    ]
     manifest_files = [
         {
             "path": path.relative_to(ROOT).as_posix(),
@@ -113,13 +136,16 @@ def build_archive(output: Path, *, include_audit: bool, include_dist: bool) -> d
     }
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    # 先写临时文件再原子替换：中途失败不会留下一个半截的发布包。
+    temporary = output.with_name(f".{output.name}.tmp")
+    with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for path in files:
             archive.write(path, path.relative_to(ROOT).as_posix())
         archive.writestr(
             "manifest.json",
             json.dumps(manifest, ensure_ascii=False, indent=2),
         )
+    temporary.replace(output)
     return manifest
 
 

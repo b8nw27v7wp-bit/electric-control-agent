@@ -12,7 +12,7 @@
 | `R-dim` | range | 调光范围 | 下限/上限是否符合灯具与驱动要求；与档案 `min_value/max_value` 是否一致 | |
 | `IL-2` | interlock | 总闸闭合时禁止操作 3-8 号回路 | 条件点是否真的反映总闸；`fail-closed`（读不到按闭合处理）现场是否可接受 | |
 | `MI-relay` | min_interval | 继电器变位频率 | 是否不低于继电器机械寿命要求；急停是否必须绕过（当前实现：急停跳过） | |
-| `CF-high` | require_confirm | 高风险操作二次确认 | 哪些点算 HIGH、确认 token 有效期 `confirm_ttl_s` 是否合适 | |
+| `CF-pump` | require_confirm | 水泵回路（`relay_7`）任何来源的启停都要求确认 | 是否所有水泵操作都该人工确认；`risk_at_least: low`（开关也会命中）是否符合现场习惯；确认 token 有效期 `confirm_ttl_s` 是否合适 | |
 
 同时确认文件顶部的全局参数：
 
@@ -33,10 +33,15 @@ switchboard read energy_meter main_breaker --config config
 switchboard set relay_board_1 relay_3 on --config config
 
 # 频率：同一回路连续两次写入，第二次应被 min_interval 拒绝
+
+# 确认：水泵回路默认要求人工确认
+switchboard set relay_board_1 relay_7 on --config config
 ```
 
 预期：越界 `rule=range`；互锁 `rule=IL-2`（条件点读不到时同样拒绝）；
-频率 `rule=min_interval`。每次拒绝都要能在审计里查到 `rule_id`。
+频率 `rule=min_interval`；水泵 `status=confirm_pending`、`rule=CF-pump`。
+每次拒绝/待确认都要能在审计里查到 `rule_id`。跨进程完成确认需要设置
+`SWITCHBOARD_CONFIRM_SECRET`。
 
 ## 2. 场景清单
 

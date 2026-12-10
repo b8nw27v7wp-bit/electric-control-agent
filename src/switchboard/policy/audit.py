@@ -31,6 +31,7 @@ from switchboard.models import (
     DeviceCommand,
     PointValue,
     ReceiptStatus,
+    finite_or_none,
     utcnow,
 )
 
@@ -59,7 +60,13 @@ class AuditRecord(BaseModel):
     status: ReceiptStatus
     verdict: str | None = None
     rule_id: str | None = None
-    reason: str = ""
+    reason: str = Field(default="", description="命令自带的操作理由（人写的）")
+    decision_reason: str = Field(
+        default="", description="策略判定的理由：哪条规则、为什么拒绝/要求确认"
+    )
+    detail: str = Field(
+        default="", description="回执细节：写入失败、回读不一致、超时等具体原因"
+    )
     emergency: bool = False
     transport: str = ""
     warning: str = Field(default="", description="非致命告警，如非独占设备上的回读不一致")
@@ -86,7 +93,11 @@ def read_jsonl(path: str | Path) -> tuple[list[AuditRecord], list[str]]:
     """
     records: list[AuditRecord] = []
     problems: list[str] = []
-    text = Path(path).read_text(encoding="utf-8-sig")
+    # 按字节读入再逐行容错解码：断电/崩溃可能把文件截断在多字节 UTF-8
+    # 中间，`read_text` 会抛 UnicodeDecodeError，让最需要审计的事故现场
+    # 一条记录都看不到。
+    data = Path(path).read_bytes()
+    text = data.decode("utf-8-sig", errors="replace")
     for lineno, line in enumerate(text.splitlines(), start=1):
         stripped = line.strip()
         if not stripped:
@@ -99,6 +110,53 @@ def read_jsonl(path: str | Path) -> tuple[list[AuditRecord], list[str]]:
         if record.ts.tzinfo is None:
             record = record.model_copy(update={"ts": record.ts.replace(tzinfo=UTC)})
         records.append(record)
+    return records, problems
+
+
+def _mtime(path: Path) -> int:
+    """纳秒级修改时间。秒级的 `st_mtime` 在连续轮转时会打平，导致分片顺序错乱。"""
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def audit_files(path: str | Path) -> list[Path]:
+    """审计活动文件与全部轮转分片（旧 → 新）。
+
+    轮转有两种落点：
+    - rename 成功：活动文件继续收新记录，旧记录在分片里；
+    - Windows 上活动文件被其它进程占用、rename 失败：新记录直接写进分片，
+      活动文件停在旧内容。
+
+    读取端必须把两种布局都算进去，否则上一种布局下查不到最新记录，
+    下一种布局下 `audit` 会一直显示最初的文件。
+    """
+    base = Path(path)
+    files: list[Path] = [base] if base.is_file() else []
+    pattern = f"{base.stem}-*{base.suffix}"
+    # 文件名里的时间戳+补零序号 = 创建顺序；mtime 在粗粒度时钟下会打平。
+    shards = sorted(
+        (item for item in base.parent.glob(pattern) if item.is_file()),
+        key=lambda item: item.name,
+    )
+    files.extend(item for item in shards if item not in files)
+    return files
+
+
+def read_audit_log(path: str | Path) -> tuple[list[AuditRecord], list[str]]:
+    """读取活动文件与轮转分片，按时间戳合并排序。`problems` 带文件名前缀。"""
+    records: list[AuditRecord] = []
+    problems: list[str] = []
+    for file in audit_files(path):
+        try:
+            part, issues = read_jsonl(file)
+        except OSError as exc:
+            problems.append(f"{file.name}: {exc}")
+            continue
+        records.extend(part)
+        problems.extend(f"{file.name} {issue}" for issue in issues)
+    records.sort(key=lambda record: record.ts)
     return records, problems
 
 
@@ -189,6 +247,11 @@ class JsonlSink:
         self._stopping = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._handle: Any | None = None
+        #: 当前正在写的文件。正常是活动文件；Windows 上轮转 rename 失败后
+        #: 会切到分片，此后不再回到可能仍被其它进程占用的活动文件。
+        self._active: Path | None = None
+        #: 本进程的轮转序号（只用于分片命名，保证字典序 = 创建顺序）。
+        self._rotation = 0
         self._size = 0
         self._degraded = False
         self._last_error = ""
@@ -235,8 +298,12 @@ class JsonlSink:
         task, self._task = self._task, None
         if task is None:
             return
-        with suppress(asyncio.QueueFull):
-            self._queue.put_nowait(None)
+        # 队列满时不能直接放弃哨兵，否则队列里剩余记录会被取消丢掉。
+        # 等 writer 排空腾出位置（FIFO 保证哨兵在最后一条之后）。
+        try:
+            await asyncio.wait_for(self._queue.put(None), timeout=_STOP_TIMEOUT_S)
+        except TimeoutError:
+            self._mark_degraded("stop() 时审计队列仍满，可能丢失最后几条记录")
         try:
             await asyncio.wait_for(task, timeout=_STOP_TIMEOUT_S)
         except TimeoutError:
@@ -244,6 +311,30 @@ class JsonlSink:
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+            # writer 被取消后队列里还剩的记录：同步补写一次，不留下"进程退出
+            # 前最后几条审计静默消失"的窗口。
+            await asyncio.to_thread(self._flush_pending)
+
+    def _flush_pending(self) -> None:
+        """把队列里剩下的记录直接写掉（stop 超时后的兜底；不重试）。"""
+        if self._handle is None:
+            try:
+                self._open()
+            except OSError as exc:
+                self._mark_degraded(f"停止时无法打开审计文件: {exc}")
+                return
+        while True:
+            try:
+                record = self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
+            if record is None:
+                continue
+            try:
+                self._append(record)
+            except OSError as exc:
+                self._mark_degraded(f"停止时补写审计记录失败: {exc}")
+                return
 
     # -- 写入 -------------------------------------------------------------- #
 
@@ -253,6 +344,9 @@ class JsonlSink:
         降级时仍然入队（受队列上限约束），让 writer 在磁盘恢复后补写；
         返回值表示**当前是否健康**——False 会让回执标 `audit_ok=False`。
         """
+        if self._task is not None and self._task.done():
+            # writer 意外退出时不能再假装健康：队列只会涨不会落。
+            self._mark_degraded("审计 writer 已停止，记录只进队列不落盘")
         try:
             self._queue.put_nowait(record)
         except asyncio.QueueFull:
@@ -261,11 +355,22 @@ class JsonlSink:
         return not self._degraded
 
     async def _run(self) -> None:
+        """后台 writer。
+
+        任何非 OSError 的异常（例如编码错误）都不能让这里静默死掉——
+        否则审计停止落盘，直到队列满才暴露。捕获后标记降级并继续消费。
+        """
         while True:
-            record = await self._queue.get()
-            if record is None:
-                return
-            await self._write_with_retry(record)
+            try:
+                record = await self._queue.get()
+                if record is None:
+                    return
+                await self._write_with_retry(record)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - writer 不能因为单条记录退出
+                self._mark_degraded(f"审计 writer 异常: {type(exc).__name__}: {exc}")
+                logger.exception("审计 writer 处理记录时异常，已跳过该条")
 
     async def _write_with_retry(self, record: AuditRecord) -> None:
         """写一条；失败时按退避重开文件并补写，恢复后清除降级标记。
@@ -289,24 +394,30 @@ class JsonlSink:
                 self._clear_degraded()
                 continue
             self._delay = self._retry_delay_s
+            # 写成功后清除降级标记：慢盘/突发写满不应让告警条亮到进程重启。
+            self._clear_degraded()
             return
 
     # -- 文件操作（在线程里执行） ------------------------------------------ #
 
-    def _open(self) -> None:
+    def _open(self, path: Path | None = None) -> None:
         if self._handle is not None:
             with suppress(OSError):
                 self._handle.close()
             self._handle = None
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._handle = self.path.open("a", encoding="utf-8")
+        target = path or self._active or self.path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # backslashreplace：记录里出现孤立代理字符（U+DC80 之类）时不能让
+        # UTF-8 编码抛异常打死 writer，也不能静默丢记录。
+        self._handle = target.open("a", encoding="utf-8", errors="backslashreplace")
+        self._active = target
         self._size = self._handle.tell()
 
     def _append(self, record: AuditRecord) -> None:
         if self._handle is None:
             raise OSError("审计文件未打开")
         line = record.to_jsonl() + "\n"
-        encoded = line.encode("utf-8")
+        encoded = line.encode("utf-8", errors="backslashreplace")
         if self._size + len(encoded) > self._rotate_bytes:
             self._rotate()
             if self._handle is None:
@@ -315,25 +426,59 @@ class JsonlSink:
         self._handle.flush()
         self._size += len(encoded)
 
+    def _new_shard(self) -> Path:
+        """新分片文件名。
+
+        时间戳 + 补零序号：文件名的字典序与创建顺序一致。Windows 的文件时间
+        与系统时钟分辨率可能只有 ~16ms，一批突发写入的若干分片时间戳完全相同；
+        靠 mtime 排序会把 `-2` 排到 `-10` 后面，审计顺序就乱了。
+        """
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        while True:
+            self._rotation += 1
+            candidate = self.path.with_name(
+                f"{self.path.stem}-{stamp}-{self._rotation:04d}{self.path.suffix}"
+            )
+            if not candidate.exists():
+                return candidate
+
     def _rotate(self) -> None:
+        """切出一个新文件。
+
+        正常路径：把**当前活动文件** rename 成分片，再在原路径继续写；
+        `read_jsonl(活动文件)` 因此始终是最新记录。
+
+        Windows 上活动文件被其它进程（CLI `set` / `serve`）打开时 rename 会
+        失败（没有 delete share）。此时不重命名、也不无限退避：直接开一个新
+        分片继续写，记录不丢，writer 继续工作。读取端用 `read_audit_log()`
+        把活动文件与全部分片合并，两种布局都能看到完整历史。
+        """
+        active = self._active or self.path
         if self._handle is not None:
             self._handle.close()
             self._handle = None
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        rotated = self.path.with_name(f"{self.path.stem}-{stamp}{self.path.suffix}")
-        index = 1
-        while rotated.exists():
-            rotated = self.path.with_name(
-                f"{self.path.stem}-{stamp}-{index}{self.path.suffix}"
-            )
-            index += 1
-        self.path.rename(rotated)
+        rotated = self._new_shard()
+        try:
+            active.rename(rotated)
+        except OSError as exc:
+            logger.warning("审计轮转重命名失败（%s），改为直接写新分片：%s", exc, rotated)
+            self._open(rotated)
+            self._prune()
+            return
         self._prune()
-        self._open()
+        if active == self.path:
+            # 活动文件已被搬走，回到原路径继续写。
+            self._open(self.path)
+        else:
+            # 已经在分片模式：继续开新分片，不要回到可能仍被占用的活动文件
+            # （它已经超过阈值，回去会立刻再次触发轮转）。
+            self._open(self._new_shard())
 
     def _prune(self) -> None:
         pattern = f"{self.path.stem}-*{self.path.suffix}"
-        files = sorted(self.path.parent.glob(pattern), key=lambda item: item.stat().st_mtime)
+        files = sorted(self.path.parent.glob(pattern), key=_mtime)
+        # 正在写的分片永远不删：删掉打开中的文件在 POSIX 上会静默丢记录。
+        files = [item for item in files if item != self._active]
         for old in files[: max(len(files) - self._keep, 0)]:
             with suppress(OSError):
                 os.remove(old)
@@ -384,15 +529,18 @@ class AuditLog:
             actor=command.actor,
             device=receipt.device_id,
             point=receipt.point,
+            # requested 由 DeviceCommand 保证有限；prev/final 来自读数，可能是 NaN。
             requested=receipt.requested,
-            prev=receipt.prev,
-            final=receipt.final,
+            prev=finite_or_none(receipt.prev),
+            final=finite_or_none(receipt.final),
             verified=receipt.verified,
             status=receipt.status,
             verdict=receipt.decision.verdict.value if receipt.decision else None,
             rule_id=receipt.decision.rule_id if receipt.decision else None,
             reason=command.reason,
-            emergency=command.emergency,
+            decision_reason=receipt.decision.reason if receipt.decision else "",
+            detail=receipt.detail,
+            emergency=receipt.emergency,
             transport=receipt.transport,
             warning=receipt.warning,
         )

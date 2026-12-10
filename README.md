@@ -192,16 +192,25 @@ switchboard models                  # 查看已配置的模型提供方
 switchboard serve                   # Web 界面，默认 http://127.0.0.1:8080/
 ```
 
-`audit --file` 直接读历史 JSONL，不装配运行时、不需要设备在线；`--tail N` 取最后 N 条
-（`0` 为不限制），`--since` 不带时区按 UTC，`--json` 输出数组，`--export` 另存为 JSONL。
-轮转出的 `audit-*.jsonl` 可分别用 `--file` 查询。
+`audit --file` 直接读历史 JSONL，不装配运行时、不需要设备在线；不给 `--file` 时默认读
+`runtime.yaml` 里 `audit.path` 指向的审计文件（文件不存在才退回当前进程内存）；`--tail N`
+取最后 N 条（`0` 为不限制），`--since` 不带时区按 UTC，`--json` 输出数组，`--export`
+另存为 JSONL。轮转出的 `audit-*.jsonl` 会与活动文件一起被默认查询合并读取
+（按时间戳排序），也可用 `--file` 单独查询。
+
+`read` 在读数 `quality != good` 时退出码为 1；`--no-verify` 的写入回执是 `unverified`
+（不是 `applied`），退出码为 1——跳过回读就没有"写入成功"的证据。
 
 确认 token 默认由进程内随机密钥签发，跨进程重放会失败。需要「一个进程产生待确认、
-另一个进程带 token 执行」时，先设置同一个密钥：
+另一个进程带 token 执行」时，先设置同一个密钥（至少 32 字节；弱密钥会拒绝启动）：
 
 ```powershell
-$env:SWITCHBOARD_CONFIRM_SECRET = "现场约定的长随机串"
+$env:SWITCHBOARD_CONFIRM_SECRET = "现场约定的至少-32-字节长随机串"
 ```
+
+急停会置上**停机闩锁**：Web 服务进程内在 `/api/resume`（页面上的「复位」按钮）之前
+拒绝普通写入与旧确认 token；CLI 的 `stop` 是独立进程，进程退出后闩锁随之消失，
+联锁写入连续性由现场流程保证。
 
 一条命令跑完全部检查（pytest → ruff → mypy → selftest）：
 
@@ -300,7 +309,7 @@ zip；运维步骤见 [`docs/ops-runbook.md`](docs/ops-runbook.md)，交付评�
 [`docs/v1-delivery-review.md`](docs/v1-delivery-review.md)。
 
 `switchboard selftest` 覆盖 8 个环节：初始读取、写后回读、越界拒绝、
-跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性——当前 8/8 通过；
+跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性与审计未降级——当前 9/9 通过；
 `tests/` 200 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
 非独占告警用例、`hardware_check.py` / `word_order_probe.py` / `soak.py` /
 `archive_release.py` 的交付工具回归），

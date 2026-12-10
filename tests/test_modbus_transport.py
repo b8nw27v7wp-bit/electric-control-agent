@@ -473,6 +473,30 @@ async def test_rtu_close_without_connect_releases_bus() -> None:
     assert len(pool) == 0
 
 
+async def test_rtu_can_reconnect_after_close() -> None:
+    """`close()` 只释放总线引用，不能让实例永久报废（P3-19）。"""
+    created: list[FakeClient] = []
+
+    def factory() -> FakeClient:
+        client = FakeClient()
+        created.append(client)
+        return client
+
+    pool = SerialBusPool()
+    transport = ModbusRtuTransport(rtu_config(), factory, pool)
+    await transport.connect()
+    await transport.close()
+    assert len(pool) == 0
+    assert transport.connected is False
+
+    assert await transport.read(PointKind.COIL, 0, 1) == [0]
+    assert transport.connected is True
+    assert len(pool) == 1
+    assert len(created) == 2, "重新附着总线后应重建 client"
+
+    await transport.close()
+
+
 async def test_rtu_missing_pyserial_maps_to_transport_unavailable(monkeypatch) -> None:
     """pymodbus 缺 pyserial 时在构造期抛 RuntimeError，必须变成按设备可处理的错误。"""
     import pymodbus.client as pymodbus_client

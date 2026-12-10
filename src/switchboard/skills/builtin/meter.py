@@ -25,10 +25,10 @@ class ListDevicesSkill(Skill[ListDevicesArgs]):
     args_model = ListDevicesArgs
 
     async def run(self, args: ListDevicesArgs, ctx: SkillContext) -> SkillResult:
+        # 不把主机地址/端口/串口号发给模型：模型只需要知道有哪些设备与点。
         device_lines = [
-            f"- {device.id}  {device.profile.name}  "
-            f"（{len(device.profile.points)} 个点，{device.profile.transport.describe()}）"
-            for device in ctx.registry.all()
+            f"- {device.id}  {device.name}（{device.point_count} 个点）"
+            for device in ctx.catalog.all()
         ]
         scene_lines = [
             f"- {name}  {scene.label or name}：{scene.description or '无描述'}"
@@ -38,15 +38,15 @@ class ListDevicesSkill(Skill[ListDevicesArgs]):
             "## 设备\n"
             + "\n".join(device_lines)
             + "\n\n## 信号\n"
-            + ctx.resolver.catalog()
+            + ctx.signal_catalog()
             + "\n\n## 场景\n"
             + ("\n".join(scene_lines) if scene_lines else "（未配置场景）")
         )
         return SkillResult.success(
             summary,
             data={
-                "devices": ctx.registry.ids(),
-                "signals": ctx.resolver.names(),
+                "devices": ctx.catalog.ids(),
+                "signals": ctx.signal_names(),
                 "scenes": ctx.scenes.names(),
             },
         )

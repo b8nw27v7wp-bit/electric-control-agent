@@ -35,6 +35,12 @@ class MockTransport:
         self.exception_code: int | None = None
         self.fail_next_write: bool = False
 
+        # --- 点表边界（由 DeviceRegistry 按档案绑定） ---
+        #: 每类数据区允许的地址区间。空表示尚未绑定（直接构造 MockTransport 时
+        #: 保持宽松），绑定后越界读写抛 ProtocolError——1-based 地址、差一、
+        #: int32 跨错寄存器这些档案错误在离线测试里也能暴露。
+        self._spans: dict[PointKind, list[tuple[int, int]]] = {}
+
         # --- 观测 ---
         self.write_log: list[tuple[PointKind, int, list[int]]] = []
 
@@ -64,6 +70,21 @@ class MockTransport:
         if self.exception_code is not None:
             raise ProtocolError(f"从站返回异常码 {self.exception_code}")
 
+    def define_span(self, kind: PointKind, address: int, count: int) -> None:
+        """登记档案里一个点占用的地址区间。由 `DeviceRegistry` 在装配时调用。"""
+        self._spans.setdefault(kind, []).append((address, address + count))
+
+    def _check_address(self, kind: PointKind, address: int, count: int) -> None:
+        spans = self._spans.get(kind)
+        if not spans:
+            return  # 未绑定布局：保持宽松（单元测试直接构造时）
+        end = address + count
+        if not any(start <= address and end <= stop for start, stop in spans):
+            raise ProtocolError(
+                f"从站返回异常码 2（非法数据地址）：{kind} @ {address}+{count} "
+                "不在档案点表范围内"
+            )
+
     # -- 读写 -------------------------------------------------------------- #
 
     async def read(self, kind: PointKind, address: int, count: int) -> list[int]:
@@ -71,6 +92,7 @@ class MockTransport:
             self._ensure()
             if count <= 0:
                 raise ValueError("count 必须为正")
+            self._check_address(kind, address, count)
             if kind.is_bit:
                 return [self._bits.get((kind, address + i), 0) for i in range(count)]
             return [self._registers.get((kind, address + i), 0) for i in range(count)]
@@ -80,6 +102,7 @@ class MockTransport:
             self._ensure()
             if not kind.default_writable:
                 raise ValueError(f"{kind} 是只读区，不能写入")
+            self._check_address(kind, address, len(values))
             if not values:
                 raise ValueError("values 不能为空")
             for v in values:

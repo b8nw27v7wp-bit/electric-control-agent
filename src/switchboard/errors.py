@@ -58,7 +58,17 @@ class TransportTimeout(TransportError):
 
 
 class ProtocolError(TransportError):
-    """从站返回了异常码，或响应长度/内容不符合预期。"""
+    """从站返回了异常码，或响应长度/内容不符合预期。
+
+    `retryable` 区分两类失败：
+    - 从站异常码是**确定性**失败，重试只会得到同一个答案；
+    - 空响应/截断帧更像总线干扰，读路径可以按配置重试。
+    写路径永远不重试（重放可能让物理动作执行两次）。
+    """
+
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 # --------------------------------------------------------------------------- #

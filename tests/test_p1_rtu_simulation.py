@@ -195,10 +195,16 @@ async def test_rtu_write_timeout_is_not_replayed(tmp_path) -> None:
     created[0].write_error = TimeoutError()
     receipt = await rt.gateway.write(command("rtu_a", "relay", True))
 
-    assert receipt.status is ReceiptStatus.FAILED
-    assert "写入失败" in receipt.detail
+    # P2-2：写超时 = "可能已下发"。不能报 failed（会诱导立刻重试），
+    # 也不能报 applied（没有证据）；并且要记下变位时刻挡住随后的重试。
+    assert receipt.status is ReceiptStatus.UNVERIFIED
+    assert "可能" in receipt.detail
     writes = [call for call in created[0].calls if call[0] == "write_coil"]
     assert len(writes) == 1, "写命令绝不重放，即使配置了 retries"
-    assert rt.audit.recent()[-1].status is ReceiptStatus.FAILED
+    assert rt.audit.recent()[-1].status is ReceiptStatus.UNVERIFIED
+
+    retry = await rt.gateway.write(command("rtu_a", "relay", True))
+    assert retry.status is ReceiptStatus.REJECTED, "超时后的同点重试必须被频率保护挡住"
+    assert len([call for call in created[0].calls if call[0] == "write_coil"]) == 1
 
     await rt.stop()

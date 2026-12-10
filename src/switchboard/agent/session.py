@@ -10,10 +10,51 @@ from switchboard.agent.llm import LLMClient
 from switchboard.agent.loop import MAX_STEPS, TurnDeps, run_turn
 from switchboard.devices.registry import DeviceRegistry
 from switchboard.devices.resolver import DeviceResolver
+from switchboard.errors import LLMError
 from switchboard.gateway import CommandGateway
 from switchboard.models import PendingConfirmation, SceneConfig
 from switchboard.skills.registry import SkillRegistry
 from switchboard.state.shadow import ShadowState
+
+#: 保留的最大消息条数。历史只追加不裁剪，超上下文后该会话会永久失败。
+MAX_HISTORY_MESSAGES = 200
+
+#: provider 报"上下文超限"时的典型措辞。命中后清空历史重试一次。
+_CONTEXT_OVERFLOW_HINTS = (
+    "context length",
+    "context_length_exceeded",
+    "context window",
+    "maximum context",
+    "too many tokens",
+    "prompt is too long",
+    "input is too long",
+)
+
+
+def _is_plain_user_message(message: dict[str, Any]) -> bool:
+    return message.get("role") == "user" and isinstance(message.get("content"), str)
+
+
+def _trim_history(messages: list[dict[str, Any]], limit: int) -> None:
+    """从最老的整轮开始裁剪，保留 tool_use/tool_result 配对。
+
+    只从"普通 user 文本消息"处切：assistant 的 tool_use 与紧随其后的
+    tool_result 必须成对保留，否则 provider 会拒绝整段历史。
+    """
+    while len(messages) > limit:
+        cut = next(
+            (index for index in range(1, len(messages)) if _is_plain_user_message(messages[index])),
+            None,
+        )
+        if cut is None:
+            del messages[: len(messages) - limit]
+            return
+        del messages[:cut]
+
+
+def _looks_like_context_overflow(exc: LLMError) -> bool:
+    text = str(exc).lower()
+    return any(hint in text for hint in _CONTEXT_OVERFLOW_HINTS)
 
 
 class AgentSession:
@@ -63,6 +104,10 @@ class AgentSession:
         self.messages.clear()
         self._pending.clear()
 
+    def clear_pending(self) -> None:
+        """作废本轮收集的待确认操作（急停时由服务端调用）。"""
+        self._pending.clear()
+
     async def aclose(self) -> None:
         """释放模型客户端等外部资源。可重复调用；客户端没有 `aclose` 时是空操作。"""
         close = getattr(self._deps.llm, "aclose", None)
@@ -73,9 +118,11 @@ class AgentSession:
         """处理一次用户输入。
 
         每轮重新装配系统提示——影子状态在两次输入之间会变，
-        让模型看到过时的状态比看不到状态更糟。
+        让模型看到过时的状态比看不到状态更糟。历史超过上限时从最老的整轮裁掉；
+        provider 报上下文超限时清空历史重试一次，避免该会话永久失败。
         """
         self._pending.clear()
+        _trim_history(self.messages, MAX_HISTORY_MESSAGES)
         self._deps.system_prompt = build_system_prompt(
             registry=self._deps.registry,
             skills=self._deps.skills,
@@ -84,4 +131,27 @@ class AgentSession:
             extra=self._extra_prompt,
             stale_after=self._deps.gateway.staleness,
         )
-        return await run_turn(self._deps, text)
+        start = len(self.messages)
+        try:
+            return await run_turn(self._deps, text)
+        except LLMError as exc:
+            if not _looks_like_context_overflow(exc) or not self.messages:
+                raise
+            # 不带工具重放：本轮若已经执行过工具，重跑模型会让同一个物理动作
+            # 可能执行第二次。此时清空历史并让用户重新发起。
+            executed_tools = any(
+                isinstance(message.get("content"), list)
+                and any(
+                    isinstance(block, dict) and block.get("type") == "tool_result"
+                    for block in message["content"]
+                )
+                for message in self.messages[start:]
+            )
+            self.messages.clear()
+            self._pending.clear()
+            if executed_tools:
+                raise LLMError(
+                    "会话上下文超限，且本轮已执行过设备操作；已清空历史，请重新发送指令"
+                ) from exc
+            # 第一轮就超限：没有任何副作用，清空历史后重试一次。
+            return await run_turn(self._deps, text)

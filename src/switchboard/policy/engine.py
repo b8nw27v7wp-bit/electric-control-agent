@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import math
 import secrets
+import string as _string
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -46,7 +49,8 @@ def _parse_risk(value: Any) -> Any:
 
 
 class RuleBase(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    #: extra="forbid"：`risk_at_leat` 之类拼错的安全字段不能静默失效。
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     id: str = Field(description="规则 id，进审计日志与确认 token；不得含 '.'")
     reason: str = ""
@@ -80,7 +84,7 @@ class RangeRule(ScopedRule):
 class InterlockCondition(BaseModel):
     """互锁的触发条件：`当 <device>.<point> 满足 <比较> 时`。"""
 
-    model_config = ConfigDict(frozen=True, populate_by_name=True)
+    model_config = ConfigDict(frozen=True, populate_by_name=True, extra="forbid")
 
     device: str
     point: str
@@ -114,6 +118,14 @@ class InterlockCondition(BaseModel):
         if reading is None or reading.quality is not Quality.GOOD:
             return True
         value = reading.value
+        if not isinstance(value, bool):
+            try:
+                if not math.isfinite(float(value)):
+                    # NaN/Inf 与任何阈值比较都是 False（above/below 会 fail-open）。
+                    # 不可信的读数按"条件成立"处理。
+                    return True
+            except (TypeError, ValueError):
+                return True
         try:
             if self.equals is not None:
                 return value == self.equals
@@ -129,7 +141,7 @@ class InterlockCondition(BaseModel):
 
 
 class InterlockTarget(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     device: str
     points: list[str] = Field(default_factory=list)
@@ -181,7 +193,7 @@ PolicyRule = Annotated[
 class PolicyConfig(BaseModel):
     """`config/policy.yaml` 的模型。"""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     confirm_threshold: RiskLevel = RiskLevel.HIGH
     max_points_per_command: int = Field(
@@ -212,13 +224,20 @@ class PolicyConfig(BaseModel):
 
 @dataclass(frozen=True)
 class PolicyContext:
-    """一次判定的全部输入。冻结它，保证一次批量判定看到的是同一个世界。"""
+    """一次判定的全部输入。冻结它，保证一次批量判定看到的是同一个世界。
+
+    `last_writes` 与 `now` 都是**单调时钟秒**（`time.monotonic()` 口径）：
+    墙钟回拨不能让一次刚发生的写入看起来"很久以前"，从而绕过频率保护。
+    """
 
     snapshot: Mapping[PointKey, PointReading]
-    last_writes: Mapping[PointKey, datetime] = field(default_factory=dict)
+    last_writes: Mapping[PointKey, float] = field(default_factory=dict)
     risk: RiskLevel = RiskLevel.LOW
     batch_size: int = 1
-    now: datetime = field(default_factory=utcnow)
+    now: float = field(default_factory=time.monotonic)
+    #: 急停路径。只由 `CommandGateway.emergency_stop()` 置位；
+    #: 它不是 `DeviceCommand` 的字段，普通调用方无法伪造。
+    emergency: bool = False
 
 
 # ---- 引擎 ------------------------------------------------------------------ #
@@ -266,9 +285,7 @@ class PolicyEngine:
         整批共享同一个快照与批量大小——场景操作里"这批一共动 9 个点"
         是一个整体属性，不能按单条命令逐条判断。
         """
-        if len(commands) > self._config.max_points_per_command and not commands[
-            0
-        ].emergency:
+        if len(commands) > self._config.max_points_per_command and not ctx.emergency:
             reason = (
                 f"单次操作影响 {len(commands)} 个点，超过上限 "
                 f"{self._config.max_points_per_command}"
@@ -309,6 +326,12 @@ class PolicyEngine:
 
         # 2. 量程：档案量程与策略量程取交集，先到先拒
         if not isinstance(command.value, bool):
+            # 非有限值不是可下发的工程值。编码层也会拒绝，这里在策略层
+            # 先给出静态判定，避免它走到量程比较（NaN 的比较恒 False）。
+            if not math.isfinite(float(command.value)):
+                return PolicyDecision.deny(
+                    "static", f"{command.point} 的值必须是有限数值，收到 {command.value!r}"
+                )
             try:
                 spec.check_range(float(command.value))
             except ProfileError as exc:
@@ -330,7 +353,7 @@ class PolicyEngine:
         #    设备离线或读数异常时不在这里拒绝——急停应当尽力下发，
         #    由执行层如实返回 failed，而不是连尝试都不做。
         #    量程仍保留：越界的值不可能是合法的断开命令。
-        if command.emergency:
+        if ctx.emergency:
             return PolicyDecision.allow("急停路径")
 
         # 4. 设备状态：离线或该点读数 error 时拒绝
@@ -357,18 +380,22 @@ class PolicyEngine:
                     f"{rule.reason or '互锁'}（{rule.when.device}.{rule.when.point}={state}）",
                 )
 
-        # 6. 频率：档案 min_interval 与策略规则取更严格者
+        # 6. 频率：档案 min_interval 与策略规则取更严格者。
+        #    命中策略规则时，rule_id 用配置里的 id（审计才能回答是哪条频率规则）；
+        #    只有档案层兜底时才用 "min_interval"。
         last = ctx.last_writes.get((command.device_id, command.point))
         if last is not None:
-            elapsed = ctx.now - last
+            elapsed_s = ctx.now - last
             floor = spec.min_interval
+            floor_rule = "min_interval"
             for rule in self._rules(MinIntervalRule):
-                if rule.applies(command.device_id, command.point):
-                    floor = max(floor, rule.interval)
-            if elapsed < floor:
-                remaining = (floor - elapsed).total_seconds()
+                if rule.applies(command.device_id, command.point) and rule.interval >= floor:
+                    floor = rule.interval
+                    floor_rule = rule.id
+            if elapsed_s < floor.total_seconds():
+                remaining = floor.total_seconds() - elapsed_s
                 return PolicyDecision.deny(
-                    "min_interval",
+                    floor_rule,
                     f"{command.device_id}.{command.point} 变位过快，"
                     f"需再等 {remaining:.2f}s（保护继电器机械寿命）",
                 )
@@ -410,7 +437,13 @@ class PolicyEngine:
         return f"{rule_id}.{expires}.{sig}"
 
     def verify_token(self, token: str, command: DeviceCommand) -> str | None:
-        """校验 token。通过返回 rule_id，失败返回 None。"""
+        """校验 token。通过返回 rule_id，失败返回 None。
+
+        过期边界与 `_prune_used_tokens` 一致：`int(now) >= expires` 即拒绝，
+        不留"已过期但签名仍有效"的一秒窗口。签名必须是 32 位十六进制——
+        `hmac.compare_digest` 对非 ASCII 字符串会抛 `TypeError`，
+        任意客户端传一个含中文的 token 不应该变成 500。
+        """
         parts = token.split(".")
         if len(parts) != 3:
             return None
@@ -419,7 +452,9 @@ class PolicyEngine:
             expires = int(expires_raw)
         except ValueError:
             return None
-        if expires < int(utcnow().timestamp()):
+        if int(utcnow().timestamp()) >= expires:
+            return None
+        if len(sig) != 32 or any(char not in _string.hexdigits for char in sig):
             return None
         payload = f"{command.fingerprint()}|{rule_id}|{expires}"
         expected = hmac.new(self._secret, payload.encode(), hashlib.sha256).hexdigest()[:32]

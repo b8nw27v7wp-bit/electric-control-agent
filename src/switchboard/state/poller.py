@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from typing import TYPE_CHECKING
 
+from switchboard.errors import ProtocolError
 from switchboard.models import Quality
 
 if TYPE_CHECKING:
@@ -42,6 +43,7 @@ class StatePoller:
         *,
         interval_s: float = 1.0,
         max_consecutive_errors: int = 3,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         if interval_s <= 0:
             raise ValueError("interval_s 必须为正")
@@ -54,9 +56,13 @@ class StatePoller:
         self._stopping = asyncio.Event()
         self._paused = False
         self._consecutive_error_ticks = 0
-        #: 每台设备的连续失败周期数与下次允许重试的时刻（loop.time）。
+        #: 设备级（链路）退避：连续失败周期数与下次允许重试的时刻。
         self._failures: dict[str, int] = {}
         self._next_attempt: dict[str, float] = {}
+        #: 点级（确定性协议错误）退避：一个地址配错不应该拖累整台设备。
+        self._point_failures: dict[PointKey, int] = {}
+        self._point_next: dict[PointKey, float] = {}
+        self._clock = clock or (lambda: asyncio.get_running_loop().time())
         self.ticks = 0
 
     # -- 元信息 ------------------------------------------------------------ #
@@ -114,24 +120,41 @@ class StatePoller:
             with suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._stopping.wait(), timeout=self._interval)
 
+    def _backoff(self, streak: int) -> float:
+        factor = float(2 ** (streak - self._max_errors + 1))
+        return min(self._interval * factor, _BACKOFF_MAX_S)
+
     async def _tick(self) -> None:
         if self._paused:
             return
         self.ticks += 1
-        now = asyncio.get_running_loop().time()
+        now = float(self._clock())
         errored = 0
         last_error: Exception | None = None
         device_errors: dict[str, int] = {}
+        point_errors: dict[PointKey, int] = {}
         device_seen: dict[str, int] = {}
+        point_seen: dict[PointKey, bool] = {}
 
         for device_id, point in self._points:
             if self._paused:
                 return
+            key = (device_id, point)
             if self._next_attempt.get(device_id, 0.0) > now:
                 continue
+            if self._point_next.get(key, 0.0) > now:
+                continue
             device_seen[device_id] = device_seen.get(device_id, 0) + 1
+            point_seen[key] = False
             try:
                 reading = await self._gateway.read(device_id, point)
+            except ProtocolError as exc:
+                # 确定性的点级错误（例如地址写错）：只退避这个点，
+                # 不要让整台设备的其它点一起变 stale。
+                errored += 1
+                last_error = exc
+                point_errors[key] = point_errors.get(key, 0) + 1
+                continue
             except Exception as exc:  # noqa: BLE001 - 单点配置错误不能打死轮询
                 errored += 1
                 last_error = exc
@@ -139,21 +162,34 @@ class StatePoller:
                 continue
             if reading.quality is Quality.ERROR:
                 errored += 1
-                device_errors[device_id] = device_errors.get(device_id, 0) + 1
+                if reading.error == ProtocolError.__name__:
+                    point_errors[key] = point_errors.get(key, 0) + 1
+                else:
+                    device_errors[device_id] = device_errors.get(device_id, 0) + 1
+                continue
+            point_seen[key] = True
 
-        # 按设备退避：连续失败的设备从第 max_consecutive_errors 个周期起
+        # 设备级退避：连续失败的设备从第 max_consecutive_errors 个周期起
         # 指数拉长重试间隔，避免掉线设备把每个 tick 都拖到超时。
         for device_id in device_seen:
             if device_errors.get(device_id, 0):
                 streak = self._failures.get(device_id, 0) + 1
                 self._failures[device_id] = streak
                 if streak >= self._max_errors:
-                    factor = 2 ** (streak - self._max_errors + 1)
-                    backoff = min(self._interval * factor, _BACKOFF_MAX_S)
-                    self._next_attempt[device_id] = now + backoff
+                    self._next_attempt[device_id] = now + self._backoff(streak)
             else:
                 self._failures.pop(device_id, None)
                 self._next_attempt.pop(device_id, None)
+
+        for key, succeeded in point_seen.items():
+            if point_errors.get(key, 0):
+                streak = self._point_failures.get(key, 0) + 1
+                self._point_failures[key] = streak
+                if streak >= self._max_errors:
+                    self._point_next[key] = now + self._backoff(streak)
+            elif succeeded:
+                self._point_failures.pop(key, None)
+                self._point_next.pop(key, None)
 
         if not device_seen:
             # 整轮都在退避：这一轮没有拿到新证据，不能把「连续失败」计数清零

@@ -126,6 +126,17 @@ def test_write_and_estop_are_explicit_and_applied(tmp_path) -> None:
     assert finals["dim_1"] == 0, "调光输出在急停后归零"
 
 
+def test_estop_honors_device_filter(tmp_path) -> None:
+    """`--device` 之后的急停范围必须与读点范围一致（P2-20）。"""
+    proc = run_check(make_config(tmp_path), "--device", "energy_meter", "--estop")
+    report = report_of(proc)
+
+    # 电表没有可写输出：急停范围里没有继电器板，因此没有断开命令。
+    assert report["estop"] == []
+    assert {row["device"] for row in report["reads"]} == {"energy_meter"}
+    assert proc.returncode == 1
+
+
 def test_little_word_order_device_is_checked_correctly(tmp_path) -> None:
     config_dir = tmp_path / "little"
     devices = config_dir / "devices"

@@ -27,7 +27,7 @@ from switchboard.errors import ProfileError, SignalError
 class SignalBinding(BaseModel):
     """一个信号名到 `(设备, 点)` 的绑定。"""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str = ""
     device: str
@@ -40,7 +40,7 @@ class SignalBinding(BaseModel):
 class SignalConfig(BaseModel):
     """`config/signals.yaml` 的模型。"""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     signals: dict[str, SignalBinding] = {}
 

@@ -47,7 +47,12 @@
   （稳定性浸泡）、`scripts/archive_release.py`（带 SHA256 manifest 的归档）。
 - 模拟证据：`tests/test_p1_simulation.py` 6 项（真实 pymodbus TCP）、
   `tests/test_p1_rtu_simulation.py` 3 项（假串口 client）、`tests/test_p2_drills.py` 3 项。
-- `switchboard selftest` 8/8；`tests/` 200 项；pytest / ruff / mypy 全绿。
+- `switchboard selftest` 9/9（含审计未降级）；`tests/` 243 项；pytest / ruff / mypy 全绿。
+- 审查收口（`coderevieproblem.md`）：gateway 全局写锁 + 急停代次/闩锁
+  （急停后普通写入与旧确认 token 一律拒绝，`reset_estop()` 复位）；NaN/Inf 全链路
+  fail-closed；整数位宽与 float32 回读容差；pull 模式写前刷新互锁条件点；
+  策略引用装载期校验；HTTP Host/Origin 校验与回环也校验 token；审计 writer
+  恢复与非 OSError 存活；未知设备/点返回回执；`--no-verify` 标 `unverified`。
 - 写入语义收口（2026-12-08）：`gateway.confirm()` 按**最新**影子状态复核策略
   （互锁/设备状态/量程仍生效）；回读抛错时回执为 `unverified` 而非 `applied`；
   同一批次重复写同一个点返回 `rejected`/`duplicate_point`。
@@ -57,6 +62,13 @@
 - 运维语义：审计落盘失败后按退避自动重试并清除 `degraded`；确认 token 的跨进程
   密钥由 `SWITCHBOARD_CONFIRM_SECRET` 提供；CLI `set --risk` 可触发确认规则；
   Web 页面可携带 Bearer token；poller 对掉线设备按设备退避。
+- 遗留项收口（2026-12-10）：陈旧判定与 `min_interval` 统一用单调时钟
+  （`PointReading.read_mono` 不序列化；读失败保留上次 `read_at`/`read_mono`）；
+  审计轮转在 Windows 跨进程占用时切新分片，读取端 `read_audit_log()` 合并
+  活动文件与分片，`stop()` 超时后补写剩余队列；急停授权不再是 `DeviceCommand`
+  字段（`PolicyContext.emergency` 只由 `emergency_stop()` 置位）；
+  默认 `policy.yaml` 用水泵回路的 scoped `require_confirm` 让确认通道在
+  agent 路径上可达。
 - Mock 初值预置与 `/api/mock/seed` 都按档案 `word_order` 编码。
 
 仍需现场或真实 key，不得写成已完成：

@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol, Self, runtime_checkable
+from typing import Literal, Protocol, Self, runtime_checkable
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -21,27 +21,30 @@ class TransportConfig(BaseModel):
     装载期按 `kind` 校验必填项。
     """
 
-    model_config = {"frozen": True}
+    #: extra="forbid"：传输配置拼错（`unitid`、`timeout`）必须装载期报错。
+    model_config = {"frozen": True, "extra": "forbid"}
 
     kind: TransportKind
 
     # --- Modbus TCP ---
     host: str | None = None
-    port: int | None = None
+    port: int | None = Field(default=None, ge=1, le=65535)
 
     # --- Modbus RTU ---
     serial_port: str | None = Field(
         default=None,
         description="串口，如 COM3 或 /dev/ttyUSB0。YAML 里写 `port`，装载时映射过来。",
     )
-    baudrate: int = 9600
-    bytesize: int = 8
-    parity: str = "N"
-    stopbits: int = 1
+    baudrate: int = Field(default=9600, gt=0)
+    bytesize: int = Field(default=8, ge=5, le=8)
+    parity: Literal["N", "E", "O"] = "N"
+    stopbits: int = Field(default=1, ge=1, le=2)
 
     # --- 公共 ---
-    unit_id: int = 1
-    timeout_s: float = 1.0
+    #: 0 是广播地址：写帧会被所有从站执行，而本层还在等一个永远不会来的应答。
+    #: 广播写入需要显式建模，不能从一个笔误里产生。
+    unit_id: int = Field(default=1, ge=1, le=247)
+    timeout_s: float = Field(default=1.0, gt=0)
     retries: int = Field(default=1, ge=0, le=3, description="仅传输层重试，不重放业务命令")
 
     # --- Mock ---
@@ -117,10 +120,13 @@ class TransportFactory(Protocol):
 
 @runtime_checkable
 class Seedable(Protocol):
-    """可预置初值的传输层（目前只有 mock）。
+    """可预置初值、可绑定点表边界的传输层（目前只有 mock）。
 
-    设备档案里的 `transport.initial` 通过它生效。
+    设备档案里的 `transport.initial` 通过它生效，点表布局通过 `define_span`
+    绑定——mock 由此能像真设备一样对越界地址返回"非法数据地址"。
     真实硬件不需要这个——上电状态由现场决定，不是我们说了算。
     """
 
     def seed_words(self, kind: PointKind, address: int, words: list[int]) -> None: ...
+
+    def define_span(self, kind: PointKind, address: int, count: int) -> None: ...

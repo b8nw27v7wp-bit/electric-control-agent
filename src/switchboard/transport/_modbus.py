@@ -85,11 +85,19 @@ def _check_read_request(kind: PointKind, count: int) -> None:
         raise ValueError(f"{kind} 单次最多读 {limit} 个单元，收到 {count}")
 
 
+#: Modbus 单帧写入上限：FC15 最多 1968 位；FC16 最多 123 个寄存器。
+_MAX_WRITE_BITS = 1968
+_MAX_WRITE_REGISTERS = 123
+
+
 def _check_write_request(kind: PointKind, values: list[int]) -> None:
     if not kind.default_writable:
         raise ValueError(f"{kind} 是只读区，不能写入")
     if not values:
         raise ValueError("values 不能为空")
+    limit = _MAX_WRITE_BITS if kind.is_bit else _MAX_WRITE_REGISTERS
+    if len(values) > limit:
+        raise ValueError(f"{kind} 单次最多写 {limit} 个单元，收到 {len(values)}")
     for value in values:
         if not 0 <= value <= 0xFFFF:
             raise ValueError(f"值 {value} 超出 16 位范围")
@@ -100,7 +108,7 @@ def _parse_response(
 ) -> list[int]:
     """把 pymodbus 响应拆成裸 16 位字；任何异常形状都转成 `ProtocolError`。"""
     if response is None:
-        raise ProtocolError(f"{where} 返回空响应（{kind} @ {address}）")
+        raise ProtocolError(f"{where} 返回空响应（{kind} @ {address}）", retryable=True)
 
     is_error = getattr(response, "isError", None)
     if callable(is_error) and is_error():
@@ -114,7 +122,8 @@ def _parse_response(
         got = 0 if bits is None else len(bits)
         if bits is None or got < count:
             raise ProtocolError(
-                f"{where} 位响应长度不符（{kind} @ {address}）：期望 {count}，收到 {got}"
+                f"{where} 位响应长度不符（{kind} @ {address}）：期望 {count}，收到 {got}",
+                retryable=True,
             )
         # pymodbus 把位按字节补齐，多出来的位不属于本次读取
         return [1 if bit else 0 for bit in bits[:count]]
@@ -123,7 +132,8 @@ def _parse_response(
     got = 0 if registers is None else len(registers)
     if registers is None or got < count:
         raise ProtocolError(
-            f"{where} 寄存器响应长度不符（{kind} @ {address}）：期望 {count}，收到 {got}"
+            f"{where} 寄存器响应长度不符（{kind} @ {address}）：期望 {count}，收到 {got}",
+            retryable=True,
         )
     return [int(word) & 0xFFFF for word in registers[:count]]
 
@@ -155,7 +165,14 @@ class ModbusTransportBase:
 
     @property
     def connected(self) -> bool:
-        return self._connected and self._client is not None
+        # 不能只看自己缓存的状态位：从站重启/网线拔出后 pymodbus 会把
+        # `client.connected` 置 False，而我们下一次 I/O 之前不会知道。
+        client = self._client
+        return (
+            self._connected
+            and client is not None
+            and bool(getattr(client, "connected", True))
+        )
 
     def _where(self) -> str:
         return self._config.describe()
@@ -252,9 +269,13 @@ class ModbusTransportBase:
                 await self._reset_connection()
                 if attempt + 1 < attempts:
                     await asyncio.sleep(min(_BACKOFF_BASE_S * 2**attempt, _BACKOFF_MAX_S))
-            except ProtocolError:
-                # 从站异常码是确定性失败，重试只会得到同一个答案
-                raise
+            except ProtocolError as exc:
+                # 从站异常码是确定性失败，重试只会得到同一个答案；
+                # 空响应/截断帧更像总线干扰，按配置重试。
+                if not exc.retryable or attempt + 1 >= attempts:
+                    raise
+                last = exc
+                await asyncio.sleep(min(_BACKOFF_BASE_S * 2**attempt, _BACKOFF_MAX_S))
         if last is None:  # pragma: no cover - attempts 至少为 1
             raise TransportError(f"{self._where()} 读失败")
         raise last
