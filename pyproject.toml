@@ -36,7 +36,7 @@ switchboard = "switchboard.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-switchboard = ["web/*"]
+switchboard = ["web/*", "web/fonts/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

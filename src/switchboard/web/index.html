@@ -3,74 +3,145 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
   <title>switchboard · 电控智能体</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="mark"></span>
-      <h1>switchboard</h1>
-      <span class="sub">电控智能体 harness</span>
-    </div>
-    <div class="controls">
-      <label class="field">
-        <span>模型</span>
-        <select id="provider"></select>
-      </label>
-      <span id="model-name" class="muted"></span>
-      <span id="conn" class="chip chip-idle">连接中</span>
-      <button id="estop" class="estop" title="断开全部可写输出">急停</button>
-    </div>
-  </header>
-
-  <div id="banner" class="banner hidden"></div>
-
-  <main class="layout">
-    <section class="panel">
-      <div class="panel-head">
-        <h2>对话</h2>
-        <button id="new-session" class="ghost">新会话</button>
+  <div class="app">
+    <aside class="rail">
+      <div class="brand">
+        <span class="brand-name">switchboard</span>
+        <span class="brand-sub">电控智能体</span>
       </div>
-      <div id="messages" class="messages">
-        <div class="empty">输入一句话，或点下面的场景按钮。</div>
+
+      <div id="rail-scenes" class="rail-scenes hidden">
+        <div class="rail-label">场景</div>
+        <div id="scene-switch" class="scene-switch"></div>
       </div>
-      <div id="scenes" class="scenes"></div>
-      <form id="chat-form" class="composer">
-        <input id="chat-input" autocomplete="off" placeholder="例如：把客厅灯打开 / 主灯调到 60%">
-        <button type="submit">发送</button>
-      </form>
-    </section>
 
-    <section class="panel">
-      <div class="panel-head">
-        <h2>设备状态</h2>
-        <span id="poll-info" class="muted"></span>
+      <button id="new-chat" class="new-chat" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        新会话
+      </button>
+
+      <div class="rail-spacer"></div>
+
+      <div class="rail-foot">
+        <div class="rail-status">
+          <span id="conn" class="conn conn-idle">
+            <span class="lamp" aria-hidden="true"></span>
+            <span class="conn-text">连接中</span>
+          </span>
+        </div>
       </div>
-      <div id="devices" class="devices"></div>
-    </section>
-  </main>
+    </aside>
 
-  <section class="panel audit-panel">
-    <div class="panel-head">
-      <h2>审计</h2>
-      <span id="audit-info" class="muted"></span>
-    </div>
-    <div id="audit" class="audit-list"></div>
-  </section>
+    <main class="chat">
+      <header class="chat-head">
+        <span class="chat-title">对话</span>
+        <div class="head-actions">
+          <button id="site-open" class="pill-btn site-open" type="button" aria-expanded="false" aria-controls="site">现场</button>
+        </div>
+      </header>
 
-  <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+      <div id="banner" class="banner hidden" role="alert"></div>
+
+      <div id="thread" class="thread">
+        <div id="thread-inner" class="thread-inner"></div>
+      </div>
+
+      <div class="composer-wrap">
+        <div class="composer-inner">
+          <form id="chat-form" class="composer">
+            <label class="sr-only" for="chat-input">消息</label>
+            <textarea id="chat-input" rows="1" autocomplete="off" placeholder="说一句话，比如“把客厅主灯调到 60%”"></textarea>
+            <div class="composer-bar">
+              <span class="composer-hint">Enter 发送，Shift + Enter 换行</span>
+              <div class="composer-tools">
+                <span id="model-name" class="model-note"></span>
+                <label class="model-pick">
+                  <span class="sr-only">模型</span>
+                  <select id="provider"></select>
+                  <svg class="model-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                </label>
+                <button id="send-btn" class="send" type="submit" aria-label="发送" disabled>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+    </main>
+
+    <aside id="site" class="site" aria-label="现场状态">
+      <div class="site-head">
+        <button id="site-btn" class="site-tab" type="button" aria-expanded="true" aria-controls="site">
+          现场
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
+        <button id="site-close" class="icon-btn" type="button" aria-label="收起现场面板">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+
+      <section class="site-section">
+        <div class="section-head"><span>运行概览</span><span id="trend-window" class="section-note">最近 2 分钟</span></div>
+        <div class="trend-card">
+          <div class="trend-head">
+            <div class="trend-id">
+              <div class="trend-label" id="trend-label">总有功功率</div>
+              <div class="trend-reading">
+                <span id="trend-value" class="trend-value">—</span>
+                <span id="trend-unit" class="trend-unit"></span>
+              </div>
+            </div>
+            <div id="trend-range" class="trend-range"></div>
+          </div>
+          <svg id="trend-chart" class="trend-chart" viewBox="0 0 360 96" preserveAspectRatio="none" role="img" aria-label="负载趋势"></svg>
+          <div class="trend-foot"><span id="trend-from">2 分钟前</span><span>现在</span></div>
+        </div>
+        <div class="block-head"><span>回路活跃</span><span id="heat-window" class="section-note">最近 2 分钟</span></div>
+        <div id="heatmap" class="heatmap" aria-label="回路活跃热度"></div>
+        <div class="heat-legend" aria-hidden="true">
+          <span>少</span>
+          <i class="heat-swatch lv0"></i>
+          <i class="heat-swatch lv1"></i>
+          <i class="heat-swatch lv2"></i>
+          <i class="heat-swatch lv3"></i>
+          <i class="heat-swatch lv4"></i>
+          <span>多</span>
+        </div>
+        <div id="dimmer" class="dimmer-wrap"></div>
+      </section>
+
+      <section class="site-section">
+        <div class="section-head"><span>设备</span><span id="poll-info" class="section-note"></span></div>
+        <div id="devices" class="devices"></div>
+      </section>
+
+      <section class="site-section">
+        <div class="section-head"><span>审计</span><span id="audit-info" class="section-note"></span></div>
+        <div id="audit" class="audit audit-empty">还没有写入记录</div>
+      </section>
+    </aside>
+
+    <div id="site-backdrop" class="site-backdrop"></div>
+  </div>
+
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
     <div class="modal-card">
       <h3 id="modal-title">确认操作</h3>
-      <div id="modal-body"></div>
+      <div id="modal-body" class="modal-body"></div>
       <div class="modal-actions">
-        <button id="modal-cancel" class="ghost">取消</button>
-        <button id="modal-ok">确认执行</button>
+        <button id="modal-cancel" class="btn-ghost" type="button">取消</button>
+        <button id="modal-ok" class="btn-primary" type="button">确认执行</button>
       </div>
     </div>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status"></div>
   <script src="/static/app.js"></script>
 </body>
 </html>
