@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from support import StaticLLM, fake_llm_config
 
 from switchboard.config import build_runtime
 from switchboard.errors import SettingsError
@@ -36,8 +37,10 @@ def make_runtime(*, server: ServerSettings | None = None):
 
 
 @pytest.fixture
-def client():
-    app = create_app(make_runtime(), LLMConfig())
+def client(monkeypatch: pytest.MonkeyPatch):
+    # 对话一律用假模型：测试不联网，也不依赖开发机上的真实密钥
+    monkeypatch.setattr("switchboard.server.build_llm", lambda *a, **k: StaticLLM())
+    app = create_app(make_runtime(), fake_llm_config())
     with TestClient(app) as test_client:
         yield test_client
 
@@ -79,11 +82,11 @@ def test_state_lists_devices_with_quality(client: TestClient) -> None:
     assert devices["relay_board_1"]["mock"] is True
 
 
-def test_chat_uses_session_and_echo_provider(client: TestClient) -> None:
+def test_chat_uses_session_and_provider(client: TestClient) -> None:
     first = client.post("/api/chat", json={"message": "你好"}).json()
 
-    assert first["reply"].startswith("[echo]")
-    assert first["provider"] == "echo"
+    assert first["reply"] == "（测试）已收到。"
+    assert first["provider"] == "fake"
     session_id = first["session_id"]
 
     second = client.post(
@@ -102,12 +105,19 @@ def test_scene_endpoint_runs_deterministically(client: TestClient) -> None:
     assert {receipt["status"] for receipt in body["receipts"]} == {"applied"}
 
 
-def test_models_marks_echo_as_keyless(client: TestClient) -> None:
-    """echo 不读密钥；接口不能显示成需要 OPENAI_API_KEY。"""
-    providers = {item["name"]: item for item in client.get("/api/models").json()["providers"]}
+def test_models_reports_key_state_without_plaintext(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """模型列表只报「键名 + 是否已设置」，既不回显明文，也不再有免密钥通道。"""
+    monkeypatch.delenv("FAKE_KEY", raising=False)
 
-    assert providers["echo"]["key_env"] is None
-    assert providers["echo"]["key_set"] is True
+    body = client.get("/api/models").json()
+    providers = {item["name"]: item for item in body["providers"]}
+
+    assert body["default"] == "fake"
+    assert providers["fake"]["key_env"] == "FAKE_KEY"
+    assert providers["fake"]["key_set"] is False
+    assert "echo" not in providers
 
 
 # --------------------------------------------------------------------------- #
@@ -326,9 +336,10 @@ def test_host_override_without_token_refuses_to_start(monkeypatch) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_sessions_are_capped() -> None:
+def test_sessions_are_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     """不带 session_id 的请求每次都建新会话；超过上限要淘汰旧会话。"""
-    app = create_app(make_runtime(), LLMConfig())
+    monkeypatch.setattr("switchboard.server.build_llm", lambda *a, **k: StaticLLM())
+    app = create_app(make_runtime(), fake_llm_config())
 
     with TestClient(app) as client:
         for _ in range(MAX_SESSIONS + 3):
@@ -338,14 +349,22 @@ def test_sessions_are_capped() -> None:
 
 
 def test_web_ui_can_send_bearer_token() -> None:
-    """非本机监听时页面必须能带 Authorization，否则整个 UI 都是 401。"""
+    """非本机监听时页面必须能带 Authorization。
+
+    页面**不再提供** token 输入框（本机默认不需要），值改由 localStorage 的
+    `switchboard.token` 提供：预置一次即可，`api.ts` 仍会把它放进 Bearer 头。
+    """
     root = Path(__file__).resolve().parent.parent
 
     top_bar = (root / "frontend" / "src" / "components" / "TopBar.vue").read_text(
         encoding="utf-8"
     )
     api_client = (root / "frontend" / "src" / "api.ts").read_text(encoding="utf-8")
+    store = (root / "frontend" / "src" / "composables" / "useSwitchboard.ts").read_text(
+        encoding="utf-8"
+    )
 
-    assert 'id="token"' in top_bar
+    assert 'id="token"' not in top_bar, "顶栏不应再有 token 输入框"
     assert "Authorization" in api_client
     assert "Bearer" in api_client
+    assert "switchboard.token" in store, "token 仍要从 localStorage 读取"

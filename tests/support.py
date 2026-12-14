@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from switchboard.agent.llm import LLMTurn
 from switchboard.devices.profile import DeviceProfile
 from switchboard.devices.registry import DeviceRegistry
 from switchboard.devices.resolver import DeviceResolver, SignalConfig
@@ -12,6 +13,7 @@ from switchboard.gateway import CommandGateway
 from switchboard.models import DeviceCommand, SceneConfig
 from switchboard.policy.audit import AuditLog
 from switchboard.policy.engine import PolicyConfig, PolicyEngine
+from switchboard.settings import LLMConfig, ProviderConfig
 from switchboard.skills.base import SkillContext
 from switchboard.state.shadow import ShadowState
 from switchboard.transport.mock import MockTransportFactory
@@ -127,4 +129,36 @@ def interlock_config() -> PolicyConfig:
                 }
             ]
         }
+    )
+
+
+# --------------------------------------------------------------------------- #
+# 模型替身
+# --------------------------------------------------------------------------- #
+
+
+class StaticLLM:
+    """固定答复的假模型：只验证会话/HTTP 骨架，不联网、不读 key。"""
+
+    def __init__(self, text: str = "（测试）已收到。") -> None:
+        self.text = text
+        self.calls = 0
+
+    async def complete(self, *, system, messages, tools):
+        self.calls += 1
+        return LLMTurn(text=self.text)
+
+
+def fake_llm_config(name: str = "fake") -> LLMConfig:
+    """带一个 provider 的最小模型配置；`StaticLLM` 负责真正的答复。"""
+    return LLMConfig(
+        default=name,
+        providers={
+            name: ProviderConfig(
+                kind="openai_compat",
+                base_url="https://fake.invalid/v1",
+                model="fake-model",
+                api_key_env="FAKE_KEY",
+            )
+        },
     )

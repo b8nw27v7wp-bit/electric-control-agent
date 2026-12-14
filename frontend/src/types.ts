@@ -14,7 +14,7 @@ export interface ModelsResponse {
   providers: Provider[]
 }
 
-export type ProviderKind = 'echo' | 'openai_compat' | 'anthropic'
+export type ProviderKind = 'openai_compat' | 'anthropic'
 /** env＝环境变量；keyring＝系统凭据库；file＝降级到本地明文文件；none＝未设置。 */
 export type KeySource = 'env' | 'keyring' | 'file' | 'none'
 

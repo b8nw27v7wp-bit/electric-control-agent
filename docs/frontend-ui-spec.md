@@ -109,7 +109,8 @@ Vite 自动生成，不需要手改引用。
 ### 4.1 骨架
 
 ```text
-.topbar            固定顶部，高约 57px，border-bottom；左品牌 / 右控制项
+.topbar            固定顶部，高约 57px，border-bottom；左「switchboard 电控智能体」/
+                   右：连接状态 chip、设置、复位（仅急停后）、急停
 .banner            仅审计降级或初始化失败时出现，通栏红色条
 .layout            grid: minmax(0,1fr) | minmax(320px,380px)，gap 0，padding 0
 ├─ .main-column     flex column，gap 0
@@ -186,6 +187,7 @@ Vite 自动生成，不需要手改引用。
 | 急停 | 红底白字；触发后出现「复位」ghost 按钮 |
 | 实时指示灯 | `.live-dot` 绿点 + 2.4s 呼吸光晕，仅表示采样在跑，不表示设备健康 |
 | 探测结果 | 成功绿字，失败红字，均带具体原因或耗时 |
+| 鉴权 | 顶栏**不提供** token 输入框（个人本机场景不需要）。非本机部署时由 localStorage 的 `switchboard.token` 预置，或由反向代理注入 `Authorization`，见 `docs/ops-runbook.md` §5 |
 
 ---
 

@@ -10,7 +10,7 @@ from datetime import timedelta
 
 from support import interlock_config, make_resolver, make_rig
 
-from switchboard.agent.llm import EchoLLM, LLMTurn, ToolCall
+from switchboard.agent.llm import LLMTurn, ToolCall
 from switchboard.agent.session import AgentSession
 from switchboard.config import default_skills
 from switchboard.models import PointReading, Quality, ReceiptStatus, utcnow
@@ -99,14 +99,6 @@ async def test_plain_text_turn_returns_immediately() -> None:
 
     assert await session.send("你好") == "你好，我可以帮你开关回路。"
     assert len(llm.calls) == 1
-
-
-async def test_echo_llm_works_without_api_key() -> None:
-    session, _, _ = make_session(EchoLLM())
-
-    answer = await session.send("在吗")
-
-    assert answer.startswith("[echo]")
 
 
 # --------------------------------------------------------------------------- #

@@ -1,18 +1,14 @@
 # 模型提供方配置。
 #
-# - key 只从环境变量读，本文件不出现明文，也不进仓库。
-# - default 用 echo 保证「开箱即用」：没有 key 也能跑通循环与工具分发。
+# - key 只从环境变量（api_key_env）、系统凭据库或本地覆盖层读，本文件不出现明文。
+# - 没有离线/回显模式：对话必须接入真实厂商，缺 key 会在开聊时明确报错。
 # - 任何提供 OpenAI `/v1/chat/completions` + `tools` 的厂商都能加进来。
 # - 能力开关用于处理各家差异：不支持就关掉，不要改代码。
+# - 只想验证设备链路不调用模型时用 `switchboard selftest`，不要加回绕过模型的通道。
 
-default: echo
+default: deepseek
 
 providers:
-  echo:
-    kind: echo
-    model: echo
-    # 离线回显：不调用模型，用于验证循环、工具分发与拒绝回灌。
-
   # --- 推荐实测的三家 ---
   deepseek:
     kind: openai_compat

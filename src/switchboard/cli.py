@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from switchboard.agent.factory import build_llm, describe_llm
-from switchboard.agent.llm import EchoLLM, LLMClient
+from switchboard.agent.llm import LLMClient
 from switchboard.agent.session import AgentSession
 from switchboard.config import CONFIRM_SECRET_ENV, Runtime, build_runtime
 from switchboard.devices.profile import PointSpec
@@ -137,9 +137,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p_chat = sub.add_parser("chat", parents=[common], help="进入对话")
     p_chat.add_argument("--provider", default=None, help="llm.yaml 里的 provider 名")
     p_chat.add_argument("--model", default=None, help="覆盖 provider 的 model")
-    p_chat.add_argument(
-        "--offline", action="store_true", help="不调用模型，只验证循环与分发"
-    )
 
     sub.add_parser("models", parents=[common], help="列出已配置的模型提供方")
 
@@ -516,13 +513,8 @@ async def _chat(args: argparse.Namespace) -> int:
     rt = await _prepare(args)
     llm_config = load_llm_config(args.config)
 
-    llm: LLMClient
-    if args.offline:
-        llm = EchoLLM()
-        mode = "离线回显"
-    else:
-        llm = build_llm(llm_config, provider=args.provider, model=args.model)
-        mode = describe_llm(llm_config, provider=args.provider, model=args.model)
+    llm: LLMClient = build_llm(llm_config, provider=args.provider, model=args.model)
+    mode = describe_llm(llm_config, provider=args.provider, model=args.model)
 
     session = AgentSession(
         llm=llm,
@@ -595,16 +587,13 @@ async def _models(args: argparse.Namespace) -> int:
     width = max((len(name) for name in config.providers), default=4)
     for name in sorted(config.providers):
         spec = config.providers[name]
-        if spec.kind == "echo":
-            key_state = "无需 key"
-        else:
-            source = key_source(config, name)
-            key_state = {
-                "env": f"环境变量 {spec.api_key_env}",
-                "keyring": "系统凭据库",
-                "file": "本地文件（明文，装 keyring 可升级）",
-                "none": f"未设置 {spec.api_key_env}",
-            }[source]
+        source = key_source(config, name)
+        key_state = {
+            "env": f"环境变量 {spec.api_key_env}",
+            "keyring": "系统凭据库",
+            "file": "本地文件（明文，装 keyring 可升级）",
+            "none": f"未设置 {spec.api_key_env}",
+        }[source]
         location = spec.base_url or "-"
         print(
             f"{name:<{width}}  {spec.kind:<14}  {spec.model:<20}  "

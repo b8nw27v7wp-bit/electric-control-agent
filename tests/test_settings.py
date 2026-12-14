@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from support import StaticLLM
 
 from switchboard.agent.llm import LLMTurn
 from switchboard.config import build_runtime
@@ -35,11 +36,8 @@ from switchboard.settings import (
 from switchboard.transport.mock import MockTransportFactory
 
 BASE_YAML = """\
-default: echo
+default: fake
 providers:
-  echo:
-    kind: echo
-    model: echo
   fake:
     kind: openai_compat
     base_url: https://example.invalid/v1
@@ -105,13 +103,6 @@ def test_empty_key_clears_local_secret(cfg: Path) -> None:
 
     assert "fake" not in config.api_keys
     assert key_source(config, "fake") == "none"
-
-
-def test_echo_never_reports_a_key(cfg: Path) -> None:
-    config = load_llm_config(cfg)
-
-    assert resolve_api_key(config, "echo") is None
-    assert key_source(config, "echo") == "none"
 
 
 # --------------------------------------------------------------------------- #
@@ -257,12 +248,15 @@ def test_settings_create_then_delete_local_provider(client: TestClient) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_saving_settings_drops_existing_sessions(client: TestClient) -> None:
+def test_saving_settings_drops_existing_sessions(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """模型客户端是构造时固化的快照（含 key），配置一变旧会话必须丢弃。
 
     否则界面上刚保存的新 key 对已开的会话无效，现象是「保存没生效」。
     """
-    first = client.post("/api/chat", json={"message": "hi", "provider": "echo"})
+    monkeypatch.setattr("switchboard.server.build_llm", lambda *a, **k: StaticLLM())
+    first = client.post("/api/chat", json={"message": "hi", "provider": "fake"})
     assert first.status_code == 200, first.text
     session_id = first.json()["session_id"]
     assert client.get("/api/health").json()["sessions"] == 1
@@ -274,20 +268,21 @@ def test_saving_settings_drops_existing_sessions(client: TestClient) -> None:
     # 拿旧 id 再发：后端按「没有这个会话」新建，不会复用旧客户端
     again = client.post(
         "/api/chat",
-        json={"message": "hi again", "provider": "echo", "session_id": session_id},
+        json={"message": "hi again", "provider": "fake", "session_id": session_id},
     )
     assert again.status_code == 200
     assert again.json()["session_id"] != session_id
 
 
-def test_probe_echo_is_ok(client: TestClient) -> None:
-    response = client.post("/api/settings/providers/echo/probe", json={})
+def test_echo_kind_is_rejected(client: TestClient) -> None:
+    """离线回显通道已移除；旧配置不能通过设置接口重新创建。"""
+    response = client.put(
+        "/api/settings/providers/echo", json={"kind": "echo", "model": "echo"}
+    )
 
-    body = response.json()
-    assert response.status_code == 200
-    assert body["ok"] is True
-    assert body["kind"] == "echo"
-    assert body["tools_sent"] is False
+    assert response.status_code == 422
+    names = [p["name"] for p in client.get("/api/settings/providers").json()["providers"]]
+    assert "echo" not in names
 
 
 def test_probe_without_key_reports_error_not_500(client: TestClient) -> None:

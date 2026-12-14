@@ -1,21 +1,15 @@
 <script setup lang="ts">
 defineProps<{
-  token: string
   connectionText: string
   connectionState: 'idle' | 'ok' | 'bad'
   halted: boolean
 }>()
 
 const emit = defineEmits<{
-  updateToken: [value: string]
   openSettings: []
   estop: []
   resume: []
 }>()
-
-function updateToken(event: Event): void {
-  emit('updateToken', (event.target as HTMLInputElement).value)
-}
 </script>
 
 <template>
@@ -23,19 +17,9 @@ function updateToken(event: Event): void {
     <div class="brand">
       <span class="mark"></span>
       <h1>switchboard</h1>
+      <span class="sub">电控智能体</span>
     </div>
     <div class="controls">
-      <label class="field">
-        <span>Token</span>
-        <input
-          id="token"
-          type="password"
-          placeholder="本机无需"
-          autocomplete="off"
-          :value="token"
-          @input="updateToken"
-        />
-      </label>
       <span id="conn" class="chip" :class="`chip-${connectionState}`">{{ connectionText }}</span>
       <button
         id="open-settings"

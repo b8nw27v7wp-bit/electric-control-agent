@@ -32,7 +32,6 @@ function form(name: string): ProviderFormState {
 }
 
 function keyLabel(provider: ProviderSettings): string {
-  if (provider.kind === 'echo') return '无需密钥'
   if (provider.key_source === 'env') return `环境变量 ${provider.api_key_env}`
   if (provider.key_source === 'keyring') return '系统凭据库'
   if (provider.key_source === 'file') return '本地文件（明文）'
@@ -106,7 +105,7 @@ function buildDraft(provider: ProviderSettings): ProviderDraft | null {
       localError.value = 'model 不能为空'
       return null
     }
-    if (current.kind !== 'echo' && !current.baseUrl.trim()) {
+    if (!current.baseUrl.trim()) {
       localError.value = 'OpenAI 兼容 provider 必须填 Base URL（含 /v1）'
       return null
     }
@@ -176,7 +175,7 @@ function probeOf(name: string) {
           <span>默认模型</span>
           <select :value="settings.defaultProvider.value" @change="onDefault">
             <option v-for="item in settings.providers.value" :key="item.name" :value="item.name">
-              {{ item.name }}{{ item.key_set || item.kind === 'echo' ? '' : '（未设置 key）' }}
+              {{ item.name }}{{ item.key_set ? '' : '（未设置 key）' }}
             </option>
           </select>
         </label>
@@ -197,7 +196,7 @@ function probeOf(name: string) {
           <button class="settings-item-head" @click="toggle(item.name)">
             <span class="settings-name">{{ item.name }}</span>
             <span class="settings-kind">{{ item.kind }}</span>
-            <span class="chip" :class="item.key_set || item.kind === 'echo' ? 'chip-ok' : ''">
+            <span class="chip" :class="item.key_set ? 'chip-ok' : ''">
               {{ keyLabel(item) }}
             </span>
             <span v-if="item.is_default" class="settings-tag">默认</span>
@@ -212,7 +211,6 @@ function probeOf(name: string) {
                 <select v-model="form(item.name).kind">
                   <option value="openai_compat">openai_compat（OpenAI 兼容）</option>
                   <option value="anthropic">anthropic（原生协议）</option>
-                  <option value="echo">echo（离线回显）</option>
                 </select>
               </label>
               <label>

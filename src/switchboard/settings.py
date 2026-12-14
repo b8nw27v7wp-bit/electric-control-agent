@@ -9,7 +9,8 @@
 - 设置界面写入的覆盖项与明文 key 统一落在 `llm.local.yaml`：它是**本地覆盖层**
   （已 gitignore），字段级覆盖 `llm.yaml`；`api_key` 环境变量优先于它。
   `llm.yaml` 保持人工维护，界面不回写它，避免 pyyaml 重排/丢注释。
-- 文件缺失时返回安全的默认值，让 `switchboard selftest` 与离线演示开箱即用。
+- 文件缺失时返回空配置（没有 provider），由调用方在需要模型时报错；
+  设备侧 selftest 不依赖模型配置。
 - 非法配置在装载期抛 `SettingsError`，不要等到第一次调用模型才炸。
 """
 
@@ -63,7 +64,7 @@ class ProviderConfig(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    kind: Literal["echo", "anthropic", "openai_compat"] = "openai_compat"
+    kind: Literal["anthropic", "openai_compat"] = "openai_compat"
     model: str = ""
 
     # --- OpenAI 兼容 ---
@@ -95,10 +96,8 @@ class ProviderConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check(self) -> ProviderConfig:
-        if self.kind == "echo":
-            return self
         if not self.model:
-            raise ValueError("非 echo 的 provider 必须提供 model")
+            raise ValueError("provider 必须提供 model")
         if self.kind == "openai_compat" and not self.base_url:
             raise ValueError("openai_compat 必须提供 base_url（含 /v1）")
         return self
@@ -109,10 +108,9 @@ class LLMConfig(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    default: str = "echo"
-    providers: dict[str, ProviderConfig] = Field(
-        default_factory=lambda: {"echo": ProviderConfig(kind="echo", model="echo")}
-    )
+    #: 空字符串只在「一个 provider 都没有」时合法；调用模型前必须配置。
+    default: str = ""
+    providers: dict[str, ProviderConfig] = Field(default_factory=dict)
     #: 来自 `llm.local.yaml` 的明文密钥，只在进程内用于发请求。
     #: `exclude=True` + `repr=False`：`model_dump()` 与日志都不会带出它。
     #: 取值一律走 `resolve_api_key()`（环境变量优先），不要直接读这个字典。
@@ -121,7 +119,11 @@ class LLMConfig(BaseModel):
     @model_validator(mode="after")
     def _check(self) -> LLMConfig:
         if not self.providers:
-            raise ValueError("providers 不能为空")
+            if self.default:
+                raise ValueError("providers 为空时 default 必须为空")
+            return self
+        if not self.default:
+            raise ValueError("必须指定 default provider")
         if self.default not in self.providers:
             known = "、".join(sorted(self.providers))
             raise ValueError(f"default={self.default!r} 未在 providers 中定义；已配置: {known}")
@@ -277,7 +279,7 @@ def _merge_llm(
 def load_llm_config(config_dir: str | Path) -> LLMConfig:
     """装载模型配置：`llm.yaml` 是基线，`llm.local.yaml` 按字段覆盖。
 
-    两个文件都不存在时返回仅含 echo 的默认配置（离线演示开箱即用）。
+    两个文件都不存在时返回空配置（没有 provider）；`build_llm` 会给明确报错。
     """
     root = Path(config_dir)
     base_path = root / LLM_FILENAME
@@ -300,8 +302,6 @@ def resolve_api_key(config: LLMConfig, name: str) -> str | None:
     返回值**只**用于发请求，不要放进 API 响应、日志或异常文本。
     """
     spec = config.providers[name]
-    if spec.kind == "echo":
-        return None
     env_key = os.environ.get(spec.api_key_env, "").strip()
     if env_key:
         return env_key
@@ -317,8 +317,6 @@ def key_source(config: LLMConfig, name: str) -> Literal["env", "keyring", "file"
     `file` 是降级状态：系统凭据库不可用时，key 只能躺在 `llm.local.yaml` 里。
     """
     spec = config.providers[name]
-    if spec.kind == "echo":
-        return "none"
     if os.environ.get(spec.api_key_env, "").strip():
         return "env"
     if secret_store().get(name):

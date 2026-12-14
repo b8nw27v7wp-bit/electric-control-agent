@@ -138,7 +138,7 @@ class ProviderEditRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["echo", "anthropic", "openai_compat"] | None = None
+    kind: Literal["anthropic", "openai_compat"] | None = None
     model: str | None = None
     base_url: str | None = None
     api_key_env: str | None = None
@@ -439,10 +439,9 @@ def create_app(
                     "kind": spec.kind,
                     "model": spec.model,
                     "base_url": spec.base_url,
-                    # echo 不读 key；不要把它显示成需要 OPENAI_API_KEY（与 CLI models 一致）
-                    "key_env": None if spec.kind == "echo" else spec.api_key_env,
-                    # echo 不需要密钥；其余看 env 或本地覆盖层（回显来源，不回显明文）
-                    "key_set": spec.kind == "echo" or key_source(config, name) != "none",
+                    "key_env": spec.api_key_env,
+                    # 密钥只看环境变量 / 凭据库 / 本地覆盖层有没有值，不回显明文
+                    "key_set": key_source(config, name) != "none",
                 }
             )
         return {"default": config.default, "providers": items}
@@ -459,9 +458,8 @@ def create_app(
             "kind": spec.kind,
             "model": spec.model,
             "base_url": spec.base_url,
-            "api_key_env": None if spec.kind == "echo" else spec.api_key_env,
-            # echo 永远可用；其它 provider 看 env / 本地覆盖层有没有值
-            "key_set": spec.kind == "echo" or source != "none",
+            "api_key_env": spec.api_key_env,
+            "key_set": source != "none",
             "key_source": source,
             "supports_tools": spec.supports_tools,
             "supports_tool_choice": spec.supports_tool_choice,
@@ -565,18 +563,6 @@ def create_app(
             probe_spec = ProviderConfig.model_validate(merged)
         except Exception as exc:  # noqa: BLE001 - 草稿不合法直接回给界面
             return {"ok": False, "error": f"草稿不合法: {exc}", "latency_ms": 0}
-
-        if probe_spec.kind == "echo":
-            return {
-                "ok": True,
-                "kind": "echo",
-                "model": "echo",
-                "latency_ms": 0,
-                "reply": "echo 不调用模型",
-                "tools_sent": False,
-                "tool_calls": 0,
-                "error": None,
-            }
 
         try:
             llm = build_one(probe_spec, api_key=api_key)

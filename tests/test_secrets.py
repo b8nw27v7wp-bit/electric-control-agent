@@ -18,11 +18,8 @@ from switchboard.settings import (
 )
 
 BASE_YAML = """\
-default: echo
+default: fake
 providers:
-  echo:
-    kind: echo
-    model: echo
   fake:
     kind: openai_compat
     base_url: https://example.invalid/v1

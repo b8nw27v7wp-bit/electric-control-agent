@@ -29,7 +29,6 @@ const {
   bannerText,
   connectionText,
   connectionState,
-  token,
   toast,
   selectProvider,
   reloadModels,
@@ -43,7 +42,6 @@ const {
   dropSession,
   emergencyStop,
   resume,
-  updateToken,
   showToast,
   start,
   stop,
@@ -77,11 +75,9 @@ onBeforeUnmount(stop)
 
 <template>
   <TopBar
-    :token="token"
     :connection-text="connectionText"
     :connection-state="connectionState"
     :halted="halted"
-    @update-token="updateToken"
     @open-settings="settingsOpen = true"
     @estop="emergencyStop"
     @resume="resume"

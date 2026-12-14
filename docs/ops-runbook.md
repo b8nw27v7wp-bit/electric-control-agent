@@ -131,8 +131,15 @@ switchboard audit --file audit/audit.jsonl --export audit/export.jsonl
 
 - `server.bind` 默认 `127.0.0.1`；改成非回环地址时必须设置
   `SWITCHBOARD_TOKEN`（`server.token_env`），否则拒绝启动。
-  鉴权按**实际**监听地址判定（`serve --host` 也算），页面顶栏的 Token 输入框
-  会让 `/api/*` 请求带上 `Authorization: Bearer`。
+  鉴权按**实际**监听地址判定（`serve --host` 也算）。页面不提供 token 输入框
+  （个人本机场景不需要）：所有 `/api/*` 请求仍会带 `Authorization: Bearer …`，
+  值取自浏览器 localStorage 的 `switchboard.token`。需要时在浏览器控制台预置一次：
+
+  ```js
+  localStorage.setItem('switchboard.token', '<token>')
+  ```
+
+  或者由反向代理注入请求头，页面本身不负责存放凭据。
 - 确认 token 的跨进程密钥是 `SWITCHBOARD_CONFIRM_SECRET`；不设置则每个进程随机。
   密钥只放环境变量，不要写进配置文件或仓库。
 - 所有写入必须经过 `CommandGateway`：策略 → 下发 → 回读 → 审计。

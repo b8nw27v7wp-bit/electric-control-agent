@@ -78,9 +78,9 @@
 | `policy/` | 四类规则、短路判定、fail-closed | `tests/test_policy_rules.py` 8 项正/反例矩阵；`tests/test_policy_watch_points.py` 3 项覆盖 `watch_points()`；确认 token 单次使用 |
 | `gateway.py` | 单点/批量写、回读、confirm、急停 | `staleness` 暴露每点陈旧阈值；审计降级时回执 `audit_ok=False`；非独占设备回读不一致仍返回 `verify_mismatch`，但回执 `warning` + 审计 `warning`（不做仲裁）；`tests/test_gateway.py` 覆盖独占/非独占两路与急停跳过互锁 |
 | `skills/` | 6 个内置 Skill（含 `set_scene`；`emergency` 不暴露给模型） | `Skill[Args]` 泛型化（`run()` 拿得到具体字段）；`tests/test_scene.py` 6 项：顺序、未知场景、部分失败 2/3 如实报告、批次超限一条不下发 |
-| `agent/` | 循环、会话、Anthropic + OpenAI 兼容 + Echo | `tests/test_agent.py` 14 项（脚本化假模型）：错误回灌、同轮串行、`max_steps`、token 不进 tool_result；系统提示改为**读取时判陈旧** |
+| `agent/` | 循环、会话、Anthropic + OpenAI 兼容适配器（测试用 `StaticLLM` 假模型） | `tests/test_agent.py` 14 项（脚本化假模型）：错误回灌、同轮串行、`max_steps`、token 不进 tool_result；系统提示改为**读取时判陈旧** |
 | `audit.py` | 内存 + JSONL 落盘 | `tests/test_audit.py` 8 项：字段完整、重启追加、轮转不丢记录、目录不可写时只降级不回滚、非独占 `warning` 落进 JSONL |
-| `server.py` + `web/` | HTTP API + 极简页面 | `tests/test_server.py` 12 项：健康/状态/对话/场景/急停/确认 404/故障注入/非本机无 token 拒启与 401/little 字序档案经 `/api/mock/seed` 写入后回读正确/echo 不显示密钥依赖 |
+| `server.py` + `web/` | HTTP API + 极简页面 | `tests/test_server.py` 12 项：健康/状态/对话/场景/急停/确认 404/故障注入/非本机无 token 拒启与 401/little 字序档案经 `/api/mock/seed` 写入后回读正确/未配置密钥时明确报错 |
 | `cli.py` | 9 个子命令 | `read --raw` 打印原始字/地址/字序/`read_at`；`selftest` 新增「场景批量执行」，现 8 个环节；回执打印 `[告警]`；`audit --file/--tail/--since/--json/--export` 可查历史 JSONL |
 | `scripts/hardware_check.py` | 现场验收脚本（M6.7） | 默认只读；`--expect-raw` / `--expect` 核对，`--write` 走 `CommandGateway` 且强制写后回读，`--estop` 可选，文本/JSON 报告；无跳过回读的开关；`tests/test_hardware_check.py` 5 项子进程回归（只读不写、期望值失败非零退出、写入+急停、little 字序）；**尚未在真机运行** |
 | `scripts/word_order_probe.py` | 字序核对（P1.5） | 只读 32 位点，按 big/little 解码并与已知值比对；`tests/test_word_order_probe.py` 6 项；**真机未核对** |
@@ -116,7 +116,7 @@
 | M4.1–M4.4 假模型 / 错误回灌 / 串行 / 上下文质量 | 关闭 | `tests/test_agent.py` 14 项 |
 | M4.5 确认回路 | 部分 | HTTP `/api/confirm` + token 单次/单点/120s 已实现；CLI 仍是 `set ... --confirm TOKEN` 重跑，**没有**交互式 y/n。见 `docs/completion-plan.md` P2.1 |
 | M4.6 真模型冒烟 | 关闭（真模型） | 2026-12-14 DeepSeek（`deepseek-chat`，OpenAI 兼容口）：CLI `chat` 两轮（开→关客厅灯、读电表电压/总功率）与 HTTP `/api/chat` 两轮（走廊灯开→关+读数）均完成写后回读；水泵 `relay_7` 命中 `CF-pump` 返回待确认，`/api/confirm` 回执 `applied` + `verified` + `audit_ok`，同一 token 重放 404。传输层仍是 Mock，真机未接 |
-| M5.5 HTTP 端点与鉴权 | 关闭 | `tests/test_server.py` 12 项（含 little 字序档案经 `/api/mock/seed` 写入后回读、echo 密钥元数据）；设置界面后端 `/api/settings/providers`（列表 / 增改 / 删除 / 设默认 / 连通性探测），`tests/test_settings.py` 23 项 + `tests/test_secrets.py` 9 项：覆盖层字段级合并、密钥存系统凭据库（env 优先、明文不落文件、删除清条目、旧明文启动时迁库）、接口不回显明文、写前校验不落盘、基线文件不被改写、探测失败返回 200+ok:false |
+| M5.5 HTTP 端点与鉴权 | 关闭 | `tests/test_server.py` 12 项（含 little 字序档案经 `/api/mock/seed` 写入后回读、缺密钥时的错误路径）；设置界面后端 `/api/settings/providers`（列表 / 增改 / 删除 / 设默认 / 连通性探测），`tests/test_settings.py` 23 项 + `tests/test_secrets.py` 9 项：覆盖层字段级合并、密钥存系统凭据库（env 优先、明文不落文件、删除清条目、旧明文启动时迁库）、接口不回显明文、写前校验不落盘、基线文件不被改写、探测失败返回 200+ok:false |
 | M6.1 `word_order` | 关闭（离线） | 档案级 `big|little`；`tests/test_word_order.py` 7 项：float32/int32/uint32 往返、16 位不受影响、`Device` 读写传递、mock 初值预置、默认 big；另有 `tests/test_server.py` 的 `/api/mock/seed` 字序回归。编解码与调用点已覆盖，真机字序未核对 |
 | M6.2 地址基准核对（工具/文档部分） | 关闭（离线） | `address` 明确为 0-based 协议地址；`switchboard read --raw` 与 `hardware_check.py --expect-raw` / `--expect` 提供核对入口。现场已知寄存器核对未做 |
 | M6.3 RTU 真串口 | 未做 | 需真实串口 / RS-485 硬件；`[modbus]` extra 已包含 pyserial；假 client 单测 + `tests/test_p1_rtu_simulation.py` 3 项（同口多从站、读超时重连、写不重放） |

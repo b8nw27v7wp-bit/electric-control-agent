@@ -137,24 +137,3 @@ class AnthropicLLM:
         close = getattr(self._client, "close", None)
         if close is not None:
             await close()
-
-
-class EchoLLM:
-    """离线占位实现。
-
-    不做任何推理，把最后一次工具结果原样回显。
-    用途：在没有 API key 的环境里验证循环与分发逻辑是否通。
-    """
-
-    async def complete(
-        self,
-        *,
-        system: str,
-        messages: list[dict[str, Any]],
-        tools: list[dict[str, Any]],
-    ) -> LLMTurn:
-        last = messages[-1] if messages else None
-        content = last.get("content") if isinstance(last, dict) else None
-        if isinstance(content, list) and content and isinstance(content[0], dict):
-            return LLMTurn(text=f"[echo] {content[0].get('content', '')}")
-        return LLMTurn(text="[echo] 收到。当前为离线模式，未调用模型。")

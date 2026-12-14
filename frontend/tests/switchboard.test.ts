@@ -41,7 +41,7 @@ describe('useSwitchboard', () => {
   it('切换模型清空会话，并保留下一条消息新开会话的提示', () => {
     const board = useSwitchboard()
     board.providers.value = [
-      { name: 'echo', kind: 'echo', model: 'echo', key_set: true },
+      { name: 'deepseek', kind: 'openai_compat', model: 'deepseek-chat', key_set: true },
       { name: 'other', kind: 'openai_compat', model: 'model-x', key_set: false },
     ]
     board.sessionId.value = 'old-session'
@@ -62,10 +62,10 @@ describe('useSwitchboard', () => {
         return Promise.resolve(
           response({
             session_id: 'session-1',
-            provider: 'echo',
-            model: 'echo',
+            provider: 'deepseek',
+            model: 'deepseek-chat',
             reset: false,
-            reply: '[echo] 你好',
+            reply: '灯已打开，回读确认。',
             pending: [],
           }),
         )
@@ -80,7 +80,7 @@ describe('useSwitchboard', () => {
     expect(board.sessionId.value).toBe('session-1')
     expect(board.messages.value.map((item) => [item.role, item.text])).toEqual([
       ['user', '你好'],
-      ['assistant', '[echo] 你好'],
+      ['assistant', '灯已打开，回读确认。'],
     ])
     const init = fetchMock.mock.calls[0][1] as RequestInit
     expect(JSON.parse(String(init.body))).toEqual({

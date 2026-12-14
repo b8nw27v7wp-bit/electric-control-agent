@@ -26,7 +26,7 @@ export interface ProviderFormState {
   extraHeaders: string
 }
 
-const KIND_VALUES = new Set(['echo', 'openai_compat', 'anthropic'])
+const KIND_VALUES = new Set(['openai_compat', 'anthropic'])
 
 function asKind(value: string): ProviderDraft['kind'] {
   return (KIND_VALUES.has(value) ? value : 'openai_compat') as ProviderDraft['kind']
