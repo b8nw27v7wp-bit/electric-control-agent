@@ -23,6 +23,22 @@ pip install "switchboard[modbus,http,llm,llm-openai]==0.1.0"
 升级：停服务 → 备份 `config/` 与 `audit/` → 安装新 wheel → `switchboard selftest` →
 启动。回滚见 §7。
 
+### 前端源码与重新构建
+
+wheel 已包含 Vue 构建产物，部署机不需要 Node.js。只有修改 `frontend/` 后才需要：
+
+```powershell
+cd frontend
+npm ci
+npm run test
+npm run build
+```
+
+`npm run build` 先执行 TypeScript/Vue 类型检查，再把带哈希的 JS/CSS 写入
+`src/switchboard/web/`；随后构建 wheel 时会一并打包。打 wheel 前删除仓库根的
+`build/`，否则 setuptools 的 `build/lib` 缓存会把上一次的哈希资源一起带进包。
+不要用开发服务器替代生产交付，生产页面仍由 FastAPI 的 `/` 与 `/static/` 同源托管。
+
 ## 2. 配置目录
 
 ```

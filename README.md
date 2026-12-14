@@ -156,8 +156,9 @@ switchboard/
 │   │   ├── context.py
 │   │   ├── session.py
 │   │   └── loop.py
-│   ├── web/                        # 极简单页（无构建链）
+│   ├── web/                        # Vue 3 + Vite 构建产物（FastAPI 静态托管）
 │   └── cli.py
+├── frontend/                       # Web 源码：Vue 3 + TypeScript + Vite + Vitest
 ├── scripts/
 │   ├── check.py                    # 一条命令跑完 pytest → ruff → mypy（--full 加 selftest）
 │   ├── hardware_check.py           # 现场验收：读点核对、可选写入与急停（默认只读）
@@ -226,6 +227,26 @@ git config core.hooksPath .githooks
 
 钩子文件在 `.githooks/pre-push`；失败会阻止推送，`git push --no-verify` 可临时跳过。
 
+### Web 前端开发
+
+日常运行使用 wheel 内已经构建好的页面，不需要 Node.js。只有修改 `frontend/` 源码、
+重新构建前端时才需要 Node.js 与 npm：
+
+```powershell
+cd frontend
+npm ci
+npm run test
+npm run build   # vue-tsc 类型检查 + Vite 构建到 src/switchboard/web/
+```
+
+构建产物随 Python 包分发。重新打 wheel 前先删除 `build/`：setuptools 会保留上一次
+`build/lib` 里的 `web/assets`，不清掉会把旧哈希文件一起打进包。前端开发服务器可用
+`npm run dev`，默认监听 `http://127.0.0.1:5173/`，并把 `/api` 代理到
+`http://127.0.0.1:8080/`；使用前先在 8080 端口启动 `switchboard serve`。重构计划见
+[`docs/frontend-vue-refactor-plan.md`](docs/frontend-vue-refactor-plan.md)，
+右侧实时分析栏的数据口径见
+[`docs/frontend-analytics-panel.md`](docs/frontend-analytics-panel.md)。
+
 接真实硬件时，把 `config/devices/*.yaml` 里的 `transport` 段改成实际地址即可，
 Skill 层与 Agent 层完全不用动。
 
@@ -290,7 +311,8 @@ if receipt.status != "applied":
 （默认 poll 1s，可切 pull）、审计 JSONL 落盘（轮转、降级标记、`warning` 字段、
 `audit --file` 历史查询）、
 HTTP API + 极简 Web（对话、设备状态、急停、审计、确认弹窗、场景按钮、
-虚拟设备初值与故障注入）、CLI 九个子命令（`read --raw` 打印原始字、地址、字序与 `read_at`）。
+虚拟设备初值与故障注入、右侧可滚动栏：功率/用电/电压/电流折线、实时热力图与设备状态）、
+CLI 九个子命令（`read --raw` 打印原始字、地址、字序与 `read_at`）。
 
 `scripts/hardware_check.py` 提供现场验收入口：默认只读，`--expect-raw` / `--expect`
 核对地址基准与工程值，`--write` 的写入一律经 `CommandGateway` 且强制写后回读，
@@ -308,9 +330,9 @@ HTTP API + 极简 Web（对话、设备状态、急停、审计、确认弹窗�
 zip；运维步骤见 [`docs/ops-runbook.md`](docs/ops-runbook.md)，交付评审见
 [`docs/v1-delivery-review.md`](docs/v1-delivery-review.md)。
 
-`switchboard selftest` 覆盖 8 个环节：初始读取、写后回读、越界拒绝、
+`switchboard selftest` 覆盖 9 个环节：初始读取、写后回读、越界拒绝、
 跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性与审计未降级——当前 9/9 通过；
-`tests/` 200 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
+`tests/` 244 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
 非独占告警用例、`hardware_check.py` / `word_order_probe.py` / `soak.py` /
 `archive_release.py` 的交付工具回归），
 `scripts/check.py --full` 一条命令跑完 pytest → ruff → mypy → selftest。
