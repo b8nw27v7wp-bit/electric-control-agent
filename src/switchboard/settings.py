@@ -6,12 +6,17 @@
 
 约定：
 - 密钥**只**从环境变量读（`api_key_env` 指向变量名），配置文件和仓库里不出现明文。
+- 设置界面写入的覆盖项与明文 key 统一落在 `llm.local.yaml`：它是**本地覆盖层**
+  （已 gitignore），字段级覆盖 `llm.yaml`；`api_key` 环境变量优先于它。
+  `llm.yaml` 保持人工维护，界面不回写它，避免 pyyaml 重排/丢注释。
 - 文件缺失时返回安全的默认值，让 `switchboard selftest` 与离线演示开箱即用。
 - 非法配置在装载期抛 `SettingsError`，不要等到第一次调用模型才炸。
 """
 
 from __future__ import annotations
 
+import contextlib
+import os
 from pathlib import Path
 from typing import Any, Literal
 
@@ -21,7 +26,30 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from switchboard.errors import SettingsError
 
 LLM_FILENAME = "llm.yaml"
+#: 设置界面生成的本地覆盖层（含可选明文 key）。不进版本库。
+LOCAL_LLM_FILENAME = "llm.local.yaml"
 RUNTIME_FILENAME = "runtime.yaml"
+
+#: 设置界面允许编辑并写入 `llm.local.yaml` 的字段。白名单式：未知键直接拒绝，
+#: 免得手误把内部字段写穿（`api_key` 不走这里，单独处理）。
+EDITABLE_PROVIDER_FIELDS = frozenset(
+    {
+        "kind",
+        "model",
+        "base_url",
+        "api_key_env",
+        "supports_tools",
+        "supports_tool_choice",
+        "strict_tools",
+        "system_role",
+        "max_tokens_field",
+        "extra_headers",
+        "max_tokens",
+        "temperature",
+        "timeout_s",
+        "effort",
+    }
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -76,7 +104,7 @@ class ProviderConfig(BaseModel):
 
 
 class LLMConfig(BaseModel):
-    """`config/llm.yaml` 的模型。"""
+    """`config/llm.yaml` + `config/llm.local.yaml` 合并后的模型配置。"""
 
     model_config = ConfigDict(frozen=True)
 
@@ -84,6 +112,10 @@ class LLMConfig(BaseModel):
     providers: dict[str, ProviderConfig] = Field(
         default_factory=lambda: {"echo": ProviderConfig(kind="echo", model="echo")}
     )
+    #: 来自 `llm.local.yaml` 的明文密钥，只在进程内用于发请求。
+    #: `exclude=True` + `repr=False`：`model_dump()` 与日志都不会带出它。
+    #: 取值一律走 `resolve_api_key()`（环境变量优先），不要直接读这个字典。
+    api_keys: dict[str, str] = Field(default_factory=dict, repr=False, exclude=True)
 
     @model_validator(mode="after")
     def _check(self) -> LLMConfig:
@@ -178,15 +210,248 @@ def _read_yaml(path: Path) -> dict[str, Any]:
     return raw
 
 
+def list_provider_origins(config_dir: str | Path) -> dict[str, Literal["base", "local", "both"]]:
+    """每个 provider 的定义来源：基线、本地覆盖，还是两者都有。
+
+    设置界面用它决定能否删除（只有纯 local 的才能删）。
+    """
+    root = Path(config_dir)
+    base_path = root / LLM_FILENAME
+    base: dict[str, Any] = _read_yaml(base_path) if base_path.exists() else {}
+    local = _read_local_raw(config_dir)
+    base_names = set((base.get("providers") or {}).keys())
+    local_names = set((local.get("providers") or {}).keys())
+    origins: dict[str, Literal["base", "local", "both"]] = {}
+    for name in base_names | local_names:
+        if name in base_names and name in local_names:
+            origins[name] = "both"
+        elif name in base_names:
+            origins[name] = "base"
+        else:
+            origins[name] = "local"
+    return origins
+
+
+def local_settings_path(config_dir: str | Path) -> Path:
+    """设置界面的覆盖层路径。调用方拿它做提示与备份，不要直接读里面的 key。"""
+    return Path(config_dir) / LOCAL_LLM_FILENAME
+
+
+def _merge_llm(
+    base: dict[str, Any], local: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """字段级合并 `llm.yaml` 与本地覆盖层，返回 (合并后配置, 明文密钥表)。"""
+    if not local:
+        return base, {}
+
+    local_providers = local.get("providers") or {}
+    if not isinstance(local_providers, dict):
+        raise SettingsError(f"{LOCAL_LLM_FILENAME}: providers 必须是映射")
+
+    providers: dict[str, Any] = dict(base.get("providers") or {})
+    api_keys: dict[str, str] = {}
+    for name, overlay in local_providers.items():
+        if not isinstance(overlay, dict):
+            raise SettingsError(f"{LOCAL_LLM_FILENAME}: providers.{name} 必须是映射")
+        current: dict[str, Any] = dict(providers.get(name) or {})
+        for field_name, value in overlay.items():
+            if field_name == "api_key":
+                if isinstance(value, str) and value.strip():
+                    api_keys[name] = value.strip()
+                continue
+            if field_name not in EDITABLE_PROVIDER_FIELDS:
+                raise SettingsError(
+                    f"{LOCAL_LLM_FILENAME}: providers.{name}.{field_name} 不是可编辑字段"
+                )
+            current[field_name] = value
+        providers[name] = current
+
+    merged: dict[str, Any] = dict(base)
+    merged["providers"] = providers
+    if local.get("default"):
+        merged["default"] = local["default"]
+    return merged, api_keys
+
+
 def load_llm_config(config_dir: str | Path) -> LLMConfig:
-    """装载模型配置。文件缺失时返回仅含 echo 的默认配置。"""
-    path = Path(config_dir) / LLM_FILENAME
-    if not path.exists():
-        return LLMConfig()
+    """装载模型配置：`llm.yaml` 是基线，`llm.local.yaml` 按字段覆盖。
+
+    两个文件都不存在时返回仅含 echo 的默认配置（离线演示开箱即用）。
+    """
+    root = Path(config_dir)
+    base_path = root / LLM_FILENAME
+    local_path = root / LOCAL_LLM_FILENAME
+
+    base: dict[str, Any] = _read_yaml(base_path) if base_path.exists() else {}
+    local: dict[str, Any] = _read_yaml(local_path) if local_path.exists() else {}
+
+    merged, api_keys = _merge_llm(base, local)
     try:
-        return LLMConfig.model_validate(_read_yaml(path))
+        return LLMConfig.model_validate({**merged, "api_keys": api_keys})
     except Exception as exc:
-        raise SettingsError(f"{LLM_FILENAME} 非法: {exc}") from exc
+        where = LOCAL_LLM_FILENAME if local else LLM_FILENAME
+        raise SettingsError(f"{where} 非法: {exc}") from exc
+
+
+def resolve_api_key(config: LLMConfig, name: str) -> str | None:
+    """取实际生效的密钥：环境变量优先，其次本地覆盖层。
+
+    返回值**只**用于发请求，不要放进 API 响应、日志或异常文本。
+    """
+    spec = config.providers[name]
+    if spec.kind == "echo":
+        return None
+    env_key = os.environ.get(spec.api_key_env, "").strip()
+    if env_key:
+        return env_key
+    return config.api_keys.get(name) or None
+
+
+def key_source(config: LLMConfig, name: str) -> Literal["env", "local", "none"]:
+    """密钥来源，供设置界面显示「已设置」而不回显明文。"""
+    spec = config.providers[name]
+    if spec.kind == "echo":
+        return "none"
+    if os.environ.get(spec.api_key_env, "").strip():
+        return "env"
+    if config.api_keys.get(name):
+        return "local"
+    return "none"
+
+
+def _dump_local(local: dict[str, Any]) -> str:
+    header = (
+        "# switchboard 本地模型覆盖 —— 设置界面生成，请勿提交到版本库。\n"
+        "# 环境变量优先：设置了 provider 的 api_key_env，这里的 api_key 不生效。\n"
+    )
+    body = yaml.safe_dump(local, allow_unicode=True, sort_keys=False, default_flow_style=False)
+    return header + body
+
+
+def _write_local(config_dir: str | Path, local: dict[str, Any]) -> None:
+    """原子写本地覆盖层；内容为空时删掉文件，避免留下空壳。"""
+    path = local_settings_path(config_dir)
+    if not local.get("providers") and not local.get("default"):
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(_dump_local(local), encoding="utf-8")
+    # Windows 上 chmod 只影响只读位，做不到真正的 0600；尽力而为，不因失败中断。
+    with contextlib.suppress(OSError):
+        tmp.chmod(0o600)
+    os.replace(tmp, path)
+
+
+def _commit_local(config_dir: str | Path, local: dict[str, Any]) -> LLMConfig:
+    """写前校验 → 原子写 → 回读校验；回读失败则恢复旧文件内容。
+
+    与设备写入同一条纪律：改配置也要能证实结果，不能「写进去就算成功」。
+    """
+    root = Path(config_dir)
+    base_path = root / LLM_FILENAME
+    base: dict[str, Any] = _read_yaml(base_path) if base_path.exists() else {}
+
+    merged, api_keys = _merge_llm(base, local)
+    try:
+        LLMConfig.model_validate({**merged, "api_keys": api_keys})
+    except Exception as exc:
+        raise SettingsError(f"配置未通过校验，未写入: {exc}") from exc
+
+    path = local_settings_path(config_dir)
+    previous = path.read_text(encoding="utf-8") if path.exists() else None
+
+    _write_local(config_dir, local)
+    try:
+        return load_llm_config(config_dir)
+    except SettingsError:
+        if previous is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(previous, encoding="utf-8")
+        raise
+
+
+def _read_local_raw(config_dir: str | Path) -> dict[str, Any]:
+    path = local_settings_path(config_dir)
+    return _read_yaml(path) if path.exists() else {}
+
+
+def _check_provider_name(name: str) -> None:
+    if not name or not name.replace("_", "").replace("-", "").isalnum():
+        raise SettingsError(f"provider 名 {name!r} 不合法：只允许字母、数字、下划线与连字符")
+
+
+def save_provider(
+    config_dir: str | Path,
+    name: str,
+    patch: dict[str, Any],
+    *,
+    api_key: str | None = None,
+) -> LLMConfig:
+    """写入单个 provider 的覆盖项（含可选 key），返回重新装载后的配置。
+
+    契约：
+    - `patch` 只接受 `EDITABLE_PROVIDER_FIELDS` 里的键，未知键抛 `SettingsError`。
+    - `api_key=None` 表示「不改动」；空字符串表示「清除」；其它值原样保存。
+    - 保存前后各校验一次；失败不落盘，已落盘则回滚。
+    """
+    _check_provider_name(name)
+    unknown = set(patch) - EDITABLE_PROVIDER_FIELDS
+    if unknown:
+        raise SettingsError(f"不可编辑的字段: {', '.join(sorted(unknown))}")
+
+    local = _read_local_raw(config_dir)
+    providers = dict(local.get("providers") or {})
+    overlay: dict[str, Any] = dict(providers.get(name) or {})
+    overlay.update(patch)
+    if api_key is not None:
+        if api_key.strip():
+            overlay["api_key"] = api_key.strip()
+        else:
+            overlay.pop("api_key", None)
+    providers[name] = overlay
+    local["providers"] = providers
+    return _commit_local(config_dir, local)
+
+
+def delete_provider(config_dir: str | Path, name: str) -> LLMConfig:
+    """删除覆盖层里的 provider。
+
+    基线 `llm.yaml` 里定义的 provider 不能从界面删除——那会让「删掉」看起来生效、
+    重启后又复活。要下线基线项，改 `llm.yaml`。
+    """
+    root = Path(config_dir)
+    base_path = root / LLM_FILENAME
+    base: dict[str, Any] = _read_yaml(base_path) if base_path.exists() else {}
+    if name in (base.get("providers") or {}):
+        raise SettingsError(
+            f"{name!r} 定义在 {LLM_FILENAME} 基线上，界面无法删除；请编辑该文件"
+        )
+
+    local = _read_local_raw(config_dir)
+    providers = dict(local.get("providers") or {})
+    if name not in providers:
+        raise SettingsError(f"没有可删除的 provider {name!r}")
+    providers.pop(name)
+    if providers:
+        local["providers"] = providers
+    else:
+        local.pop("providers", None)
+    if local.get("default") == name:
+        local.pop("default", None)
+    return _commit_local(config_dir, local)
+
+
+def save_default(config_dir: str | Path, name: str) -> LLMConfig:
+    """把 `name` 设为默认 provider（写进覆盖层，不改 `llm.yaml`）。"""
+    config = load_llm_config(config_dir)
+    if name not in config.providers:
+        known = "、".join(sorted(config.providers))
+        raise SettingsError(f"没有 provider {name!r}；已配置: {known}")
+    local = _read_local_raw(config_dir)
+    local["default"] = name
+    return _commit_local(config_dir, local)
 
 
 def load_runtime_settings(config_dir: str | Path) -> RuntimeSettings:

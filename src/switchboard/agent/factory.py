@@ -9,7 +9,7 @@ from __future__ import annotations
 from switchboard.agent.llm import AnthropicLLM, EchoLLM, LLMClient
 from switchboard.agent.openai_compat import OpenAICompatLLM
 from switchboard.errors import SettingsError
-from switchboard.settings import LLMConfig, ProviderConfig
+from switchboard.settings import LLMConfig, ProviderConfig, resolve_api_key
 
 
 def build_llm(
@@ -18,13 +18,16 @@ def build_llm(
     provider: str | None = None,
     model: str | None = None,
 ) -> LLMClient:
-    """构造客户端。`provider` 缺省用 `llm.yaml` 的 default。"""
+    """构造客户端。`provider` 缺省用 `llm.yaml` 的 default。
+
+    密钥按 `resolve_api_key()` 取：环境变量优先，其次本地覆盖层里的值。
+    """
     name = config.resolve_name(provider)
     spec = config.provider(name)
-    return _build_one(spec, model or spec.model)
+    return _build_one(spec, model or spec.model, resolve_api_key(config, name))
 
 
-def _build_one(spec: ProviderConfig, model: str) -> LLMClient:
+def _build_one(spec: ProviderConfig, model: str, api_key: str | None) -> LLMClient:
     if spec.kind == "echo":
         return EchoLLM()
     if spec.kind == "anthropic":
@@ -39,6 +42,7 @@ def _build_one(spec: ProviderConfig, model: str) -> LLMClient:
             base_url=spec.base_url or "",
             model=model,
             api_key_env=spec.api_key_env,
+            api_key=api_key,
             max_tokens=spec.max_tokens,
             temperature=spec.temperature,
             timeout_s=spec.timeout_s,
@@ -50,6 +54,14 @@ def _build_one(spec: ProviderConfig, model: str) -> LLMClient:
             extra_headers=spec.extra_headers,
         )
     raise SettingsError(f"未知 provider kind: {spec.kind}")
+
+
+def build_one(
+    spec: ProviderConfig, model: str | None = None, *, api_key: str | None = None
+) -> LLMClient:
+    """按单个 provider spec 构造客户端：设置界面的连通性探测用它，
+    不需要先落盘成完整 `LLMConfig`。"""
+    return _build_one(spec, model or spec.model, api_key)
 
 
 def describe_llm(

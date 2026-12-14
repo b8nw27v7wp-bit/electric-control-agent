@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import os
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -25,9 +26,9 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from switchboard.agent.factory import build_llm
+from switchboard.agent.factory import build_llm, build_one
 from switchboard.agent.session import AgentSession
 from switchboard.config import Runtime
 from switchboard.errors import LLMError, ProfileError, SettingsError, SignalError
@@ -37,7 +38,17 @@ from switchboard.models import (
     finite_or_none,
     utcnow,
 )
-from switchboard.settings import LLMConfig
+from switchboard.settings import (
+    LLMConfig,
+    ProviderConfig,
+    delete_provider,
+    key_source,
+    list_provider_origins,
+    local_settings_path,
+    resolve_api_key,
+    save_default,
+    save_provider,
+)
 from switchboard.skills.base import SkillContext
 from switchboard.skills.builtin.scene import SetSceneArgs
 from switchboard.transport.mock import MockTransport
@@ -104,6 +115,54 @@ class FaultRequest(BaseModel):
     mode: Literal["offline", "fail_next_write", "exception_code"]
     enabled: bool = True
     code: int = Field(default=2, ge=1, le=255)
+
+
+class ProviderEditRequest(BaseModel):
+    """设置界面提交的 provider 字段；未给出的保持原值。
+
+    `api_key` 语义：`None` 不改动 / 空字符串清除 / 其它值原样保存。
+    `clear_api_key=True` 是显式清除（比依赖空字符串更不容易误伤）。
+    未知字段直接拒绝（422）：静默忽略会让人以为改动生效了。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["echo", "anthropic", "openai_compat"] | None = None
+    model: str | None = None
+    base_url: str | None = None
+    api_key_env: str | None = None
+    supports_tools: bool | None = None
+    supports_tool_choice: bool | None = None
+    strict_tools: bool | None = None
+    system_role: Literal["system", "user"] | None = None
+    max_tokens_field: Literal["max_tokens", "max_completion_tokens"] | None = None
+    max_tokens: int | None = Field(default=None, gt=0, le=200_000)
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    timeout_s: float | None = Field(default=None, gt=0, le=600)
+    effort: str | None = None
+    extra_headers: dict[str, str] | None = None
+    api_key: str | None = None
+    clear_api_key: bool = False
+
+    def patch_fields(self) -> dict[str, Any]:
+        """去掉密钥字段后的可写字段（交给 `save_provider`）。
+
+        用 `exclude_unset`：只提交调用方明确给出的字段。这样显式传 `null`
+        能清空 `temperature`，而没提到的字段保持原值。
+        """
+        return self.model_dump(
+            exclude={"api_key", "clear_api_key"}, exclude_unset=True
+        )
+
+
+class ProbeRequest(BaseModel):
+    """连通性探测。`draft` 允许「先测再存」，不落盘。"""
+
+    draft: ProviderEditRequest | None = None
+
+
+class DefaultProviderRequest(BaseModel):
+    name: str = Field(min_length=1)
 
 
 # --------------------------------------------------------------------------- #
@@ -283,10 +342,13 @@ def create_app(
             await oldest.session.aclose()
 
     async def new_session(provider: str | None, model: str | None) -> SessionState:
-        name = llm_config.resolve_name(provider)
-        spec = llm_config.provider(name)
+        # 每次都读 app.state：设置界面保存后会把新配置挂在这里，热生效。
+        # 已存在的会话不重建（会话中途不换厂商），只影响之后新开的会话。
+        config: LLMConfig = app.state.llm_config
+        name = config.resolve_name(provider)
+        spec = config.provider(name)
         chosen = model or spec.model
-        llm = build_llm(llm_config, provider=name, model=model)
+        llm = build_llm(config, provider=name, model=model)
         session = AgentSession(
             llm=llm,
             skills=runtime.skills,
@@ -328,8 +390,9 @@ def create_app(
 
     @app.get("/api/models")
     async def models() -> dict[str, Any]:
+        config: LLMConfig = app.state.llm_config
         items = []
-        for name, spec in llm_config.providers.items():
+        for name, spec in config.providers.items():
             items.append(
                 {
                     "name": name,
@@ -338,11 +401,202 @@ def create_app(
                     "base_url": spec.base_url,
                     # echo 不读 key；不要把它显示成需要 OPENAI_API_KEY（与 CLI models 一致）
                     "key_env": None if spec.kind == "echo" else spec.api_key_env,
-                    "key_set": spec.kind == "echo"
-                    or bool(os.environ.get(spec.api_key_env)),
+                    # echo 不需要密钥；其余看 env 或本地覆盖层（回显来源，不回显明文）
+                    "key_set": spec.kind == "echo" or key_source(config, name) != "none",
                 }
             )
-        return {"default": llm_config.default, "providers": items}
+        return {"default": config.default, "providers": items}
+
+    # -- 设置：模型厂商 ---------------------------------------------------- #
+    # 边界：GET 只回「是否已设置」与来源，永不返回 key 明文；写入走
+    # settings.save_provider/_commit_local（写前校验 → 原子写 → 回读校验）。
+
+    def _provider_view(config: LLMConfig, name: str, origin: str) -> dict[str, Any]:
+        spec = config.providers[name]
+        source = key_source(config, name)
+        return {
+            "name": name,
+            "kind": spec.kind,
+            "model": spec.model,
+            "base_url": spec.base_url,
+            "api_key_env": None if spec.kind == "echo" else spec.api_key_env,
+            # echo 永远可用；其它 provider 看 env / 本地覆盖层有没有值
+            "key_set": spec.kind == "echo" or source != "none",
+            "key_source": source,
+            "supports_tools": spec.supports_tools,
+            "supports_tool_choice": spec.supports_tool_choice,
+            "strict_tools": spec.strict_tools,
+            "system_role": spec.system_role,
+            "max_tokens_field": spec.max_tokens_field,
+            "max_tokens": spec.max_tokens,
+            "temperature": spec.temperature,
+            "timeout_s": spec.timeout_s,
+            "effort": spec.effort,
+            "extra_headers": spec.extra_headers,
+            "origin": origin,
+            # 只有纯本地覆盖的才能从界面删除；基线项删了会“复活”
+            "removable": origin == "local",
+            "is_default": config.default == name,
+        }
+
+    @app.get("/api/settings/providers")
+    async def settings_providers() -> dict[str, Any]:
+        config: LLMConfig = app.state.llm_config
+        origins = list_provider_origins(runtime.config_dir)
+        return {
+            "default": config.default,
+            "local_file": str(local_settings_path(runtime.config_dir)),
+            "providers": [
+                _provider_view(config, name, origins.get(name, "base"))
+                for name in config.providers
+            ],
+        }
+
+    @app.put("/api/settings/providers/{name}")
+    async def settings_update_provider(
+        name: str, body: ProviderEditRequest
+    ) -> dict[str, Any]:
+        """保存一个 provider 的覆盖项；`name` 不存在时按其字段新建（需 model）。"""
+        config: LLMConfig = app.state.llm_config
+        if name not in config.providers and not body.model:
+            raise HTTPException(status_code=400, detail="新增 provider 必须提供 model")
+        api_key: str | None = None
+        if body.clear_api_key:
+            api_key = ""
+        elif body.api_key is not None:
+            api_key = body.api_key
+        try:
+            updated = save_provider(
+                runtime.config_dir, name, body.patch_fields(), api_key=api_key
+            )
+        except SettingsError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        app.state.llm_config = updated
+        origins = list_provider_origins(runtime.config_dir)
+        return {
+            "ok": True,
+            "provider": _provider_view(updated, name, origins.get(name, "local")),
+            "default": updated.default,
+        }
+
+    @app.delete("/api/settings/providers/{name}")
+    async def settings_delete_provider(name: str) -> dict[str, Any]:
+        try:
+            updated = delete_provider(runtime.config_dir, name)
+        except SettingsError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        app.state.llm_config = updated
+        return {"ok": True, "default": updated.default}
+
+    @app.put("/api/settings/default")
+    async def settings_default(body: DefaultProviderRequest) -> dict[str, Any]:
+        try:
+            updated = save_default(runtime.config_dir, body.name)
+        except SettingsError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        app.state.llm_config = updated
+        return {"ok": True, "default": updated.default}
+
+    @app.post("/api/settings/providers/{name}/probe")
+    async def settings_probe(name: str, body: ProbeRequest) -> dict[str, Any]:
+        """发一次最小请求，验证 base_url、密钥与「支持 tools」这类能力声明。
+
+        探测失败是预期结果，不是接口故障：返回 200 + `ok:false`，
+        错误文本来自适配器（只带状态码与响应片段），不含 key。
+        """
+        config: LLMConfig = app.state.llm_config
+        if name not in config.providers:
+            raise HTTPException(status_code=404, detail=f"没有 provider {name!r}")
+        spec = config.providers[name]
+        api_key = resolve_api_key(config, name)
+        merged = spec.model_dump()
+
+        draft = body.draft
+        if draft is not None:
+            merged.update(draft.patch_fields())
+            if draft.clear_api_key:
+                api_key = None
+            elif draft.api_key is not None:
+                api_key = draft.api_key.strip() or None
+        try:
+            probe_spec = ProviderConfig.model_validate(merged)
+        except Exception as exc:  # noqa: BLE001 - 草稿不合法直接回给界面
+            return {"ok": False, "error": f"草稿不合法: {exc}", "latency_ms": 0}
+
+        if probe_spec.kind == "echo":
+            return {
+                "ok": True,
+                "kind": "echo",
+                "model": "echo",
+                "latency_ms": 0,
+                "reply": "echo 不调用模型",
+                "tools_sent": False,
+                "tool_calls": 0,
+                "error": None,
+            }
+
+        try:
+            llm = build_one(probe_spec, api_key=api_key)
+        except (LLMError, RuntimeError) as exc:
+            return {
+                "ok": False,
+                "kind": probe_spec.kind,
+                "model": probe_spec.model,
+                "latency_ms": 0,
+                "reply": "",
+                "tools_sent": False,
+                "tool_calls": 0,
+                "error": str(exc),
+            }
+
+        # 带一个空工具去探：能正常返回就说明该端点接受 tools 参数，
+        # 这比「能对话」更接近 agent 真正要用的能力。
+        tools: list[dict[str, Any]] = []
+        if probe_spec.kind == "openai_compat" and probe_spec.supports_tools:
+            tools = [
+                {
+                    "name": "ping",
+                    "description": "连通性探测用的空工具，不需要调用",
+                    "input_schema": {"type": "object", "properties": {}},
+                }
+            ]
+
+        started = time.perf_counter()
+        try:
+            turn = await asyncio.wait_for(
+                llm.complete(
+                    system="你只需回一个词：pong",
+                    messages=[{"role": "user", "content": "ping"}],
+                    tools=tools,
+                ),
+                timeout=min(probe_spec.timeout_s, 45.0),
+            )
+        except (LLMError, TimeoutError, RuntimeError) as exc:
+            return {
+                "ok": False,
+                "kind": probe_spec.kind,
+                "model": probe_spec.model,
+                "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                "reply": "",
+                "tools_sent": bool(tools),
+                "tool_calls": 0,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        finally:
+            close = getattr(llm, "aclose", None)
+            if close is not None:
+                await close()
+
+        return {
+            "ok": True,
+            "kind": probe_spec.kind,
+            "model": probe_spec.model,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+            "reply": turn.text[:200],
+            "tools_sent": bool(tools),
+            "tool_calls": len(turn.tool_calls),
+            "error": None,
+        }
 
     @app.get("/api/scenes")
     async def scenes() -> dict[str, Any]:

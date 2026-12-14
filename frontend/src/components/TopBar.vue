@@ -14,6 +14,7 @@ defineProps<{
 const emit = defineEmits<{
   selectProvider: [name: string]
   updateToken: [value: string]
+  openSettings: []
   estop: []
   resume: []
 }>()
@@ -56,6 +57,14 @@ function updateToken(event: Event): void {
         />
       </label>
       <span id="conn" class="chip" :class="`chip-${connectionState}`">{{ connectionText }}</span>
+      <button
+        id="open-settings"
+        class="ghost"
+        title="模型厂商、密钥与兼容能力"
+        @click="emit('openSettings')"
+      >
+        设置
+      </button>
       <button
         v-if="halted"
         id="resume"

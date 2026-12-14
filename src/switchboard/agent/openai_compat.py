@@ -10,7 +10,9 @@ Ollama、vLLM 等。差异用 `ProviderConfig` 的能力开关降级，而不是
 适配器负责双向翻译，并且把自己产出的 assistant 消息打上标记，
 下一轮原样回传，避免“自己的历史还要再猜一遍”。
 
-key 只从环境变量读；HTTP 错误只带状态码和响应片段，不回显 key。
+key 来自两处，环境变量优先：`api_key_env` 指向的变量，其次设置界面存进
+`llm.local.yaml` 的显式值（构造时以 `api_key` 传入）。HTTP 错误只带状态码和响应片段，
+不回显 key。
 """
 
 from __future__ import annotations
@@ -134,6 +136,7 @@ class OpenAICompatLLM:
         base_url: str,
         model: str,
         api_key_env: str = "OPENAI_API_KEY",
+        api_key: str | None = None,
         max_tokens: int = 4000,
         temperature: float | None = None,
         timeout_s: float = 60.0,
@@ -155,18 +158,26 @@ class OpenAICompatLLM:
         self._strict_tools = strict_tools
         self._system_role = system_role
         self._client = client if client is not None else self._make_client(
-            api_key_env, timeout_s, extra_headers or {}
+            api_key_env, api_key, timeout_s, extra_headers or {}
         )
 
     @staticmethod
-    def _make_client(api_key_env: str, timeout_s: float, extra_headers: dict[str, str]) -> Any:
+    def _make_client(
+        api_key_env: str,
+        api_key: str | None,
+        timeout_s: float,
+        extra_headers: dict[str, str],
+    ) -> Any:
         try:
             import httpx
         except ImportError as exc:  # pragma: no cover - 可选依赖
             raise LLMError("需要 httpx：pip install -e '.[llm-openai]'") from exc
-        key = os.environ.get(api_key_env, "").strip()
+        # 环境变量优先：部署机用 env 管密钥，设置界面写的值只是本机兜底。
+        key = os.environ.get(api_key_env, "").strip() or (api_key or "").strip()
         if not key:
-            raise LLMError(f"环境变量 {api_key_env} 未设置；把 key 放进环境变量再启动")
+            raise LLMError(
+                f"没有可用密钥：请设置环境变量 {api_key_env}，或在 Web 设置界面填入"
+            )
         headers = {"Authorization": f"Bearer {key}", **extra_headers}
         return httpx.AsyncClient(timeout=timeout_s, headers=headers)
 

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import AnalyticsSidebar from './components/AnalyticsSidebar.vue'
 import AuditPanel from './components/AuditPanel.vue'
 import ChatPanel from './components/ChatPanel.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import MockDialog from './components/MockDialog.vue'
+import SettingsDialog from './components/SettingsDialog.vue'
 import TopBar from './components/TopBar.vue'
 import { useSwitchboard } from './composables/useSwitchboard'
 import { useTelemetry } from './composables/useTelemetry'
@@ -31,6 +32,7 @@ const {
   token,
   toast,
   selectProvider,
+  reloadModels,
   refreshState,
   runScene,
   confirmPending,
@@ -58,6 +60,8 @@ const {
   hasPower,
 } = useTelemetry(devices)
 
+const settingsOpen = ref(false)
+
 onMounted(() => {
   void start()
 })
@@ -75,6 +79,7 @@ onBeforeUnmount(stop)
     :halted="halted"
     @select-provider="selectProvider"
     @update-token="updateToken"
+    @open-settings="settingsOpen = true"
     @estop="emergencyStop"
     @resume="resume"
   />
@@ -120,6 +125,12 @@ onBeforeUnmount(stop)
     :device="mockDevice"
     @close="closeModals"
     @refresh="refreshState"
+    @toast="showToast"
+  />
+  <SettingsDialog
+    v-if="settingsOpen"
+    @close="settingsOpen = false"
+    @changed="reloadModels"
     @toast="showToast"
   />
 

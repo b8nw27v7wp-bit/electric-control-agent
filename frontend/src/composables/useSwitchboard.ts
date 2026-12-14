@@ -304,6 +304,7 @@ export function useSwitchboard() {
     token,
     toast,
     selectProvider,
+    reloadModels: loadModels,
     refreshState,
     runScene,
     confirmPending,

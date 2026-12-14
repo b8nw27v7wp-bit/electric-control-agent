@@ -16,3 +16,5 @@ venv/
 *.log
 audit/*.jsonl
 .env
+# 设置界面生成的本地模型覆盖（可能含明文 key，绝不入库）
+config/llm.local.yaml
