@@ -1,0 +1,1546 @@
+{
+  "kind": "offline_tcp_rehearsal",
+  "disclaimer": "离线 TCP 演练，不替代真机/RTU/8h/物理急停验收",
+  "config": "config",
+  "started_at": "2026-12-14T05:56:52.461003+00:00",
+  "finished_at": "2026-12-14T05:58:54.830779+00:00",
+  "simulator": {
+    "host": "127.0.0.1",
+    "port": 60764,
+    "units": {
+      "energy_meter": 1,
+      "relay_board_1": 2
+    },
+    "devices": [
+      "energy_meter",
+      "relay_board_1"
+    ],
+    "config": "C:\\Users\\18434\\AppData\\Local\\Temp\\switchboard-rehearsal-t140wkic\\field-sim",
+    "fail_writes": false,
+    "exception_code": null
+  },
+  "steps": [
+    {
+      "returncode": 0,
+      "timeout": false,
+      "stdout": "{\r\n  \"device\": \"energy_meter\",\r\n  \"point\": \"power_total\",\r\n  \"address\": 100,\r\n  \"kind\": \"holding_register\",\r\n  \"dtype\": \"float32\",\r\n  \"unit\": \"kW\",\r\n  \"raw\": [\r\n    16460,\r\n    52429\r\n  ],\r\n  \"raw_hex\": \"0x404C 0xCCCD\",\r\n  \"read_at\": \"2026-12-14T05:56:53.485830+00:00\",\r\n  \"quality\": \"good\",\r\n  \"profile_word_order\": \"big\",\r\n  \"decoded\": {\r\n    \"big\": 3.200000047683716,\r\n    \"little\": -107610720.0\r\n  },\r\n  \"expected\": 3.2,\r\n  \"matches\": {\r\n    \"big\": true,\r\n    \"little\": false\r\n  },\r\n  \"recommended\": \"big\"\r\n}\r\n",
+      "stderr": "",
+      "json": {
+        "device": "energy_meter",
+        "point": "power_total",
+        "address": 100,
+        "kind": "holding_register",
+        "dtype": "float32",
+        "unit": "kW",
+        "raw": [
+          16460,
+          52429
+        ],
+        "raw_hex": "0x404C 0xCCCD",
+        "read_at": "2026-12-14T05:56:53.485830+00:00",
+        "quality": "good",
+        "profile_word_order": "big",
+        "decoded": {
+          "big": 3.200000047683716,
+          "little": -107610720.0
+        },
+        "expected": 3.2,
+        "matches": {
+          "big": true,
+          "little": false
+        },
+        "recommended": "big"
+      },
+      "name": "word_order",
+      "ok": true,
+      "command": [
+        "E:\\switchboard\\.venv\\Scripts\\python.exe",
+        "E:\\switchboard\\.claude\\worktrees\\gracious-mahavira-ea9dba\\scripts\\word_order_probe.py",
+        "--config",
+        "C:\\Users\\18434\\AppData\\Local\\Temp\\switchboard-rehearsal-t140wkic\\field-sim",
+        "--point",
+        "energy_meter.power_total",
+        "--expect",
+        "3.2",
+        "--json"
+      ]
+    },
+    {
+      "returncode": 0,
+      "timeout": false,
+      "stdout": "{\r\n  \"config\": \"C:\\\\Users\\\\18434\\\\AppData\\\\Local\\\\Temp\\\\switchboard-rehearsal-t140wkic\\\\field-sim\",\r\n  \"started_at\": \"2026-12-14T05:56:53.954696+00:00\",\r\n  \"finished_at\": \"2026-12-14T05:56:53.998387+00:00\",\r\n  \"devices\": [\r\n    \"energy_meter\",\r\n    \"relay_board_1\"\r\n  ],\r\n  \"checks\": [\r\n    {\r\n      \"name\": \"连接 energy_meter\",\r\n      \"ok\": true,\r\n      \"detail\": \"ok\"\r\n    },\r\n    {\r\n      \"name\": \"连接 relay_board_1\",\r\n      \"ok\": true,\r\n      \"detail\": \"ok\"\r\n    },\r\n    {\r\n      \"name\": \"读数 energy_meter.voltage_l_n\",\r\n      \"ok\": true,\r\n      \"detail\": \"quality=good value=220.0\"\r\n    },\r\n    {\r\n      \"name\": \"读数 energy_meter.current_a\",\r\n      \"ok\": true,\r\n      \"detail\": \"quality=good value=12.34\"\r\n    },\r\n    {\r\n      \"name\": \"读数 energy_meter.power_total\",\r\n      \"ok\": true,\r\n      \"detail\": \"quality=good value=3.200000047683716\"\r\n    },\r\n    {\r\n      \"name\": \"读数 energy_meter.main_breaker\",\r\n      \"ok\": true,\r\n      \"detail\": \"quality=good value=False\"\r\n    },\r\n    {\r\n      \"name\": \"读数 relay_board_1.relay_1\",\r\n      \"ok\": true,\r\n      \"detail\": \"quality=good value=False\"\r\n    },\r\n    {\r\n      \"name\": \"读数 relay_board_1.relay_2\",\r\n      \"ok\": true,\r\n      \"detail\": \"quality=good value=False\"\r\n    },\r\n    {\r\n      \"name\": \"读数 relay_board_1.relay_3\",\r\n      \"ok\": true,\r\n      \"detail\": \"quality=good value=False\"\r\n    },\r\n    {\r\n      \"name\": \"读数 relay_board_1.relay_4\",\r\n      \"ok\": true,\r\n      \"detail\": \"quality=good value=False\"\r\n    },\r\n    {\r\n      \"name\": \"读数 relay_board_1.relay_5\",\r\n      \"ok\": true,\r\n      \"detail\": \"quality=good value=False\"\r\n    },\r\n    {\r\n      \"name\": \"读数 relay_board_1.relay_6\",\r\n      \"ok\": true,\r\n      \"detail\": \"quality=good value=False\"\r\n    },\r\n    {\r\n      \"name\": \"读数 relay_board_1.relay_7\",\r\n      \"ok\": true,\r\n      \"detail\": \"quality=good value=False\"\r\n    },\r\n    {\r\n      \"name\": \"读数 relay_board_1.relay_8\",\r\n      \"ok\": true,\r\n      \"detail\": \"quality=good value=False\"\r\n    },\r\n    {\r\n      \"name\": \"读数 relay_board_1.dim_1\",\r\n      \"ok\": true,\r\n      \"detail\": \"quality=good value=0\"\r\n    },\r\n    {\r\n      \"name\": \"原始字 energy_meter.power_total\",\r\n      \"ok\": true,\r\n      \"detail\": \"期望 ['0x404c', '0xcccd']，实际 ['0x404c', '0xcccd']\"\r\n    },\r\n    {\r\n      \"name\": \"工程值 energy_meter.power_total\",\r\n      \"ok\": true,\r\n      \"detail\": \"期望 3.2，实际 3.200000047683716\"\r\n    },\r\n    {\r\n      \"name\": \"工程值 energy_meter.voltage_l_n\",\r\n      \"ok\": true,\r\n      \"detail\": \"期望 220.0，实际 220.0\"\r\n    },\r\n    {\r\n      \"name\": \"写入 relay_board_1.relay_8\",\r\n      \"ok\": true,\r\n      \"detail\": \"status=applied verified=True detail=- warning=-\"\r\n    },\r\n    {\r\n      \"name\": \"急停\",\r\n      \"ok\": true,\r\n      \"detail\": \"范围 energy_meter, relay_board_1；9 个回路，成功 9 个\"\r\n    },\r\n    {\r\n      \"name\": \"审计未降级\",\r\n      \"ok\": true,\r\n      \"detail\": \"ok\"\r\n    }\r\n  ],\r\n  \"reads\": [\r\n    {\r\n      \"device\": \"energy_meter\",\r\n      \"point\": \"voltage_l_n\",\r\n      \"address\": 0,\r\n      \"kind\": \"input_register\",\r\n      \"dtype\": \"uint16\",\r\n      \"unit\": \"V\",\r\n      \"word_order\": \"big\",\r\n      \"exclusive_write\": true,\r\n      \"raw\": [\r\n        2200\r\n      ],\r\n      \"value\": 220.0,\r\n      \"quality\": \"good\",\r\n      \"read_at\": \"2026-12-14T05:56:53.986551+00:00\",\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=1\"\r\n    },\r\n    {\r\n      \"device\": \"energy_meter\",\r\n      \"point\": \"current_a\",\r\n      \"address\": 1,\r\n      \"kind\": \"input_register\",\r\n      \"dtype\": \"uint16\",\r\n      \"unit\": \"A\",\r\n      \"word_order\": \"big\",\r\n      \"exclusive_write\": true,\r\n      \"raw\": [\r\n        1234\r\n      ],\r\n      \"value\": 12.34,\r\n      \"quality\": \"good\",\r\n      \"read_at\": \"2026-12-14T05:56:53.986551+00:00\",\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=1\"\r\n    },\r\n    {\r\n      \"device\": \"energy_meter\",\r\n      \"point\": \"power_total\",\r\n      \"address\": 100,\r\n      \"kind\": \"holding_register\",\r\n      \"dtype\": \"float32\",\r\n      \"unit\": \"kW\",\r\n      \"word_order\": \"big\",\r\n      \"exclusive_write\": true,\r\n      \"raw\": [\r\n        16460,\r\n        52429\r\n      ],\r\n      \"value\": 3.200000047683716,\r\n      \"quality\": \"good\",\r\n      \"read_at\": \"2026-12-14T05:56:53.987550+00:00\",\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=1\"\r\n    },\r\n    {\r\n      \"device\": \"energy_meter\",\r\n      \"point\": \"main_breaker\",\r\n      \"address\": 0,\r\n      \"kind\": \"coil\",\r\n      \"dtype\": \"bool\",\r\n      \"unit\": null,\r\n      \"word_order\": \"big\",\r\n      \"exclusive_write\": true,\r\n      \"raw\": [\r\n        0\r\n      ],\r\n      \"value\": false,\r\n      \"quality\": \"good\",\r\n      \"read_at\": \"2026-12-14T05:56:53.987550+00:00\",\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=1\"\r\n    },\r\n    {\r\n      \"device\": \"relay_board_1\",\r\n      \"point\": \"relay_1\",\r\n      \"address\": 0,\r\n      \"kind\": \"coil\",\r\n      \"dtype\": \"bool\",\r\n      \"unit\": null,\r\n      \"word_order\": \"big\",\r\n      \"exclusive_write\": true,\r\n      \"raw\": [\r\n        0\r\n      ],\r\n      \"value\": false,\r\n      \"quality\": \"good\",\r\n      \"read_at\": \"2026-12-14T05:56:53.987550+00:00\",\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\"\r\n    },\r\n    {\r\n      \"device\": \"relay_board_1\",\r\n      \"point\": \"relay_2\",\r\n      \"address\": 1,\r\n      \"kind\": \"coil\",\r\n      \"dtype\": \"bool\",\r\n      \"unit\": null,\r\n      \"word_order\": \"big\",\r\n      \"exclusive_write\": true,\r\n      \"raw\": [\r\n        0\r\n      ],\r\n      \"value\": false,\r\n      \"quality\": \"good\",\r\n      \"read_at\": \"2026-12-14T05:56:53.988550+00:00\",\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\"\r\n    },\r\n    {\r\n      \"device\": \"relay_board_1\",\r\n      \"point\": \"relay_3\",\r\n      \"address\": 2,\r\n      \"kind\": \"coil\",\r\n      \"dtype\": \"bool\",\r\n      \"unit\": null,\r\n      \"word_order\": \"big\",\r\n      \"exclusive_write\": true,\r\n      \"raw\": [\r\n        0\r\n      ],\r\n      \"value\": false,\r\n      \"quality\": \"good\",\r\n      \"read_at\": \"2026-12-14T05:56:53.988550+00:00\",\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\"\r\n    },\r\n    {\r\n      \"device\": \"relay_board_1\",\r\n      \"point\": \"relay_4\",\r\n      \"address\": 3,\r\n      \"kind\": \"coil\",\r\n      \"dtype\": \"bool\",\r\n      \"unit\": null,\r\n      \"word_order\": \"big\",\r\n      \"exclusive_write\": true,\r\n      \"raw\": [\r\n        0\r\n      ],\r\n      \"value\": false,\r\n      \"quality\": \"good\",\r\n      \"read_at\": \"2026-12-14T05:56:53.988550+00:00\",\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\"\r\n    },\r\n    {\r\n      \"device\": \"relay_board_1\",\r\n      \"point\": \"relay_5\",\r\n      \"address\": 4,\r\n      \"kind\": \"coil\",\r\n      \"dtype\": \"bool\",\r\n      \"unit\": null,\r\n      \"word_order\": \"big\",\r\n      \"exclusive_write\": true,\r\n      \"raw\": [\r\n        0\r\n      ],\r\n      \"value\": false,\r\n      \"quality\": \"good\",\r\n      \"read_at\": \"2026-12-14T05:56:53.989551+00:00\",\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\"\r\n    },\r\n    {\r\n      \"device\": \"relay_board_1\",\r\n      \"point\": \"relay_6\",\r\n      \"address\": 5,\r\n      \"kind\": \"coil\",\r\n      \"dtype\": \"bool\",\r\n      \"unit\": null,\r\n      \"word_order\": \"big\",\r\n      \"exclusive_write\": true,\r\n      \"raw\": [\r\n        0\r\n      ],\r\n      \"value\": false,\r\n      \"quality\": \"good\",\r\n      \"read_at\": \"2026-12-14T05:56:53.989863+00:00\",\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\"\r\n    },\r\n    {\r\n      \"device\": \"relay_board_1\",\r\n      \"point\": \"relay_7\",\r\n      \"address\": 6,\r\n      \"kind\": \"coil\",\r\n      \"dtype\": \"bool\",\r\n      \"unit\": null,\r\n      \"word_order\": \"big\",\r\n      \"exclusive_write\": true,\r\n      \"raw\": [\r\n        0\r\n      ],\r\n      \"value\": false,\r\n      \"quality\": \"good\",\r\n      \"read_at\": \"2026-12-14T05:56:53.989863+00:00\",\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\"\r\n    },\r\n    {\r\n      \"device\": \"relay_board_1\",\r\n      \"point\": \"relay_8\",\r\n      \"address\": 7,\r\n      \"kind\": \"coil\",\r\n      \"dtype\": \"bool\",\r\n      \"unit\": null,\r\n      \"word_order\": \"big\",\r\n      \"exclusive_write\": true,\r\n      \"raw\": [\r\n        0\r\n      ],\r\n      \"value\": false,\r\n      \"quality\": \"good\",\r\n      \"read_at\": \"2026-12-14T05:56:53.990868+00:00\",\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\"\r\n    },\r\n    {\r\n      \"device\": \"relay_board_1\",\r\n      \"point\": \"dim_1\",\r\n      \"address\": 10,\r\n      \"kind\": \"holding_register\",\r\n      \"dtype\": \"uint16\",\r\n      \"unit\": \"%\",\r\n      \"word_order\": \"big\",\r\n      \"exclusive_write\": true,\r\n      \"raw\": [\r\n        0\r\n      ],\r\n      \"value\": 0,\r\n      \"quality\": \"good\",\r\n      \"read_at\": \"2026-12-14T05:56:53.990868+00:00\",\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\"\r\n    }\r\n  ],\r\n  \"writes\": [\r\n    {\r\n      \"command_id\": \"cmd_40b655e92eb8\",\r\n      \"status\": \"applied\",\r\n      \"device_id\": \"relay_board_1\",\r\n      \"point\": \"relay_8\",\r\n      \"requested\": true,\r\n      \"prev\": false,\r\n      \"final\": true,\r\n      \"verified\": true,\r\n      \"decision\": {\r\n        \"verdict\": \"allow\",\r\n        \"rule_id\": null,\r\n        \"reason\": \"\",\r\n        \"confirm_token\": null\r\n      },\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\",\r\n      \"detail\": \"\",\r\n      \"warning\": \"\",\r\n      \"audit_ok\": true,\r\n      \"emergency\": false\r\n    }\r\n  ],\r\n  \"estop\": [\r\n    {\r\n      \"command_id\": \"cmd_b1b7e5f0891c\",\r\n      \"status\": \"applied\",\r\n      \"device_id\": \"relay_board_1\",\r\n      \"point\": \"relay_1\",\r\n      \"requested\": false,\r\n      \"prev\": false,\r\n      \"final\": false,\r\n      \"verified\": true,\r\n      \"decision\": {\r\n        \"verdict\": \"allow\",\r\n        \"rule_id\": null,\r\n        \"reason\": \"急停路径\",\r\n        \"confirm_token\": null\r\n      },\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\",\r\n      \"detail\": \"\",\r\n      \"warning\": \"\",\r\n      \"audit_ok\": true,\r\n      \"emergency\": true\r\n    },\r\n    {\r\n      \"command_id\": \"cmd_352ca23172f6\",\r\n      \"status\": \"applied\",\r\n      \"device_id\": \"relay_board_1\",\r\n      \"point\": \"relay_2\",\r\n      \"requested\": false,\r\n      \"prev\": false,\r\n      \"final\": false,\r\n      \"verified\": true,\r\n      \"decision\": {\r\n        \"verdict\": \"allow\",\r\n        \"rule_id\": null,\r\n        \"reason\": \"急停路径\",\r\n        \"confirm_token\": null\r\n      },\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\",\r\n      \"detail\": \"\",\r\n      \"warning\": \"\",\r\n      \"audit_ok\": true,\r\n      \"emergency\": true\r\n    },\r\n    {\r\n      \"command_id\": \"cmd_4b62cc359985\",\r\n      \"status\": \"applied\",\r\n      \"device_id\": \"relay_board_1\",\r\n      \"point\": \"relay_3\",\r\n      \"requested\": false,\r\n      \"prev\": false,\r\n      \"final\": false,\r\n      \"verified\": true,\r\n      \"decision\": {\r\n        \"verdict\": \"allow\",\r\n        \"rule_id\": null,\r\n        \"reason\": \"急停路径\",\r\n        \"confirm_token\": null\r\n      },\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\",\r\n      \"detail\": \"\",\r\n      \"warning\": \"\",\r\n      \"audit_ok\": true,\r\n      \"emergency\": true\r\n    },\r\n    {\r\n      \"command_id\": \"cmd_c97096dfd148\",\r\n      \"status\": \"applied\",\r\n      \"device_id\": \"relay_board_1\",\r\n      \"point\": \"relay_4\",\r\n      \"requested\": false,\r\n      \"prev\": false,\r\n      \"final\": false,\r\n      \"verified\": true,\r\n      \"decision\": {\r\n        \"verdict\": \"allow\",\r\n        \"rule_id\": null,\r\n        \"reason\": \"急停路径\",\r\n        \"confirm_token\": null\r\n      },\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\",\r\n      \"detail\": \"\",\r\n      \"warning\": \"\",\r\n      \"audit_ok\": true,\r\n      \"emergency\": true\r\n    },\r\n    {\r\n      \"command_id\": \"cmd_1adcd4549b40\",\r\n      \"status\": \"applied\",\r\n      \"device_id\": \"relay_board_1\",\r\n      \"point\": \"relay_5\",\r\n      \"requested\": false,\r\n      \"prev\": false,\r\n      \"final\": false,\r\n      \"verified\": true,\r\n      \"decision\": {\r\n        \"verdict\": \"allow\",\r\n        \"rule_id\": null,\r\n        \"reason\": \"急停路径\",\r\n        \"confirm_token\": null\r\n      },\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\",\r\n      \"detail\": \"\",\r\n      \"warning\": \"\",\r\n      \"audit_ok\": true,\r\n      \"emergency\": true\r\n    },\r\n    {\r\n      \"command_id\": \"cmd_2421fd7e1f5b\",\r\n      \"status\": \"applied\",\r\n      \"device_id\": \"relay_board_1\",\r\n      \"point\": \"relay_6\",\r\n      \"requested\": false,\r\n      \"prev\": false,\r\n      \"final\": false,\r\n      \"verified\": true,\r\n      \"decision\": {\r\n        \"verdict\": \"allow\",\r\n        \"rule_id\": null,\r\n        \"reason\": \"急停路径\",\r\n        \"confirm_token\": null\r\n      },\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\",\r\n      \"detail\": \"\",\r\n      \"warning\": \"\",\r\n      \"audit_ok\": true,\r\n      \"emergency\": true\r\n    },\r\n    {\r\n      \"command_id\": \"cmd_c15e6ba28f06\",\r\n      \"status\": \"applied\",\r\n      \"device_id\": \"relay_board_1\",\r\n      \"point\": \"relay_7\",\r\n      \"requested\": false,\r\n      \"prev\": false,\r\n      \"final\": false,\r\n      \"verified\": true,\r\n      \"decision\": {\r\n        \"verdict\": \"allow\",\r\n        \"rule_id\": null,\r\n        \"reason\": \"急停路径\",\r\n        \"confirm_token\": null\r\n      },\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\",\r\n      \"detail\": \"\",\r\n      \"warning\": \"\",\r\n      \"audit_ok\": true,\r\n      \"emergency\": true\r\n    },\r\n    {\r\n      \"command_id\": \"cmd_d87e7243251e\",\r\n      \"status\": \"applied\",\r\n      \"device_id\": \"relay_board_1\",\r\n      \"point\": \"relay_8\",\r\n      \"requested\": false,\r\n      \"prev\": true,\r\n      \"final\": false,\r\n      \"verified\": true,\r\n      \"decision\": {\r\n        \"verdict\": \"allow\",\r\n        \"rule_id\": null,\r\n        \"reason\": \"急停路径\",\r\n        \"confirm_token\": null\r\n      },\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\",\r\n      \"detail\": \"\",\r\n      \"warning\": \"\",\r\n      \"audit_ok\": true,\r\n      \"emergency\": true\r\n    },\r\n    {\r\n      \"command_id\": \"cmd_06efe73ce835\",\r\n      \"status\": \"applied\",\r\n      \"device_id\": \"relay_board_1\",\r\n      \"point\": \"dim_1\",\r\n      \"requested\": 0.0,\r\n      \"prev\": 0,\r\n      \"final\": 0,\r\n      \"verified\": true,\r\n      \"decision\": {\r\n        \"verdict\": \"allow\",\r\n        \"rule_id\": null,\r\n        \"reason\": \"急停路径\",\r\n        \"confirm_token\": null\r\n      },\r\n      \"transport\": \"modbus_tcp 127.0.0.1:60764 unit=2\",\r\n      \"detail\": \"\",\r\n      \"warning\": \"\",\r\n      \"audit_ok\": true,\r\n      \"emergency\": true\r\n    }\r\n  ],\r\n  \"ok\": true,\r\n  \"failures\": 0\r\n}\r\n",
+      "stderr": "",
+      "json": {
+        "config": "C:\\Users\\18434\\AppData\\Local\\Temp\\switchboard-rehearsal-t140wkic\\field-sim",
+        "started_at": "2026-12-14T05:56:53.954696+00:00",
+        "finished_at": "2026-12-14T05:56:53.998387+00:00",
+        "devices": [
+          "energy_meter",
+          "relay_board_1"
+        ],
+        "checks": [
+          {
+            "name": "连接 energy_meter",
+            "ok": true,
+            "detail": "ok"
+          },
+          {
+            "name": "连接 relay_board_1",
+            "ok": true,
+            "detail": "ok"
+          },
+          {
+            "name": "读数 energy_meter.voltage_l_n",
+            "ok": true,
+            "detail": "quality=good value=220.0"
+          },
+          {
+            "name": "读数 energy_meter.current_a",
+            "ok": true,
+            "detail": "quality=good value=12.34"
+          },
+          {
+            "name": "读数 energy_meter.power_total",
+            "ok": true,
+            "detail": "quality=good value=3.200000047683716"
+          },
+          {
+            "name": "读数 energy_meter.main_breaker",
+            "ok": true,
+            "detail": "quality=good value=False"
+          },
+          {
+            "name": "读数 relay_board_1.relay_1",
+            "ok": true,
+            "detail": "quality=good value=False"
+          },
+          {
+            "name": "读数 relay_board_1.relay_2",
+            "ok": true,
+            "detail": "quality=good value=False"
+          },
+          {
+            "name": "读数 relay_board_1.relay_3",
+            "ok": true,
+            "detail": "quality=good value=False"
+          },
+          {
+            "name": "读数 relay_board_1.relay_4",
+            "ok": true,
+            "detail": "quality=good value=False"
+          },
+          {
+            "name": "读数 relay_board_1.relay_5",
+            "ok": true,
+            "detail": "quality=good value=False"
+          },
+          {
+            "name": "读数 relay_board_1.relay_6",
+            "ok": true,
+            "detail": "quality=good value=False"
+          },
+          {
+            "name": "读数 relay_board_1.relay_7",
+            "ok": true,
+            "detail": "quality=good value=False"
+          },
+          {
+            "name": "读数 relay_board_1.relay_8",
+            "ok": true,
+            "detail": "quality=good value=False"
+          },
+          {
+            "name": "读数 relay_board_1.dim_1",
+            "ok": true,
+            "detail": "quality=good value=0"
+          },
+          {
+            "name": "原始字 energy_meter.power_total",
+            "ok": true,
+            "detail": "期望 ['0x404c', '0xcccd']，实际 ['0x404c', '0xcccd']"
+          },
+          {
+            "name": "工程值 energy_meter.power_total",
+            "ok": true,
+            "detail": "期望 3.2，实际 3.200000047683716"
+          },
+          {
+            "name": "工程值 energy_meter.voltage_l_n",
+            "ok": true,
+            "detail": "期望 220.0，实际 220.0"
+          },
+          {
+            "name": "写入 relay_board_1.relay_8",
+            "ok": true,
+            "detail": "status=applied verified=True detail=- warning=-"
+          },
+          {
+            "name": "急停",
+            "ok": true,
+            "detail": "范围 energy_meter, relay_board_1；9 个回路，成功 9 个"
+          },
+          {
+            "name": "审计未降级",
+            "ok": true,
+            "detail": "ok"
+          }
+        ],
+        "reads": [
+          {
+            "device": "energy_meter",
+            "point": "voltage_l_n",
+            "address": 0,
+            "kind": "input_register",
+            "dtype": "uint16",
+            "unit": "V",
+            "word_order": "big",
+            "exclusive_write": true,
+            "raw": [
+              2200
+            ],
+            "value": 220.0,
+            "quality": "good",
+            "read_at": "2026-12-14T05:56:53.986551+00:00",
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=1"
+          },
+          {
+            "device": "energy_meter",
+            "point": "current_a",
+            "address": 1,
+            "kind": "input_register",
+            "dtype": "uint16",
+            "unit": "A",
+            "word_order": "big",
+            "exclusive_write": true,
+            "raw": [
+              1234
+            ],
+            "value": 12.34,
+            "quality": "good",
+            "read_at": "2026-12-14T05:56:53.986551+00:00",
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=1"
+          },
+          {
+            "device": "energy_meter",
+            "point": "power_total",
+            "address": 100,
+            "kind": "holding_register",
+            "dtype": "float32",
+            "unit": "kW",
+            "word_order": "big",
+            "exclusive_write": true,
+            "raw": [
+              16460,
+              52429
+            ],
+            "value": 3.200000047683716,
+            "quality": "good",
+            "read_at": "2026-12-14T05:56:53.987550+00:00",
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=1"
+          },
+          {
+            "device": "energy_meter",
+            "point": "main_breaker",
+            "address": 0,
+            "kind": "coil",
+            "dtype": "bool",
+            "unit": null,
+            "word_order": "big",
+            "exclusive_write": true,
+            "raw": [
+              0
+            ],
+            "value": false,
+            "quality": "good",
+            "read_at": "2026-12-14T05:56:53.987550+00:00",
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=1"
+          },
+          {
+            "device": "relay_board_1",
+            "point": "relay_1",
+            "address": 0,
+            "kind": "coil",
+            "dtype": "bool",
+            "unit": null,
+            "word_order": "big",
+            "exclusive_write": true,
+            "raw": [
+              0
+            ],
+            "value": false,
+            "quality": "good",
+            "read_at": "2026-12-14T05:56:53.987550+00:00",
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2"
+          },
+          {
+            "device": "relay_board_1",
+            "point": "relay_2",
+            "address": 1,
+            "kind": "coil",
+            "dtype": "bool",
+            "unit": null,
+            "word_order": "big",
+            "exclusive_write": true,
+            "raw": [
+              0
+            ],
+            "value": false,
+            "quality": "good",
+            "read_at": "2026-12-14T05:56:53.988550+00:00",
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2"
+          },
+          {
+            "device": "relay_board_1",
+            "point": "relay_3",
+            "address": 2,
+            "kind": "coil",
+            "dtype": "bool",
+            "unit": null,
+            "word_order": "big",
+            "exclusive_write": true,
+            "raw": [
+              0
+            ],
+            "value": false,
+            "quality": "good",
+            "read_at": "2026-12-14T05:56:53.988550+00:00",
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2"
+          },
+          {
+            "device": "relay_board_1",
+            "point": "relay_4",
+            "address": 3,
+            "kind": "coil",
+            "dtype": "bool",
+            "unit": null,
+            "word_order": "big",
+            "exclusive_write": true,
+            "raw": [
+              0
+            ],
+            "value": false,
+            "quality": "good",
+            "read_at": "2026-12-14T05:56:53.988550+00:00",
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2"
+          },
+          {
+            "device": "relay_board_1",
+            "point": "relay_5",
+            "address": 4,
+            "kind": "coil",
+            "dtype": "bool",
+            "unit": null,
+            "word_order": "big",
+            "exclusive_write": true,
+            "raw": [
+              0
+            ],
+            "value": false,
+            "quality": "good",
+            "read_at": "2026-12-14T05:56:53.989551+00:00",
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2"
+          },
+          {
+            "device": "relay_board_1",
+            "point": "relay_6",
+            "address": 5,
+            "kind": "coil",
+            "dtype": "bool",
+            "unit": null,
+            "word_order": "big",
+            "exclusive_write": true,
+            "raw": [
+              0
+            ],
+            "value": false,
+            "quality": "good",
+            "read_at": "2026-12-14T05:56:53.989863+00:00",
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2"
+          },
+          {
+            "device": "relay_board_1",
+            "point": "relay_7",
+            "address": 6,
+            "kind": "coil",
+            "dtype": "bool",
+            "unit": null,
+            "word_order": "big",
+            "exclusive_write": true,
+            "raw": [
+              0
+            ],
+            "value": false,
+            "quality": "good",
+            "read_at": "2026-12-14T05:56:53.989863+00:00",
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2"
+          },
+          {
+            "device": "relay_board_1",
+            "point": "relay_8",
+            "address": 7,
+            "kind": "coil",
+            "dtype": "bool",
+            "unit": null,
+            "word_order": "big",
+            "exclusive_write": true,
+            "raw": [
+              0
+            ],
+            "value": false,
+            "quality": "good",
+            "read_at": "2026-12-14T05:56:53.990868+00:00",
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2"
+          },
+          {
+            "device": "relay_board_1",
+            "point": "dim_1",
+            "address": 10,
+            "kind": "holding_register",
+            "dtype": "uint16",
+            "unit": "%",
+            "word_order": "big",
+            "exclusive_write": true,
+            "raw": [
+              0
+            ],
+            "value": 0,
+            "quality": "good",
+            "read_at": "2026-12-14T05:56:53.990868+00:00",
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2"
+          }
+        ],
+        "writes": [
+          {
+            "command_id": "cmd_40b655e92eb8",
+            "status": "applied",
+            "device_id": "relay_board_1",
+            "point": "relay_8",
+            "requested": true,
+            "prev": false,
+            "final": true,
+            "verified": true,
+            "decision": {
+              "verdict": "allow",
+              "rule_id": null,
+              "reason": "",
+              "confirm_token": null
+            },
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2",
+            "detail": "",
+            "warning": "",
+            "audit_ok": true,
+            "emergency": false
+          }
+        ],
+        "estop": [
+          {
+            "command_id": "cmd_b1b7e5f0891c",
+            "status": "applied",
+            "device_id": "relay_board_1",
+            "point": "relay_1",
+            "requested": false,
+            "prev": false,
+            "final": false,
+            "verified": true,
+            "decision": {
+              "verdict": "allow",
+              "rule_id": null,
+              "reason": "急停路径",
+              "confirm_token": null
+            },
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2",
+            "detail": "",
+            "warning": "",
+            "audit_ok": true,
+            "emergency": true
+          },
+          {
+            "command_id": "cmd_352ca23172f6",
+            "status": "applied",
+            "device_id": "relay_board_1",
+            "point": "relay_2",
+            "requested": false,
+            "prev": false,
+            "final": false,
+            "verified": true,
+            "decision": {
+              "verdict": "allow",
+              "rule_id": null,
+              "reason": "急停路径",
+              "confirm_token": null
+            },
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2",
+            "detail": "",
+            "warning": "",
+            "audit_ok": true,
+            "emergency": true
+          },
+          {
+            "command_id": "cmd_4b62cc359985",
+            "status": "applied",
+            "device_id": "relay_board_1",
+            "point": "relay_3",
+            "requested": false,
+            "prev": false,
+            "final": false,
+            "verified": true,
+            "decision": {
+              "verdict": "allow",
+              "rule_id": null,
+              "reason": "急停路径",
+              "confirm_token": null
+            },
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2",
+            "detail": "",
+            "warning": "",
+            "audit_ok": true,
+            "emergency": true
+          },
+          {
+            "command_id": "cmd_c97096dfd148",
+            "status": "applied",
+            "device_id": "relay_board_1",
+            "point": "relay_4",
+            "requested": false,
+            "prev": false,
+            "final": false,
+            "verified": true,
+            "decision": {
+              "verdict": "allow",
+              "rule_id": null,
+              "reason": "急停路径",
+              "confirm_token": null
+            },
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2",
+            "detail": "",
+            "warning": "",
+            "audit_ok": true,
+            "emergency": true
+          },
+          {
+            "command_id": "cmd_1adcd4549b40",
+            "status": "applied",
+            "device_id": "relay_board_1",
+            "point": "relay_5",
+            "requested": false,
+            "prev": false,
+            "final": false,
+            "verified": true,
+            "decision": {
+              "verdict": "allow",
+              "rule_id": null,
+              "reason": "急停路径",
+              "confirm_token": null
+            },
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2",
+            "detail": "",
+            "warning": "",
+            "audit_ok": true,
+            "emergency": true
+          },
+          {
+            "command_id": "cmd_2421fd7e1f5b",
+            "status": "applied",
+            "device_id": "relay_board_1",
+            "point": "relay_6",
+            "requested": false,
+            "prev": false,
+            "final": false,
+            "verified": true,
+            "decision": {
+              "verdict": "allow",
+              "rule_id": null,
+              "reason": "急停路径",
+              "confirm_token": null
+            },
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2",
+            "detail": "",
+            "warning": "",
+            "audit_ok": true,
+            "emergency": true
+          },
+          {
+            "command_id": "cmd_c15e6ba28f06",
+            "status": "applied",
+            "device_id": "relay_board_1",
+            "point": "relay_7",
+            "requested": false,
+            "prev": false,
+            "final": false,
+            "verified": true,
+            "decision": {
+              "verdict": "allow",
+              "rule_id": null,
+              "reason": "急停路径",
+              "confirm_token": null
+            },
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2",
+            "detail": "",
+            "warning": "",
+            "audit_ok": true,
+            "emergency": true
+          },
+          {
+            "command_id": "cmd_d87e7243251e",
+            "status": "applied",
+            "device_id": "relay_board_1",
+            "point": "relay_8",
+            "requested": false,
+            "prev": true,
+            "final": false,
+            "verified": true,
+            "decision": {
+              "verdict": "allow",
+              "rule_id": null,
+              "reason": "急停路径",
+              "confirm_token": null
+            },
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2",
+            "detail": "",
+            "warning": "",
+            "audit_ok": true,
+            "emergency": true
+          },
+          {
+            "command_id": "cmd_06efe73ce835",
+            "status": "applied",
+            "device_id": "relay_board_1",
+            "point": "dim_1",
+            "requested": 0.0,
+            "prev": 0,
+            "final": 0,
+            "verified": true,
+            "decision": {
+              "verdict": "allow",
+              "rule_id": null,
+              "reason": "急停路径",
+              "confirm_token": null
+            },
+            "transport": "modbus_tcp 127.0.0.1:60764 unit=2",
+            "detail": "",
+            "warning": "",
+            "audit_ok": true,
+            "emergency": true
+          }
+        ],
+        "ok": true,
+        "failures": 0
+      },
+      "name": "hardware_check",
+      "ok": true,
+      "command": [
+        "E:\\switchboard\\.venv\\Scripts\\python.exe",
+        "E:\\switchboard\\.claude\\worktrees\\gracious-mahavira-ea9dba\\scripts\\hardware_check.py",
+        "--config",
+        "C:\\Users\\18434\\AppData\\Local\\Temp\\switchboard-rehearsal-t140wkic\\field-sim",
+        "--expect-raw",
+        "energy_meter.power_total=0x404C,0xCCCD",
+        "--expect",
+        "energy_meter.power_total=3.2",
+        "--write",
+        "relay_board_1.relay_8=on",
+        "--estop",
+        "--json",
+        "--expect",
+        "energy_meter.voltage_l_n=220.0"
+      ]
+    },
+    {
+      "returncode": 0,
+      "timeout": false,
+      "stdout": "{\r\n  \"config\": \"C:\\\\Users\\\\18434\\\\AppData\\\\Local\\\\Temp\\\\switchboard-rehearsal-t140wkic\\\\field-sim\",\r\n  \"started_at\": \"2026-12-14T05:56:54.473699+00:00\",\r\n  \"finished_at\": \"2026-12-14T05:58:54.787720+00:00\",\r\n  \"duration_s\": 120.0,\r\n  \"poll_interval_s\": 0.2,\r\n  \"write_target\": \"relay_board_1.relay_8\",\r\n  \"write_every_s\": 2.0,\r\n  \"writes\": 60,\r\n  \"receipts\": {\r\n    \"applied\": 60\r\n  },\r\n  \"samples\": [\r\n    {\r\n      \"elapsed_s\": 1.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1601.3,\r\n      \"memory_peak_kib\": 1605.4,\r\n      \"audit_bytes\": 0\r\n    },\r\n    {\r\n      \"elapsed_s\": 2.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1606.4,\r\n      \"memory_peak_kib\": 1612.1,\r\n      \"audit_bytes\": 0\r\n    },\r\n    {\r\n      \"elapsed_s\": 3.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1599.9,\r\n      \"memory_peak_kib\": 1613.4,\r\n      \"audit_bytes\": 427\r\n    },\r\n    {\r\n      \"elapsed_s\": 4.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1608.6,\r\n      \"memory_peak_kib\": 1616.0,\r\n      \"audit_bytes\": 427\r\n    },\r\n    {\r\n      \"elapsed_s\": 5.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1608.9,\r\n      \"memory_peak_kib\": 1616.0,\r\n      \"audit_bytes\": 855\r\n    },\r\n    {\r\n      \"elapsed_s\": 6.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1607.0,\r\n      \"memory_peak_kib\": 1616.0,\r\n      \"audit_bytes\": 855\r\n    },\r\n    {\r\n      \"elapsed_s\": 7.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1611.3,\r\n      \"memory_peak_kib\": 1616.8,\r\n      \"audit_bytes\": 1282\r\n    },\r\n    {\r\n      \"elapsed_s\": 8.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1606.9,\r\n      \"memory_peak_kib\": 1617.0,\r\n      \"audit_bytes\": 1282\r\n    },\r\n    {\r\n      \"elapsed_s\": 9.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1613.1,\r\n      \"memory_peak_kib\": 1617.1,\r\n      \"audit_bytes\": 1710\r\n    },\r\n    {\r\n      \"elapsed_s\": 10.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1615.2,\r\n      \"memory_peak_kib\": 1622.6,\r\n      \"audit_bytes\": 1710\r\n    },\r\n    {\r\n      \"elapsed_s\": 11.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1608.4,\r\n      \"memory_peak_kib\": 1622.6,\r\n      \"audit_bytes\": 2137\r\n    },\r\n    {\r\n      \"elapsed_s\": 12.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1617.1,\r\n      \"memory_peak_kib\": 1624.5,\r\n      \"audit_bytes\": 2137\r\n    },\r\n    {\r\n      \"elapsed_s\": 13.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1610.5,\r\n      \"memory_peak_kib\": 1624.5,\r\n      \"audit_bytes\": 2565\r\n    },\r\n    {\r\n      \"elapsed_s\": 14.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1619.0,\r\n      \"memory_peak_kib\": 1626.3,\r\n      \"audit_bytes\": 2565\r\n    },\r\n    {\r\n      \"elapsed_s\": 15.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1619.3,\r\n      \"memory_peak_kib\": 1626.3,\r\n      \"audit_bytes\": 2992\r\n    },\r\n    {\r\n      \"elapsed_s\": 16.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1617.2,\r\n      \"memory_peak_kib\": 1626.3,\r\n      \"audit_bytes\": 2992\r\n    },\r\n    {\r\n      \"elapsed_s\": 17.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1621.4,\r\n      \"memory_peak_kib\": 1626.4,\r\n      \"audit_bytes\": 3420\r\n    },\r\n    {\r\n      \"elapsed_s\": 18.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1623.6,\r\n      \"memory_peak_kib\": 1631.0,\r\n      \"audit_bytes\": 3420\r\n    },\r\n    {\r\n      \"elapsed_s\": 19.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1616.8,\r\n      \"memory_peak_kib\": 1631.0,\r\n      \"audit_bytes\": 3847\r\n    },\r\n    {\r\n      \"elapsed_s\": 20.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1625.5,\r\n      \"memory_peak_kib\": 1632.8,\r\n      \"audit_bytes\": 3847\r\n    },\r\n    {\r\n      \"elapsed_s\": 21.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1618.9,\r\n      \"memory_peak_kib\": 1632.8,\r\n      \"audit_bytes\": 4275\r\n    },\r\n    {\r\n      \"elapsed_s\": 22.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1627.2,\r\n      \"memory_peak_kib\": 1634.6,\r\n      \"audit_bytes\": 4275\r\n    },\r\n    {\r\n      \"elapsed_s\": 23.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1627.4,\r\n      \"memory_peak_kib\": 1634.6,\r\n      \"audit_bytes\": 4702\r\n    },\r\n    {\r\n      \"elapsed_s\": 24.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1625.4,\r\n      \"memory_peak_kib\": 1634.6,\r\n      \"audit_bytes\": 4702\r\n    },\r\n    {\r\n      \"elapsed_s\": 25.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1629.8,\r\n      \"memory_peak_kib\": 1635.3,\r\n      \"audit_bytes\": 5130\r\n    },\r\n    {\r\n      \"elapsed_s\": 26.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1631.8,\r\n      \"memory_peak_kib\": 1639.1,\r\n      \"audit_bytes\": 5130\r\n    },\r\n    {\r\n      \"elapsed_s\": 27.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1625.0,\r\n      \"memory_peak_kib\": 1639.1,\r\n      \"audit_bytes\": 5557\r\n    },\r\n    {\r\n      \"elapsed_s\": 28.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1633.7,\r\n      \"memory_peak_kib\": 1641.0,\r\n      \"audit_bytes\": 5557\r\n    },\r\n    {\r\n      \"elapsed_s\": 29.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1627.1,\r\n      \"memory_peak_kib\": 1641.0,\r\n      \"audit_bytes\": 5985\r\n    },\r\n    {\r\n      \"elapsed_s\": 30.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1635.4,\r\n      \"memory_peak_kib\": 1642.6,\r\n      \"audit_bytes\": 5985\r\n    },\r\n    {\r\n      \"elapsed_s\": 31.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1635.6,\r\n      \"memory_peak_kib\": 1642.6,\r\n      \"audit_bytes\": 6412\r\n    },\r\n    {\r\n      \"elapsed_s\": 32.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1633.7,\r\n      \"memory_peak_kib\": 1643.0,\r\n      \"audit_bytes\": 6412\r\n    },\r\n    {\r\n      \"elapsed_s\": 33.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1637.9,\r\n      \"memory_peak_kib\": 1643.0,\r\n      \"audit_bytes\": 6840\r\n    },\r\n    {\r\n      \"elapsed_s\": 34.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1640.1,\r\n      \"memory_peak_kib\": 1647.3,\r\n      \"audit_bytes\": 6840\r\n    },\r\n    {\r\n      \"elapsed_s\": 35.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1633.5,\r\n      \"memory_peak_kib\": 1647.3,\r\n      \"audit_bytes\": 7267\r\n    },\r\n    {\r\n      \"elapsed_s\": 36.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1641.7,\r\n      \"memory_peak_kib\": 1648.9,\r\n      \"audit_bytes\": 7267\r\n    },\r\n    {\r\n      \"elapsed_s\": 37.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1642.0,\r\n      \"memory_peak_kib\": 1648.9,\r\n      \"audit_bytes\": 7695\r\n    },\r\n    {\r\n      \"elapsed_s\": 38.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1639.3,\r\n      \"memory_peak_kib\": 1648.9,\r\n      \"audit_bytes\": 7695\r\n    },\r\n    {\r\n      \"elapsed_s\": 39.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1644.7,\r\n      \"memory_peak_kib\": 1648.9,\r\n      \"audit_bytes\": 8122\r\n    },\r\n    {\r\n      \"elapsed_s\": 40.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1646.9,\r\n      \"memory_peak_kib\": 1654.0,\r\n      \"audit_bytes\": 8122\r\n    },\r\n    {\r\n      \"elapsed_s\": 41.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1640.0,\r\n      \"memory_peak_kib\": 1654.0,\r\n      \"audit_bytes\": 8550\r\n    },\r\n    {\r\n      \"elapsed_s\": 42.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1648.9,\r\n      \"memory_peak_kib\": 1656.0,\r\n      \"audit_bytes\": 8550\r\n    },\r\n    {\r\n      \"elapsed_s\": 43.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1648.9,\r\n      \"memory_peak_kib\": 1656.0,\r\n      \"audit_bytes\": 8977\r\n    },\r\n    {\r\n      \"elapsed_s\": 44.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1646.7,\r\n      \"memory_peak_kib\": 1656.0,\r\n      \"audit_bytes\": 8977\r\n    },\r\n    {\r\n      \"elapsed_s\": 45.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1651.1,\r\n      \"memory_peak_kib\": 1656.6,\r\n      \"audit_bytes\": 9405\r\n    },\r\n    {\r\n      \"elapsed_s\": 46.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1653.0,\r\n      \"memory_peak_kib\": 1660.2,\r\n      \"audit_bytes\": 9405\r\n    },\r\n    {\r\n      \"elapsed_s\": 47.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1652.9,\r\n      \"memory_peak_kib\": 1660.2,\r\n      \"audit_bytes\": 9832\r\n    },\r\n    {\r\n      \"elapsed_s\": 48.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1655.0,\r\n      \"memory_peak_kib\": 1662.1,\r\n      \"audit_bytes\": 9832\r\n    },\r\n    {\r\n      \"elapsed_s\": 49.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1648.5,\r\n      \"memory_peak_kib\": 1662.1,\r\n      \"audit_bytes\": 10260\r\n    },\r\n    {\r\n      \"elapsed_s\": 50.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1656.6,\r\n      \"memory_peak_kib\": 1663.7,\r\n      \"audit_bytes\": 10260\r\n    },\r\n    {\r\n      \"elapsed_s\": 51.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1656.9,\r\n      \"memory_peak_kib\": 1663.7,\r\n      \"audit_bytes\": 10687\r\n    },\r\n    {\r\n      \"elapsed_s\": 52.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1654.9,\r\n      \"memory_peak_kib\": 1664.0,\r\n      \"audit_bytes\": 10687\r\n    },\r\n    {\r\n      \"elapsed_s\": 53.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1659.1,\r\n      \"memory_peak_kib\": 1664.0,\r\n      \"audit_bytes\": 11115\r\n    },\r\n    {\r\n      \"elapsed_s\": 54.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1661.3,\r\n      \"memory_peak_kib\": 1668.4,\r\n      \"audit_bytes\": 11115\r\n    },\r\n    {\r\n      \"elapsed_s\": 55.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1654.5,\r\n      \"memory_peak_kib\": 1668.4,\r\n      \"audit_bytes\": 11542\r\n    },\r\n    {\r\n      \"elapsed_s\": 56.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1663.3,\r\n      \"memory_peak_kib\": 1670.3,\r\n      \"audit_bytes\": 11542\r\n    },\r\n    {\r\n      \"elapsed_s\": 57.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1663.3,\r\n      \"memory_peak_kib\": 1670.3,\r\n      \"audit_bytes\": 11970\r\n    },\r\n    {\r\n      \"elapsed_s\": 58.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1661.0,\r\n      \"memory_peak_kib\": 1670.3,\r\n      \"audit_bytes\": 11970\r\n    },\r\n    {\r\n      \"elapsed_s\": 59.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1665.5,\r\n      \"memory_peak_kib\": 1670.9,\r\n      \"audit_bytes\": 12397\r\n    },\r\n    {\r\n      \"elapsed_s\": 60.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1667.4,\r\n      \"memory_peak_kib\": 1674.5,\r\n      \"audit_bytes\": 12397\r\n    },\r\n    {\r\n      \"elapsed_s\": 61.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1667.2,\r\n      \"memory_peak_kib\": 1674.5,\r\n      \"audit_bytes\": 12825\r\n    },\r\n    {\r\n      \"elapsed_s\": 62.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1669.3,\r\n      \"memory_peak_kib\": 1676.4,\r\n      \"audit_bytes\": 12825\r\n    },\r\n    {\r\n      \"elapsed_s\": 63.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1665.3,\r\n      \"memory_peak_kib\": 1676.4,\r\n      \"audit_bytes\": 13252\r\n    },\r\n    {\r\n      \"elapsed_s\": 64.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1671.0,\r\n      \"memory_peak_kib\": 1678.1,\r\n      \"audit_bytes\": 13252\r\n    },\r\n    {\r\n      \"elapsed_s\": 65.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1664.6,\r\n      \"memory_peak_kib\": 1678.1,\r\n      \"audit_bytes\": 13680\r\n    },\r\n    {\r\n      \"elapsed_s\": 66.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1673.7,\r\n      \"memory_peak_kib\": 1680.1,\r\n      \"audit_bytes\": 13680\r\n    },\r\n    {\r\n      \"elapsed_s\": 67.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1673.9,\r\n      \"memory_peak_kib\": 1680.1,\r\n      \"audit_bytes\": 14107\r\n    },\r\n    {\r\n      \"elapsed_s\": 68.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1671.9,\r\n      \"memory_peak_kib\": 1681.1,\r\n      \"audit_bytes\": 14107\r\n    },\r\n    {\r\n      \"elapsed_s\": 69.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1676.3,\r\n      \"memory_peak_kib\": 1681.6,\r\n      \"audit_bytes\": 14535\r\n    },\r\n    {\r\n      \"elapsed_s\": 70.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1678.3,\r\n      \"memory_peak_kib\": 1685.3,\r\n      \"audit_bytes\": 14535\r\n    },\r\n    {\r\n      \"elapsed_s\": 71.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1678.1,\r\n      \"memory_peak_kib\": 1685.3,\r\n      \"audit_bytes\": 14962\r\n    },\r\n    {\r\n      \"elapsed_s\": 72.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1680.2,\r\n      \"memory_peak_kib\": 1687.2,\r\n      \"audit_bytes\": 14962\r\n    },\r\n    {\r\n      \"elapsed_s\": 73.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1673.3,\r\n      \"memory_peak_kib\": 1687.2,\r\n      \"audit_bytes\": 15390\r\n    },\r\n    {\r\n      \"elapsed_s\": 74.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1681.8,\r\n      \"memory_peak_kib\": 1688.9,\r\n      \"audit_bytes\": 15390\r\n    },\r\n    {\r\n      \"elapsed_s\": 75.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1682.1,\r\n      \"memory_peak_kib\": 1688.9,\r\n      \"audit_bytes\": 15817\r\n    },\r\n    {\r\n      \"elapsed_s\": 76.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1683.9,\r\n      \"memory_peak_kib\": 1690.9,\r\n      \"audit_bytes\": 15817\r\n    },\r\n    {\r\n      \"elapsed_s\": 77.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1684.1,\r\n      \"memory_peak_kib\": 1690.9,\r\n      \"audit_bytes\": 16245\r\n    },\r\n    {\r\n      \"elapsed_s\": 78.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1682.3,\r\n      \"memory_peak_kib\": 1691.4,\r\n      \"audit_bytes\": 16245\r\n    },\r\n    {\r\n      \"elapsed_s\": 79.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1686.4,\r\n      \"memory_peak_kib\": 1691.4,\r\n      \"audit_bytes\": 16672\r\n    },\r\n    {\r\n      \"elapsed_s\": 80.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1688.6,\r\n      \"memory_peak_kib\": 1695.6,\r\n      \"audit_bytes\": 16672\r\n    },\r\n    {\r\n      \"elapsed_s\": 81.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1688.4,\r\n      \"memory_peak_kib\": 1695.6,\r\n      \"audit_bytes\": 17100\r\n    },\r\n    {\r\n      \"elapsed_s\": 82.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1690.5,\r\n      \"memory_peak_kib\": 1697.5,\r\n      \"audit_bytes\": 17100\r\n    },\r\n    {\r\n      \"elapsed_s\": 83.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1683.8,\r\n      \"memory_peak_kib\": 1697.5,\r\n      \"audit_bytes\": 17527\r\n    },\r\n    {\r\n      \"elapsed_s\": 84.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1692.1,\r\n      \"memory_peak_kib\": 1699.2,\r\n      \"audit_bytes\": 17527\r\n    },\r\n    {\r\n      \"elapsed_s\": 85.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1692.4,\r\n      \"memory_peak_kib\": 1699.2,\r\n      \"audit_bytes\": 17955\r\n    },\r\n    {\r\n      \"elapsed_s\": 86.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1687.8,\r\n      \"memory_peak_kib\": 1699.2,\r\n      \"audit_bytes\": 17955\r\n    },\r\n    {\r\n      \"elapsed_s\": 87.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1694.1,\r\n      \"memory_peak_kib\": 1699.2,\r\n      \"audit_bytes\": 18382\r\n    },\r\n    {\r\n      \"elapsed_s\": 88.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1696.4,\r\n      \"memory_peak_kib\": 1703.4,\r\n      \"audit_bytes\": 18382\r\n    },\r\n    {\r\n      \"elapsed_s\": 89.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1696.4,\r\n      \"memory_peak_kib\": 1703.4,\r\n      \"audit_bytes\": 18810\r\n    },\r\n    {\r\n      \"elapsed_s\": 90.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1698.3,\r\n      \"memory_peak_kib\": 1705.3,\r\n      \"audit_bytes\": 18810\r\n    },\r\n    {\r\n      \"elapsed_s\": 91.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1698.4,\r\n      \"memory_peak_kib\": 1705.3,\r\n      \"audit_bytes\": 19237\r\n    },\r\n    {\r\n      \"elapsed_s\": 92.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1696.5,\r\n      \"memory_peak_kib\": 1705.3,\r\n      \"audit_bytes\": 19237\r\n    },\r\n    {\r\n      \"elapsed_s\": 93.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1700.6,\r\n      \"memory_peak_kib\": 1705.5,\r\n      \"audit_bytes\": 19665\r\n    },\r\n    {\r\n      \"elapsed_s\": 94.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1702.9,\r\n      \"memory_peak_kib\": 1709.9,\r\n      \"audit_bytes\": 19665\r\n    },\r\n    {\r\n      \"elapsed_s\": 95.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1696.0,\r\n      \"memory_peak_kib\": 1709.9,\r\n      \"audit_bytes\": 20092\r\n    },\r\n    {\r\n      \"elapsed_s\": 96.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1704.8,\r\n      \"memory_peak_kib\": 1711.8,\r\n      \"audit_bytes\": 20092\r\n    },\r\n    {\r\n      \"elapsed_s\": 97.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1704.8,\r\n      \"memory_peak_kib\": 1711.8,\r\n      \"audit_bytes\": 20520\r\n    },\r\n    {\r\n      \"elapsed_s\": 98.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1702.8,\r\n      \"memory_peak_kib\": 1711.9,\r\n      \"audit_bytes\": 20520\r\n    },\r\n    {\r\n      \"elapsed_s\": 99.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1706.9,\r\n      \"memory_peak_kib\": 1711.9,\r\n      \"audit_bytes\": 20947\r\n    },\r\n    {\r\n      \"elapsed_s\": 100.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1709.0,\r\n      \"memory_peak_kib\": 1716.1,\r\n      \"audit_bytes\": 20947\r\n    },\r\n    {\r\n      \"elapsed_s\": 101.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1702.2,\r\n      \"memory_peak_kib\": 1716.1,\r\n      \"audit_bytes\": 21375\r\n    },\r\n    {\r\n      \"elapsed_s\": 102.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1710.9,\r\n      \"memory_peak_kib\": 1718.0,\r\n      \"audit_bytes\": 21375\r\n    },\r\n    {\r\n      \"elapsed_s\": 103.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1710.9,\r\n      \"memory_peak_kib\": 1718.0,\r\n      \"audit_bytes\": 21802\r\n    },\r\n    {\r\n      \"elapsed_s\": 104.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1712.7,\r\n      \"memory_peak_kib\": 1719.8,\r\n      \"audit_bytes\": 21802\r\n    },\r\n    {\r\n      \"elapsed_s\": 105.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1712.9,\r\n      \"memory_peak_kib\": 1719.8,\r\n      \"audit_bytes\": 22230\r\n    },\r\n    {\r\n      \"elapsed_s\": 106.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1710.8,\r\n      \"memory_peak_kib\": 1719.9,\r\n      \"audit_bytes\": 22230\r\n    },\r\n    {\r\n      \"elapsed_s\": 107.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1715.2,\r\n      \"memory_peak_kib\": 1720.5,\r\n      \"audit_bytes\": 22657\r\n    },\r\n    {\r\n      \"elapsed_s\": 108.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1717.2,\r\n      \"memory_peak_kib\": 1724.2,\r\n      \"audit_bytes\": 22657\r\n    },\r\n    {\r\n      \"elapsed_s\": 109.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1710.3,\r\n      \"memory_peak_kib\": 1724.2,\r\n      \"audit_bytes\": 23085\r\n    },\r\n    {\r\n      \"elapsed_s\": 110.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1719.2,\r\n      \"memory_peak_kib\": 1726.3,\r\n      \"audit_bytes\": 23085\r\n    },\r\n    {\r\n      \"elapsed_s\": 111.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1719.3,\r\n      \"memory_peak_kib\": 1726.3,\r\n      \"audit_bytes\": 23512\r\n    },\r\n    {\r\n      \"elapsed_s\": 112.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1721.0,\r\n      \"memory_peak_kib\": 1728.1,\r\n      \"audit_bytes\": 23512\r\n    },\r\n    {\r\n      \"elapsed_s\": 113.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1721.1,\r\n      \"memory_peak_kib\": 1728.1,\r\n      \"audit_bytes\": 23940\r\n    },\r\n    {\r\n      \"elapsed_s\": 114.0,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1719.2,\r\n      \"memory_peak_kib\": 1728.3,\r\n      \"audit_bytes\": 23940\r\n    },\r\n    {\r\n      \"elapsed_s\": 115.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1723.3,\r\n      \"memory_peak_kib\": 1728.3,\r\n      \"audit_bytes\": 24367\r\n    },\r\n    {\r\n      \"elapsed_s\": 116.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1725.4,\r\n      \"memory_peak_kib\": 1732.5,\r\n      \"audit_bytes\": 24367\r\n    },\r\n    {\r\n      \"elapsed_s\": 117.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1721.4,\r\n      \"memory_peak_kib\": 1732.5,\r\n      \"audit_bytes\": 24795\r\n    },\r\n    {\r\n      \"elapsed_s\": 118.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1727.4,\r\n      \"memory_peak_kib\": 1734.4,\r\n      \"audit_bytes\": 24795\r\n    },\r\n    {\r\n      \"elapsed_s\": 119.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1720.7,\r\n      \"memory_peak_kib\": 1734.4,\r\n      \"audit_bytes\": 25222\r\n    },\r\n    {\r\n      \"elapsed_s\": 120.02,\r\n      \"tasks\": 3,\r\n      \"memory_current_kib\": 1729.1,\r\n      \"memory_peak_kib\": 1736.1,\r\n      \"audit_bytes\": 25222\r\n    }\r\n  ],\r\n  \"summary\": {\r\n    \"tasks_before\": 1,\r\n    \"tasks_after\": 1,\r\n    \"leaked_tasks\": [],\r\n    \"memory_start_kib\": 1601.3,\r\n    \"memory_end_kib\": 1582.5,\r\n    \"memory_peak_kib\": 1736.1,\r\n    \"audit_path\": \"C:\\\\Users\\\\18434\\\\AppData\\\\Local\\\\Temp\\\\switchboard-rehearsal-t140wkic\\\\audit-soak.jsonl\",\r\n    \"audit_files\": 1,\r\n    \"audit_records\": 60,\r\n    \"audit_problems\": [],\r\n    \"audit_degraded\": false,\r\n    \"applied\": 60,\r\n    \"not_applied\": 0,\r\n    \"ok\": true\r\n  }\r\n}\r\n",
+      "stderr": "",
+      "json": {
+        "config": "C:\\Users\\18434\\AppData\\Local\\Temp\\switchboard-rehearsal-t140wkic\\field-sim",
+        "started_at": "2026-12-14T05:56:54.473699+00:00",
+        "finished_at": "2026-12-14T05:58:54.787720+00:00",
+        "duration_s": 120.0,
+        "poll_interval_s": 0.2,
+        "write_target": "relay_board_1.relay_8",
+        "write_every_s": 2.0,
+        "writes": 60,
+        "receipts": {
+          "applied": 60
+        },
+        "samples": [
+          {
+            "elapsed_s": 1.02,
+            "tasks": 3,
+            "memory_current_kib": 1601.3,
+            "memory_peak_kib": 1605.4,
+            "audit_bytes": 0
+          },
+          {
+            "elapsed_s": 2.0,
+            "tasks": 3,
+            "memory_current_kib": 1606.4,
+            "memory_peak_kib": 1612.1,
+            "audit_bytes": 0
+          },
+          {
+            "elapsed_s": 3.0,
+            "tasks": 3,
+            "memory_current_kib": 1599.9,
+            "memory_peak_kib": 1613.4,
+            "audit_bytes": 427
+          },
+          {
+            "elapsed_s": 4.02,
+            "tasks": 3,
+            "memory_current_kib": 1608.6,
+            "memory_peak_kib": 1616.0,
+            "audit_bytes": 427
+          },
+          {
+            "elapsed_s": 5.0,
+            "tasks": 3,
+            "memory_current_kib": 1608.9,
+            "memory_peak_kib": 1616.0,
+            "audit_bytes": 855
+          },
+          {
+            "elapsed_s": 6.02,
+            "tasks": 3,
+            "memory_current_kib": 1607.0,
+            "memory_peak_kib": 1616.0,
+            "audit_bytes": 855
+          },
+          {
+            "elapsed_s": 7.0,
+            "tasks": 3,
+            "memory_current_kib": 1611.3,
+            "memory_peak_kib": 1616.8,
+            "audit_bytes": 1282
+          },
+          {
+            "elapsed_s": 8.0,
+            "tasks": 3,
+            "memory_current_kib": 1606.9,
+            "memory_peak_kib": 1617.0,
+            "audit_bytes": 1282
+          },
+          {
+            "elapsed_s": 9.02,
+            "tasks": 3,
+            "memory_current_kib": 1613.1,
+            "memory_peak_kib": 1617.1,
+            "audit_bytes": 1710
+          },
+          {
+            "elapsed_s": 10.0,
+            "tasks": 3,
+            "memory_current_kib": 1615.2,
+            "memory_peak_kib": 1622.6,
+            "audit_bytes": 1710
+          },
+          {
+            "elapsed_s": 11.02,
+            "tasks": 3,
+            "memory_current_kib": 1608.4,
+            "memory_peak_kib": 1622.6,
+            "audit_bytes": 2137
+          },
+          {
+            "elapsed_s": 12.02,
+            "tasks": 3,
+            "memory_current_kib": 1617.1,
+            "memory_peak_kib": 1624.5,
+            "audit_bytes": 2137
+          },
+          {
+            "elapsed_s": 13.0,
+            "tasks": 3,
+            "memory_current_kib": 1610.5,
+            "memory_peak_kib": 1624.5,
+            "audit_bytes": 2565
+          },
+          {
+            "elapsed_s": 14.02,
+            "tasks": 3,
+            "memory_current_kib": 1619.0,
+            "memory_peak_kib": 1626.3,
+            "audit_bytes": 2565
+          },
+          {
+            "elapsed_s": 15.0,
+            "tasks": 3,
+            "memory_current_kib": 1619.3,
+            "memory_peak_kib": 1626.3,
+            "audit_bytes": 2992
+          },
+          {
+            "elapsed_s": 16.0,
+            "tasks": 3,
+            "memory_current_kib": 1617.2,
+            "memory_peak_kib": 1626.3,
+            "audit_bytes": 2992
+          },
+          {
+            "elapsed_s": 17.02,
+            "tasks": 3,
+            "memory_current_kib": 1621.4,
+            "memory_peak_kib": 1626.4,
+            "audit_bytes": 3420
+          },
+          {
+            "elapsed_s": 18.02,
+            "tasks": 3,
+            "memory_current_kib": 1623.6,
+            "memory_peak_kib": 1631.0,
+            "audit_bytes": 3420
+          },
+          {
+            "elapsed_s": 19.02,
+            "tasks": 3,
+            "memory_current_kib": 1616.8,
+            "memory_peak_kib": 1631.0,
+            "audit_bytes": 3847
+          },
+          {
+            "elapsed_s": 20.02,
+            "tasks": 3,
+            "memory_current_kib": 1625.5,
+            "memory_peak_kib": 1632.8,
+            "audit_bytes": 3847
+          },
+          {
+            "elapsed_s": 21.0,
+            "tasks": 3,
+            "memory_current_kib": 1618.9,
+            "memory_peak_kib": 1632.8,
+            "audit_bytes": 4275
+          },
+          {
+            "elapsed_s": 22.0,
+            "tasks": 3,
+            "memory_current_kib": 1627.2,
+            "memory_peak_kib": 1634.6,
+            "audit_bytes": 4275
+          },
+          {
+            "elapsed_s": 23.02,
+            "tasks": 3,
+            "memory_current_kib": 1627.4,
+            "memory_peak_kib": 1634.6,
+            "audit_bytes": 4702
+          },
+          {
+            "elapsed_s": 24.02,
+            "tasks": 3,
+            "memory_current_kib": 1625.4,
+            "memory_peak_kib": 1634.6,
+            "audit_bytes": 4702
+          },
+          {
+            "elapsed_s": 25.02,
+            "tasks": 3,
+            "memory_current_kib": 1629.8,
+            "memory_peak_kib": 1635.3,
+            "audit_bytes": 5130
+          },
+          {
+            "elapsed_s": 26.02,
+            "tasks": 3,
+            "memory_current_kib": 1631.8,
+            "memory_peak_kib": 1639.1,
+            "audit_bytes": 5130
+          },
+          {
+            "elapsed_s": 27.02,
+            "tasks": 3,
+            "memory_current_kib": 1625.0,
+            "memory_peak_kib": 1639.1,
+            "audit_bytes": 5557
+          },
+          {
+            "elapsed_s": 28.0,
+            "tasks": 3,
+            "memory_current_kib": 1633.7,
+            "memory_peak_kib": 1641.0,
+            "audit_bytes": 5557
+          },
+          {
+            "elapsed_s": 29.02,
+            "tasks": 3,
+            "memory_current_kib": 1627.1,
+            "memory_peak_kib": 1641.0,
+            "audit_bytes": 5985
+          },
+          {
+            "elapsed_s": 30.0,
+            "tasks": 3,
+            "memory_current_kib": 1635.4,
+            "memory_peak_kib": 1642.6,
+            "audit_bytes": 5985
+          },
+          {
+            "elapsed_s": 31.02,
+            "tasks": 3,
+            "memory_current_kib": 1635.6,
+            "memory_peak_kib": 1642.6,
+            "audit_bytes": 6412
+          },
+          {
+            "elapsed_s": 32.0,
+            "tasks": 3,
+            "memory_current_kib": 1633.7,
+            "memory_peak_kib": 1643.0,
+            "audit_bytes": 6412
+          },
+          {
+            "elapsed_s": 33.02,
+            "tasks": 3,
+            "memory_current_kib": 1637.9,
+            "memory_peak_kib": 1643.0,
+            "audit_bytes": 6840
+          },
+          {
+            "elapsed_s": 34.02,
+            "tasks": 3,
+            "memory_current_kib": 1640.1,
+            "memory_peak_kib": 1647.3,
+            "audit_bytes": 6840
+          },
+          {
+            "elapsed_s": 35.02,
+            "tasks": 3,
+            "memory_current_kib": 1633.5,
+            "memory_peak_kib": 1647.3,
+            "audit_bytes": 7267
+          },
+          {
+            "elapsed_s": 36.0,
+            "tasks": 3,
+            "memory_current_kib": 1641.7,
+            "memory_peak_kib": 1648.9,
+            "audit_bytes": 7267
+          },
+          {
+            "elapsed_s": 37.02,
+            "tasks": 3,
+            "memory_current_kib": 1642.0,
+            "memory_peak_kib": 1648.9,
+            "audit_bytes": 7695
+          },
+          {
+            "elapsed_s": 38.0,
+            "tasks": 3,
+            "memory_current_kib": 1639.3,
+            "memory_peak_kib": 1648.9,
+            "audit_bytes": 7695
+          },
+          {
+            "elapsed_s": 39.02,
+            "tasks": 3,
+            "memory_current_kib": 1644.7,
+            "memory_peak_kib": 1648.9,
+            "audit_bytes": 8122
+          },
+          {
+            "elapsed_s": 40.0,
+            "tasks": 3,
+            "memory_current_kib": 1646.9,
+            "memory_peak_kib": 1654.0,
+            "audit_bytes": 8122
+          },
+          {
+            "elapsed_s": 41.02,
+            "tasks": 3,
+            "memory_current_kib": 1640.0,
+            "memory_peak_kib": 1654.0,
+            "audit_bytes": 8550
+          },
+          {
+            "elapsed_s": 42.02,
+            "tasks": 3,
+            "memory_current_kib": 1648.9,
+            "memory_peak_kib": 1656.0,
+            "audit_bytes": 8550
+          },
+          {
+            "elapsed_s": 43.02,
+            "tasks": 3,
+            "memory_current_kib": 1648.9,
+            "memory_peak_kib": 1656.0,
+            "audit_bytes": 8977
+          },
+          {
+            "elapsed_s": 44.02,
+            "tasks": 3,
+            "memory_current_kib": 1646.7,
+            "memory_peak_kib": 1656.0,
+            "audit_bytes": 8977
+          },
+          {
+            "elapsed_s": 45.0,
+            "tasks": 3,
+            "memory_current_kib": 1651.1,
+            "memory_peak_kib": 1656.6,
+            "audit_bytes": 9405
+          },
+          {
+            "elapsed_s": 46.02,
+            "tasks": 3,
+            "memory_current_kib": 1653.0,
+            "memory_peak_kib": 1660.2,
+            "audit_bytes": 9405
+          },
+          {
+            "elapsed_s": 47.0,
+            "tasks": 3,
+            "memory_current_kib": 1652.9,
+            "memory_peak_kib": 1660.2,
+            "audit_bytes": 9832
+          },
+          {
+            "elapsed_s": 48.02,
+            "tasks": 3,
+            "memory_current_kib": 1655.0,
+            "memory_peak_kib": 1662.1,
+            "audit_bytes": 9832
+          },
+          {
+            "elapsed_s": 49.02,
+            "tasks": 3,
+            "memory_current_kib": 1648.5,
+            "memory_peak_kib": 1662.1,
+            "audit_bytes": 10260
+          },
+          {
+            "elapsed_s": 50.02,
+            "tasks": 3,
+            "memory_current_kib": 1656.6,
+            "memory_peak_kib": 1663.7,
+            "audit_bytes": 10260
+          },
+          {
+            "elapsed_s": 51.02,
+            "tasks": 3,
+            "memory_current_kib": 1656.9,
+            "memory_peak_kib": 1663.7,
+            "audit_bytes": 10687
+          },
+          {
+            "elapsed_s": 52.0,
+            "tasks": 3,
+            "memory_current_kib": 1654.9,
+            "memory_peak_kib": 1664.0,
+            "audit_bytes": 10687
+          },
+          {
+            "elapsed_s": 53.02,
+            "tasks": 3,
+            "memory_current_kib": 1659.1,
+            "memory_peak_kib": 1664.0,
+            "audit_bytes": 11115
+          },
+          {
+            "elapsed_s": 54.02,
+            "tasks": 3,
+            "memory_current_kib": 1661.3,
+            "memory_peak_kib": 1668.4,
+            "audit_bytes": 11115
+          },
+          {
+            "elapsed_s": 55.02,
+            "tasks": 3,
+            "memory_current_kib": 1654.5,
+            "memory_peak_kib": 1668.4,
+            "audit_bytes": 11542
+          },
+          {
+            "elapsed_s": 56.0,
+            "tasks": 3,
+            "memory_current_kib": 1663.3,
+            "memory_peak_kib": 1670.3,
+            "audit_bytes": 11542
+          },
+          {
+            "elapsed_s": 57.02,
+            "tasks": 3,
+            "memory_current_kib": 1663.3,
+            "memory_peak_kib": 1670.3,
+            "audit_bytes": 11970
+          },
+          {
+            "elapsed_s": 58.02,
+            "tasks": 3,
+            "memory_current_kib": 1661.0,
+            "memory_peak_kib": 1670.3,
+            "audit_bytes": 11970
+          },
+          {
+            "elapsed_s": 59.0,
+            "tasks": 3,
+            "memory_current_kib": 1665.5,
+            "memory_peak_kib": 1670.9,
+            "audit_bytes": 12397
+          },
+          {
+            "elapsed_s": 60.02,
+            "tasks": 3,
+            "memory_current_kib": 1667.4,
+            "memory_peak_kib": 1674.5,
+            "audit_bytes": 12397
+          },
+          {
+            "elapsed_s": 61.02,
+            "tasks": 3,
+            "memory_current_kib": 1667.2,
+            "memory_peak_kib": 1674.5,
+            "audit_bytes": 12825
+          },
+          {
+            "elapsed_s": 62.0,
+            "tasks": 3,
+            "memory_current_kib": 1669.3,
+            "memory_peak_kib": 1676.4,
+            "audit_bytes": 12825
+          },
+          {
+            "elapsed_s": 63.0,
+            "tasks": 3,
+            "memory_current_kib": 1665.3,
+            "memory_peak_kib": 1676.4,
+            "audit_bytes": 13252
+          },
+          {
+            "elapsed_s": 64.0,
+            "tasks": 3,
+            "memory_current_kib": 1671.0,
+            "memory_peak_kib": 1678.1,
+            "audit_bytes": 13252
+          },
+          {
+            "elapsed_s": 65.0,
+            "tasks": 3,
+            "memory_current_kib": 1664.6,
+            "memory_peak_kib": 1678.1,
+            "audit_bytes": 13680
+          },
+          {
+            "elapsed_s": 66.0,
+            "tasks": 3,
+            "memory_current_kib": 1673.7,
+            "memory_peak_kib": 1680.1,
+            "audit_bytes": 13680
+          },
+          {
+            "elapsed_s": 67.0,
+            "tasks": 3,
+            "memory_current_kib": 1673.9,
+            "memory_peak_kib": 1680.1,
+            "audit_bytes": 14107
+          },
+          {
+            "elapsed_s": 68.02,
+            "tasks": 3,
+            "memory_current_kib": 1671.9,
+            "memory_peak_kib": 1681.1,
+            "audit_bytes": 14107
+          },
+          {
+            "elapsed_s": 69.0,
+            "tasks": 3,
+            "memory_current_kib": 1676.3,
+            "memory_peak_kib": 1681.6,
+            "audit_bytes": 14535
+          },
+          {
+            "elapsed_s": 70.02,
+            "tasks": 3,
+            "memory_current_kib": 1678.3,
+            "memory_peak_kib": 1685.3,
+            "audit_bytes": 14535
+          },
+          {
+            "elapsed_s": 71.02,
+            "tasks": 3,
+            "memory_current_kib": 1678.1,
+            "memory_peak_kib": 1685.3,
+            "audit_bytes": 14962
+          },
+          {
+            "elapsed_s": 72.0,
+            "tasks": 3,
+            "memory_current_kib": 1680.2,
+            "memory_peak_kib": 1687.2,
+            "audit_bytes": 14962
+          },
+          {
+            "elapsed_s": 73.0,
+            "tasks": 3,
+            "memory_current_kib": 1673.3,
+            "memory_peak_kib": 1687.2,
+            "audit_bytes": 15390
+          },
+          {
+            "elapsed_s": 74.0,
+            "tasks": 3,
+            "memory_current_kib": 1681.8,
+            "memory_peak_kib": 1688.9,
+            "audit_bytes": 15390
+          },
+          {
+            "elapsed_s": 75.0,
+            "tasks": 3,
+            "memory_current_kib": 1682.1,
+            "memory_peak_kib": 1688.9,
+            "audit_bytes": 15817
+          },
+          {
+            "elapsed_s": 76.02,
+            "tasks": 3,
+            "memory_current_kib": 1683.9,
+            "memory_peak_kib": 1690.9,
+            "audit_bytes": 15817
+          },
+          {
+            "elapsed_s": 77.02,
+            "tasks": 3,
+            "memory_current_kib": 1684.1,
+            "memory_peak_kib": 1690.9,
+            "audit_bytes": 16245
+          },
+          {
+            "elapsed_s": 78.0,
+            "tasks": 3,
+            "memory_current_kib": 1682.3,
+            "memory_peak_kib": 1691.4,
+            "audit_bytes": 16245
+          },
+          {
+            "elapsed_s": 79.02,
+            "tasks": 3,
+            "memory_current_kib": 1686.4,
+            "memory_peak_kib": 1691.4,
+            "audit_bytes": 16672
+          },
+          {
+            "elapsed_s": 80.0,
+            "tasks": 3,
+            "memory_current_kib": 1688.6,
+            "memory_peak_kib": 1695.6,
+            "audit_bytes": 16672
+          },
+          {
+            "elapsed_s": 81.0,
+            "tasks": 3,
+            "memory_current_kib": 1688.4,
+            "memory_peak_kib": 1695.6,
+            "audit_bytes": 17100
+          },
+          {
+            "elapsed_s": 82.02,
+            "tasks": 3,
+            "memory_current_kib": 1690.5,
+            "memory_peak_kib": 1697.5,
+            "audit_bytes": 17100
+          },
+          {
+            "elapsed_s": 83.02,
+            "tasks": 3,
+            "memory_current_kib": 1683.8,
+            "memory_peak_kib": 1697.5,
+            "audit_bytes": 17527
+          },
+          {
+            "elapsed_s": 84.02,
+            "tasks": 3,
+            "memory_current_kib": 1692.1,
+            "memory_peak_kib": 1699.2,
+            "audit_bytes": 17527
+          },
+          {
+            "elapsed_s": 85.0,
+            "tasks": 3,
+            "memory_current_kib": 1692.4,
+            "memory_peak_kib": 1699.2,
+            "audit_bytes": 17955
+          },
+          {
+            "elapsed_s": 86.02,
+            "tasks": 3,
+            "memory_current_kib": 1687.8,
+            "memory_peak_kib": 1699.2,
+            "audit_bytes": 17955
+          },
+          {
+            "elapsed_s": 87.02,
+            "tasks": 3,
+            "memory_current_kib": 1694.1,
+            "memory_peak_kib": 1699.2,
+            "audit_bytes": 18382
+          },
+          {
+            "elapsed_s": 88.02,
+            "tasks": 3,
+            "memory_current_kib": 1696.4,
+            "memory_peak_kib": 1703.4,
+            "audit_bytes": 18382
+          },
+          {
+            "elapsed_s": 89.02,
+            "tasks": 3,
+            "memory_current_kib": 1696.4,
+            "memory_peak_kib": 1703.4,
+            "audit_bytes": 18810
+          },
+          {
+            "elapsed_s": 90.02,
+            "tasks": 3,
+            "memory_current_kib": 1698.3,
+            "memory_peak_kib": 1705.3,
+            "audit_bytes": 18810
+          },
+          {
+            "elapsed_s": 91.0,
+            "tasks": 3,
+            "memory_current_kib": 1698.4,
+            "memory_peak_kib": 1705.3,
+            "audit_bytes": 19237
+          },
+          {
+            "elapsed_s": 92.0,
+            "tasks": 3,
+            "memory_current_kib": 1696.5,
+            "memory_peak_kib": 1705.3,
+            "audit_bytes": 19237
+          },
+          {
+            "elapsed_s": 93.02,
+            "tasks": 3,
+            "memory_current_kib": 1700.6,
+            "memory_peak_kib": 1705.5,
+            "audit_bytes": 19665
+          },
+          {
+            "elapsed_s": 94.0,
+            "tasks": 3,
+            "memory_current_kib": 1702.9,
+            "memory_peak_kib": 1709.9,
+            "audit_bytes": 19665
+          },
+          {
+            "elapsed_s": 95.02,
+            "tasks": 3,
+            "memory_current_kib": 1696.0,
+            "memory_peak_kib": 1709.9,
+            "audit_bytes": 20092
+          },
+          {
+            "elapsed_s": 96.02,
+            "tasks": 3,
+            "memory_current_kib": 1704.8,
+            "memory_peak_kib": 1711.8,
+            "audit_bytes": 20092
+          },
+          {
+            "elapsed_s": 97.02,
+            "tasks": 3,
+            "memory_current_kib": 1704.8,
+            "memory_peak_kib": 1711.8,
+            "audit_bytes": 20520
+          },
+          {
+            "elapsed_s": 98.0,
+            "tasks": 3,
+            "memory_current_kib": 1702.8,
+            "memory_peak_kib": 1711.9,
+            "audit_bytes": 20520
+          },
+          {
+            "elapsed_s": 99.02,
+            "tasks": 3,
+            "memory_current_kib": 1706.9,
+            "memory_peak_kib": 1711.9,
+            "audit_bytes": 20947
+          },
+          {
+            "elapsed_s": 100.0,
+            "tasks": 3,
+            "memory_current_kib": 1709.0,
+            "memory_peak_kib": 1716.1,
+            "audit_bytes": 20947
+          },
+          {
+            "elapsed_s": 101.02,
+            "tasks": 3,
+            "memory_current_kib": 1702.2,
+            "memory_peak_kib": 1716.1,
+            "audit_bytes": 21375
+          },
+          {
+            "elapsed_s": 102.0,
+            "tasks": 3,
+            "memory_current_kib": 1710.9,
+            "memory_peak_kib": 1718.0,
+            "audit_bytes": 21375
+          },
+          {
+            "elapsed_s": 103.0,
+            "tasks": 3,
+            "memory_current_kib": 1710.9,
+            "memory_peak_kib": 1718.0,
+            "audit_bytes": 21802
+          },
+          {
+            "elapsed_s": 104.02,
+            "tasks": 3,
+            "memory_current_kib": 1712.7,
+            "memory_peak_kib": 1719.8,
+            "audit_bytes": 21802
+          },
+          {
+            "elapsed_s": 105.0,
+            "tasks": 3,
+            "memory_current_kib": 1712.9,
+            "memory_peak_kib": 1719.8,
+            "audit_bytes": 22230
+          },
+          {
+            "elapsed_s": 106.0,
+            "tasks": 3,
+            "memory_current_kib": 1710.8,
+            "memory_peak_kib": 1719.9,
+            "audit_bytes": 22230
+          },
+          {
+            "elapsed_s": 107.02,
+            "tasks": 3,
+            "memory_current_kib": 1715.2,
+            "memory_peak_kib": 1720.5,
+            "audit_bytes": 22657
+          },
+          {
+            "elapsed_s": 108.02,
+            "tasks": 3,
+            "memory_current_kib": 1717.2,
+            "memory_peak_kib": 1724.2,
+            "audit_bytes": 22657
+          },
+          {
+            "elapsed_s": 109.02,
+            "tasks": 3,
+            "memory_current_kib": 1710.3,
+            "memory_peak_kib": 1724.2,
+            "audit_bytes": 23085
+          },
+          {
+            "elapsed_s": 110.02,
+            "tasks": 3,
+            "memory_current_kib": 1719.2,
+            "memory_peak_kib": 1726.3,
+            "audit_bytes": 23085
+          },
+          {
+            "elapsed_s": 111.0,
+            "tasks": 3,
+            "memory_current_kib": 1719.3,
+            "memory_peak_kib": 1726.3,
+            "audit_bytes": 23512
+          },
+          {
+            "elapsed_s": 112.0,
+            "tasks": 3,
+            "memory_current_kib": 1721.0,
+            "memory_peak_kib": 1728.1,
+            "audit_bytes": 23512
+          },
+          {
+            "elapsed_s": 113.0,
+            "tasks": 3,
+            "memory_current_kib": 1721.1,
+            "memory_peak_kib": 1728.1,
+            "audit_bytes": 23940
+          },
+          {
+            "elapsed_s": 114.0,
+            "tasks": 3,
+            "memory_current_kib": 1719.2,
+            "memory_peak_kib": 1728.3,
+            "audit_bytes": 23940
+          },
+          {
+            "elapsed_s": 115.02,
+            "tasks": 3,
+            "memory_current_kib": 1723.3,
+            "memory_peak_kib": 1728.3,
+            "audit_bytes": 24367
+          },
+          {
+            "elapsed_s": 116.02,
+            "tasks": 3,
+            "memory_current_kib": 1725.4,
+            "memory_peak_kib": 1732.5,
+            "audit_bytes": 24367
+          },
+          {
+            "elapsed_s": 117.02,
+            "tasks": 3,
+            "memory_current_kib": 1721.4,
+            "memory_peak_kib": 1732.5,
+            "audit_bytes": 24795
+          },
+          {
+            "elapsed_s": 118.02,
+            "tasks": 3,
+            "memory_current_kib": 1727.4,
+            "memory_peak_kib": 1734.4,
+            "audit_bytes": 24795
+          },
+          {
+            "elapsed_s": 119.02,
+            "tasks": 3,
+            "memory_current_kib": 1720.7,
+            "memory_peak_kib": 1734.4,
+            "audit_bytes": 25222
+          },
+          {
+            "elapsed_s": 120.02,
+            "tasks": 3,
+            "memory_current_kib": 1729.1,
+            "memory_peak_kib": 1736.1,
+            "audit_bytes": 25222
+          }
+        ],
+        "summary": {
+          "tasks_before": 1,
+          "tasks_after": 1,
+          "leaked_tasks": [],
+          "memory_start_kib": 1601.3,
+          "memory_end_kib": 1582.5,
+          "memory_peak_kib": 1736.1,
+          "audit_path": "C:\\Users\\18434\\AppData\\Local\\Temp\\switchboard-rehearsal-t140wkic\\audit-soak.jsonl",
+          "audit_files": 1,
+          "audit_records": 60,
+          "audit_problems": [],
+          "audit_degraded": false,
+          "applied": 60,
+          "not_applied": 0,
+          "ok": true
+        }
+      },
+      "name": "soak",
+      "ok": true,
+      "command": [
+        "E:\\switchboard\\.venv\\Scripts\\python.exe",
+        "E:\\switchboard\\.claude\\worktrees\\gracious-mahavira-ea9dba\\scripts\\soak.py",
+        "--config",
+        "C:\\Users\\18434\\AppData\\Local\\Temp\\switchboard-rehearsal-t140wkic\\field-sim",
+        "--duration",
+        "120.0",
+        "--poll-interval",
+        "0.2",
+        "--write-every",
+        "2.0",
+        "--write-target",
+        "relay_board_1.relay_8",
+        "--audit-path",
+        "C:\\Users\\18434\\AppData\\Local\\Temp\\switchboard-rehearsal-t140wkic\\audit-soak.jsonl",
+        "--json"
+      ]
+    }
+  ],
+  "ok": true
+}

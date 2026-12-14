@@ -69,7 +69,8 @@ config/
 └── runtime.yaml       # 刷新模式、审计、Web 监听
 ```
 
-修改配置后需要重启进程；当前 v1 **不支持策略热更新**。
+设备档案、信号表、场景与 `runtime.yaml` 的修改仍需重启进程。只有 `policy.yaml`
+可以在运行中的 `serve` 进程里热更新（见 §3.1）；重载失败时旧策略继续生效。
 
 ## 3. 启动与停止
 
@@ -87,10 +88,13 @@ switchboard serve --config config
 
 | 检查 | 命令 / 地址 |
 |---|---|
-| 健康 | `GET /api/health`（`ok=true`、审计未降级） |
+| 健康 | `GET /api/health`（`ok=true`、审计未降级、当前策略摘要） |
 | 状态 | `GET /api/state`（每点 `quality`、`read_at`） |
+| 实时推送 | `GET /api/events`（SSE：`snapshot`/`state`，15s 心跳） |
+| 只读点表 | `GET /api/devices`（address/dtype/scale/量程/字序/独占写） |
 | 急停 | `POST /api/estop` 或 `switchboard stop` |
 | 审计 | `GET /api/audit` 或 `switchboard audit --file ...` |
+| 策略热更新 | `POST /api/policy/reload`（见 §3.1） |
 
 停止：Ctrl+C 或终止进程。`Runtime.stop()` 会停止 poller、排空审计队列、关闭串口/TCP。
 
@@ -110,6 +114,68 @@ switchboard set relay_board_1 relay_3 on --confirm <token>
 未设置 `SWITCHBOARD_CONFIRM_SECRET` 时，token 只在本进程内有效，
 CLI 会直接提示，而不是打印一条必然失败的重跑命令。
 
+### 3.1 策略热更新（运行中的 serve）
+
+不要直接改运行进程里的内存；按下面三步走：
+
+```powershell
+# 1) 先离线校验：设备/点引用、规则 id、量程都合法才继续
+switchboard policy check --config config
+
+# 2) 用运行中的服务重新装载 policy.yaml
+#    配了 token 时带上 Authorization
+$headers = @{ Authorization = "Bearer $env:SWITCHBOARD_TOKEN" }
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/api/policy/reload" -Headers $headers
+
+# 3) 确认生效：rules/rule_ids 与 policy.yaml 一致
+Invoke-RestMethod -Uri "http://127.0.0.1:8080/api/health"
+```
+
+- 合法配置：立即生效，`GET /api/health` 的 `policy.rules` / `rule_ids` 更新。
+- 坏 YAML、非法 UTF-8、引用了不存在的设备/点，或重载后规则为空（例如
+  `policy.yaml` 被误删）：接口返回 400，**旧策略继续生效**，服务不会进入半配置
+  状态。确实要从 N 条规则清空到 0 条，请改文件后重启进程，不要在运行中热更新。
+- 重载不更换确认 token 签名密钥；但 `confirm()` 会按新策略复核——如果重载后
+  新增了确认规则，旧 token 会返回 `rejected`，需要重新发起操作。
+- 重载成功写一条 `kind=event` / `event=policy_reload` 的 JSONL 审计记录
+  （含规则数与 rule_ids）；失败写 `policy_reload_failed`（含错误文本），
+  旧策略继续生效。事件行与命令行在同一个审计文件里，按 `kind` 区分。
+
+### 3.2 写前预演（不碰硬件）
+
+现场改接线/策略前，先确认目标点会被哪条规则拦住：
+
+```powershell
+switchboard set relay_board_1 dim_1 60 --dry-run
+# 预演（未写入）：relay_board_1.dim_1 → 60
+#   判定：allow  rule=-
+# 退出码：allow=0，deny/confirm=1
+```
+
+预演只刷新互锁条件点（读总线）并做策略判定，不写硬件、不写审计、
+不消耗确认 token。
+
+### 3.3 离线 TCP 现场演练（接真机前）
+
+没有硬件时，用模拟器把 P1/P2 的命令路径跑一遍：
+
+```powershell
+# 一条命令：起真实 Modbus TCP 从站 + 字序核对 + 写入/回读/急停 + soak
+python scripts/field_rehearsal.py --config config --soak-duration 120
+
+# 也可以手工起模拟器，再用临时配置操作
+python scripts/sim_device.py --config config --port 15020 --emit-config .tmp/field-sim
+switchboard --config .tmp/field-sim read energy_meter power_total --raw
+python scripts/hardware_check.py --config .tmp/field-sim --expect-raw energy_meter.power_total=0x404C,0xCCCD --write relay_board_1.relay_8=on --estop
+```
+
+故障注入：`--fail-writes` 让写入"成功"但回读不变（`verify_mismatch`）；
+`--exception-code 2` 让从站回异常码。证据写到
+`docs/field/evidence/tcp-rehearsal.json` 与同名 `.md`。
+
+**边界**：这是离线演练，不能替代 M6.3–M6.6 的真机、真实串口、8h、PLC 并发与
+物理急停验收；报告首行会标注离线性质。
+
 ## 4. 审计
 
 - 默认路径：`audit/audit.jsonl`，按大小轮转（`runtime.yaml` 的 `rotate_mb`，默认 32MB），
@@ -122,6 +188,9 @@ switchboard audit --file audit/audit.jsonl --since 2026-12-08T00:00:00Z --json
 switchboard audit --file audit/audit.jsonl --export audit/export.jsonl
 ```
 
+- 审计行分两类：`kind=command` 是写操作/判定，`kind=event` 是系统事件
+  （如 `policy_reload`）；事件行 `status=event`，`device`/`point` 为空，
+  结构化信息在 `event_data`。旧文件没有 `kind` 字段，按 command 记录读取。
 - 轮转文件 `audit-*.jsonl` 可分别用 `--file` 查询。
 - 回执 `audit_ok=false` 或日志「审计降级」：检查目录权限、磁盘空间；
   已经发生的硬件动作不会回滚。writer 会按退避（0.5s → 10s）自动重试，
@@ -181,8 +250,9 @@ python scripts/archive_release.py --include-audit
 ## 8. 交付检查
 
 - [ ] `scripts/check.py --full` 全绿
-- [ ] `switchboard selftest` 8/8
-- [ ] `switchboard devices` 与现场点表一致
+- [ ] `switchboard selftest` 9/9
+- [ ] `switchboard devices` 与现场点表一致；`GET /api/devices` 与档案一致
+- [ ] `switchboard policy check` 通过
 - [ ] `hardware_check --expect-raw` 全部 PASS
 - [ ] 审计可查、可导出，抽查 10 条对得上
 - [ ] 三条急停路径验证（物理按钮由现场确认）

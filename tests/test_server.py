@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -26,14 +27,32 @@ from switchboard.settings import (
 )
 from switchboard.transport.mock import MockTransportFactory
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-def make_runtime(*, server: ServerSettings | None = None):
+
+def make_runtime(
+    *, server: ServerSettings | None = None, config_dir: str | Path = "config"
+):
     settings = RuntimeSettings(
         state_refresh=StateRefreshSettings(mode="pull"),
         audit=AuditSettings(enabled=False),
         server=server or ServerSettings(),
     )
-    return build_runtime("config", factory=MockTransportFactory(), settings=settings)
+    return build_runtime(config_dir, factory=MockTransportFactory(), settings=settings)
+
+
+def make_temp_config(tmp_path: Path) -> Path:
+    """复制一份 `config/` 到临时目录，策略热更新用例不碰仓库里的文件。"""
+    target = tmp_path / "config"
+    shutil.copytree(PROJECT_ROOT / "config", target)
+    # 与 make_runtime 的显式 settings 一致：不轮询、不落审计，避免测试写盘。
+    (target / "runtime.yaml").write_text(
+        "state_refresh:\n  mode: pull\n"
+        "audit:\n  enabled: false\n"
+        "server:\n  bind: 127.0.0.1\n  port: 8080\n  token_env: SWITCHBOARD_TOKEN\n",
+        encoding="utf-8",
+    )
+    return target
 
 
 @pytest.fixture
@@ -118,6 +137,97 @@ def test_models_reports_key_state_without_plaintext(
     assert providers["fake"]["key_env"] == "FAKE_KEY"
     assert providers["fake"]["key_set"] is False
     assert "echo" not in providers
+
+
+# --------------------------------------------------------------------------- #
+# 点表与策略热更新（R6 / C1）
+# --------------------------------------------------------------------------- #
+
+
+def _state_values(body: dict) -> dict[str, dict[str, object]]:
+    """只取读数本身：`seconds_ago` 每次请求都会变，不能拿来比对。"""
+    return {
+        device["id"]: {point["name"]: point["value"] for point in device["points"]}
+        for device in body["devices"]
+    }
+
+
+def test_devices_lists_profile_and_point_table(client: TestClient) -> None:
+    before = client.get("/api/state").json()
+
+    body = client.get("/api/devices").json()
+
+    devices = {device["id"]: device for device in body["devices"]}
+    relay = devices["relay_board_1"]
+    assert relay["word_order"] == "big"
+    assert relay["exclusive_write"] is True
+    assert relay["mock"] is True
+
+    points = {point["name"]: point for point in relay["points"]}
+    relay_3 = points["relay_3"]
+    assert relay_3["address"] == 2
+    assert relay_3["dtype"] == "bool"
+    assert relay_3["kind"] == "coil"
+    assert relay_3["min_interval_s"] == 0.5
+    assert relay_3["writable"] is True
+    assert relay_3["register_count"] == 1
+    assert relay_3["emergency_stop"] is True
+    assert relay_3["emergency_value"] is None
+
+    after = client.get("/api/state").json()
+    assert _state_values(after) == _state_values(before), "点表接口必须只读"
+
+
+def test_policy_reload_applies_new_rule(tmp_path: Path) -> None:
+    config_dir = make_temp_config(tmp_path)
+    runtime = make_runtime(config_dir=config_dir)
+    app = create_app(runtime, LLMConfig())
+
+    with TestClient(app) as client:
+        policy_path = config_dir / "policy.yaml"
+        policy_path.write_text(
+            policy_path.read_text(encoding="utf-8")
+            + """
+  - id: R-test
+    type: range
+    device: relay_board_1
+    points: [dim_1]
+    min: 0
+    max: 50
+""",
+            encoding="utf-8",
+        )
+
+        response = client.post("/api/policy/reload")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert "R-test" in body["rule_ids"]
+    assert "R-test" in runtime.policy_summary()["rule_ids"]
+    assert any(rule.id == "R-test" for rule in runtime.policy.config.rules)
+
+
+def test_policy_reload_rejects_bad_config(tmp_path: Path) -> None:
+    config_dir = make_temp_config(tmp_path)
+    runtime = make_runtime(config_dir=config_dir)
+    app = create_app(runtime, LLMConfig())
+
+    with TestClient(app) as client:
+        before = runtime.policy_summary()["rule_ids"]
+        (config_dir / "policy.yaml").write_text("rules: [", encoding="utf-8")
+
+        response = client.post("/api/policy/reload")
+
+    assert response.status_code == 400
+    assert runtime.policy_summary()["rule_ids"] == before, "失败时旧策略必须保持不变"
+
+
+def test_health_reports_policy_summary(client: TestClient) -> None:
+    policy = client.get("/api/health").json()["policy"]
+
+    assert policy["rules"] >= 1
+    assert "confirm_threshold" in policy
 
 
 # --------------------------------------------------------------------------- #

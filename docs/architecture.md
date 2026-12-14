@@ -37,6 +37,9 @@ power_kw: { kind: holding_register, address: 100, dtype: uint32, scale: 0.001, u
 ### state/ — 影子状态
 
 每个点保存最近一次成功读数的 `(value, read_at, quality)`。
+`update()` 只在值或质量变化时通知监听器；`ShadowBroadcaster` 把变更复制到
+有界队列，供 `GET /api/events` 的 SSE 流消费。慢订阅者丢最旧事件，
+绝不让页面读取速度反过来阻塞读写链路。
 `quality` 三态：
 
 | 值 | 含义 |
@@ -155,3 +158,15 @@ handle(user_text):
 4. **多主站冲突**：已定（最小方案）——设备级 `exclusive_write: false` 标记；
    回读不一致仍是 `verify_mismatch`，但降级为 `warning`（回执、审计、CLI 三类可见），
    不做仲裁与写入权协商。现场多主站现象仍待 M6.6 验证。
+5. **策略热更新**：已实现——`POST /api/policy/reload` 在运行中的服务内重新装载
+   `policy.yaml`，解析/引用校验失败时返回 400 且旧策略继续生效；替换是原子引用赋值，
+   一次判定永远使用同一份配置。确认 token 仍在执行前按新策略复核。
+6. **写前预演**：`CommandGateway.preview()` 与 `set --dry-run` 复用同一把写锁、
+   同一份快照与同一条策略入口，只刷新互锁条件点（读），不写硬件、不写审计。
+   预演不是承诺：状态可能在预演与执行之间变化。
+7. **实时推送（D9 已补做）**：`ShadowState` 变更监听器 + `ShadowBroadcaster`
+   + `GET /api/events`（SSE）。推送只负责“最新状态尽快到页面”；`quality`（含真实
+   陈旧）、`halted`、`audit_degraded` 与 `poller` 仍以 `/api/state` 为准——SSE 正常
+   时把它降为 5s 低频对账，断线时恢复 1s 轮询并按指数退避重连。
+   前端**不**用本地时钟按 `read_at` 推陈旧：值不变的点不会产生事件，本地判陈旧会把
+   健康点误标成 `stale`。慢客户端丢最旧事件，不反压设备读写。

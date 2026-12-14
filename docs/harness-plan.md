@@ -63,7 +63,8 @@
 
 - OPC UA / MQTT / KNX 等其他协议（`transport/` 已留扩展点）。
 - 多租户、用户体系、Web 前端。
-- 策略热更新（SIGHUP 重载）——列入 v2 待决。
+- 策略热更新已提前实现（`POST /api/policy/reload`，第三版 C1）；SIGHUP/文件监听仍未做。
+- 实时推送（ShadowState 变更监听器 + SSE）已在第三版 C9 补做；WebSocket 仍未做。
 - 跨设备事务回滚（当前语义是「尽力而为 + 如实报告部分成功」）。
 
 ---
@@ -84,7 +85,8 @@
 | `cli.py` | 9 个子命令 | `read --raw` 打印原始字/地址/字序/`read_at`；`selftest` 新增「场景批量执行」，现 8 个环节；回执打印 `[告警]`；`audit --file/--tail/--since/--json/--export` 可查历史 JSONL |
 | `scripts/hardware_check.py` | 现场验收脚本（M6.7） | 默认只读；`--expect-raw` / `--expect` 核对，`--write` 走 `CommandGateway` 且强制写后回读，`--estop` 可选，文本/JSON 报告；无跳过回读的开关；`tests/test_hardware_check.py` 5 项子进程回归（只读不写、期望值失败非零退出、写入+急停、little 字序）；**尚未在真机运行** |
 | `scripts/word_order_probe.py` | 字序核对（P1.5） | 只读 32 位点，按 big/little 解码并与已知值比对；`tests/test_word_order_probe.py` 6 项；**真机未核对** |
-| `scripts/soak.py` | 稳定性浸泡（P2.1） | poll + 可选周期写入，采样 Task/内存/审计；60s 演练无 Task 泄漏、审计轮转 2 文件 60 条；**8h 未跑** |
+| `scripts/soak.py` | 稳定性浸泡（P2.1） | poll + 可选周期写入，采样 Task/内存/审计；60s mock + 120s 真实 TCP 演练无 Task 泄漏；**8h 未跑** |
+| `scripts/sim_device.py` / `field_rehearsal.py` | 离线 TCP 现场演练（C10） | 按档案起真实 pymodbus TCP 从站，串起字序/写入/回读/急停/soak；`tests/test_sim_device.py` 3 项、`tests/test_field_rehearsal.py` 1 项；**真机未接** |
 | `scripts/archive_release.py` | 交付归档（P3.4） | 配置/文档/证据/构建产物 + SHA256 manifest；`tests/test_p3_delivery.py` 1 项 |
 | 模拟证据 | P1 / P2 | `tests/test_p1_simulation.py` 6 项（真实 TCP）、`test_p1_rtu_simulation.py` 3 项、`test_p2_drills.py` 3 项 |
 | 工程基线 | tag `v0.9.0-m6-offline` | 后续 P0.2–P3 提交见 `docs/advance-plan.md` §11；`scripts/check.py` 一条命令跑四步；`uv.lock` 已生成；`mypy src/switchboard` 0 错误 |
@@ -107,21 +109,21 @@
 | M0.3 mypy 归零 | 关闭 | `Skill` 泛型化（只动类型）+ anthropic 缺库豁免；41 文件 0 错误 |
 | M0.4 依赖锁定 | 关闭 | `uv lock` 生成 `uv.lock`（42 包，`[modbus]` 含 pyserial） |
 | M0.5 pymodbus 版本窗口 | 关闭 | `pyproject.toml` 注释写明 >=3.8 `device_id` / 3.6–3.7 `slave` 兼容 |
-| M1.1 ShadowState 变更监听器 | **不做（v1）** | 见 §8 D9 |
+| M1.1 ShadowState 变更监听器 | 关闭（第三版 C9） | `ChangeEvent` + `add/remove_listener`；只在值/质量变化时通知。消费者：`ShadowBroadcaster` → `GET /api/events`（SSE）。`tests/test_state_stream.py` 5 项 |
 | M1.2 `watch_points()` | 关闭 | `tests/test_policy_watch_points.py` 3 项：多规则去重、无互锁为空集、条件点汇总 |
 | M1.3–M1.5 poller 生命周期 / Runtime 装配 / fail-closed 回归 | 关闭 | `tests/test_state.py` 12 项 |
 | M2.1–M2.4 审计 sink / 生命周期 / 降级 / 轮转 | 关闭 | `tests/test_audit.py` 8 项（含非独占 `warning` 落盘） |
 | M2.5 CLI 查询 | 关闭 | `tests/test_audit_cli.py` 14 项：`audit --file/--tail/--since/--json/--export`，坏行与坏参数有回归 |
 | M3.2–M3.5 场景组装 / 部分失败 / 整批边界 / 回读不一致 | 关闭 | `tests/test_scene.py` 6 项 |
 | M4.1–M4.4 假模型 / 错误回灌 / 串行 / 上下文质量 | 关闭 | `tests/test_agent.py` 14 项 |
-| M4.5 确认回路 | 部分 | HTTP `/api/confirm` + token 单次/单点/120s 已实现；CLI 仍是 `set ... --confirm TOKEN` 重跑，**没有**交互式 y/n。见 `docs/completion-plan.md` P2.1 |
+| M4.5 确认回路 | 关闭 | HTTP `/api/confirm` + token 单次/单点/120s；CLI `chat` 在产生待确认操作时弹出 `确认执行？[y/N]`（`cli._chat_pending()`，`24dffc6`），y 才调用 `gateway.confirm()`，模型拿不到 token；跨进程仍可用同一 `SWITCHBOARD_CONFIRM_SECRET` 下的 `set --confirm TOKEN` |
 | M4.6 真模型冒烟 | 关闭（真模型） | 2026-12-14 DeepSeek（`deepseek-chat`，OpenAI 兼容口）：CLI `chat` 两轮（开→关客厅灯、读电表电压/总功率）与 HTTP `/api/chat` 两轮（走廊灯开→关+读数）均完成写后回读；水泵 `relay_7` 命中 `CF-pump` 返回待确认，`/api/confirm` 回执 `applied` + `verified` + `audit_ok`，同一 token 重放 404。传输层仍是 Mock，真机未接；另固化 `qa/library.yaml` 20 条问答回归（见 `docs/qa-suite.md`） |
 | M5.5 HTTP 端点与鉴权 | 关闭 | `tests/test_server.py` 12 项（含 little 字序档案经 `/api/mock/seed` 写入后回读、缺密钥时的错误路径）；设置界面后端 `/api/settings/providers`（列表 / 增改 / 删除 / 设默认 / 连通性探测），`tests/test_settings.py` 23 项 + `tests/test_secrets.py` 9 项：覆盖层字段级合并、密钥存系统凭据库（env 优先、明文不落文件、删除清条目、旧明文启动时迁库）、接口不回显明文、写前校验不落盘、基线文件不被改写、探测失败返回 200+ok:false |
 | M6.1 `word_order` | 关闭（离线） | 档案级 `big|little`；`tests/test_word_order.py` 7 项：float32/int32/uint32 往返、16 位不受影响、`Device` 读写传递、mock 初值预置、默认 big；另有 `tests/test_server.py` 的 `/api/mock/seed` 字序回归。编解码与调用点已覆盖，真机字序未核对 |
 | M6.2 地址基准核对（工具/文档部分） | 关闭（离线） | `address` 明确为 0-based 协议地址；`switchboard read --raw` 与 `hardware_check.py --expect-raw` / `--expect` 提供核对入口。现场已知寄存器核对未做 |
-| M6.3 RTU 真串口 | 未做 | 需真实串口 / RS-485 硬件；`[modbus]` extra 已包含 pyserial；假 client 单测 + `tests/test_p1_rtu_simulation.py` 3 项（同口多从站、读超时重连、写不重放） |
-| M6.4 TCP 真设备 | 未做 | 需真实设备；`tests/test_p1_simulation.py` 6 项真实 TCP 模拟（只读、写入/急停/审计、字序、异常码、离线、多主站）；真机未接 |
-| M6.5 8h 稳定性 | 未做 | 60s 加速浸泡（poll 100ms、60 次写入）无 Task 泄漏、审计轮转 2 文件 60 条；8h 真机未跑 |
+| M6.3 RTU 真串口 | 未做（真机） | 需真实串口 / RS-485 硬件；`[modbus]` extra 已包含 pyserial；假 client 单测 + `tests/test_p1_rtu_simulation.py` 3 项（同口多从站、读超时重连、写不重放）。新增的 TCP 模拟器不覆盖串口时序与校验 |
+| M6.4 TCP 真设备 | 未做（真机） | 需真实设备；`tests/test_p1_simulation.py` 6 项真实 TCP 模拟。新增 `scripts/sim_device.py`（按档案起真实 pymodbus TCP 从站）+ `scripts/field_rehearsal.py`：120s 演练中字序核对、写入/回读/急停（9 回路）全部通过；仍不是真设备与真实总线 |
+| M6.5 8h 稳定性 | 未做（8h） | 60s mock 加速浸泡 + 120s 真实 TCP 浸泡（poll 0.2s、60 次写入、60 条审计）：无 Task 泄漏、无审计降级/坏行；8h 真机未跑 |
 | M6.6 多主站冲突（最小方案） | 关闭（离线） | `exclusive_write: false` 时回读不一致仍为 `verify_mismatch`，但 `CommandReceipt.warning` 非空、审计记录带 `warning`、CLI 显示 `[告警]`；`tests/test_gateway.py` 与 TCP 模拟多主站用例覆盖。现场多主站现象未复现，不做仲裁 |
 | M6.7 验收脚本 | 关闭（脚本） | `scripts/hardware_check.py` 已实现：默认只读，写入走 `CommandGateway` 且强制回读；`tests/test_hardware_check.py` 5 项离线回归；尚未在真机运行，无现场报告 |
 
@@ -249,7 +251,8 @@
   - `AuditSink` 协议：`write(record)`、`flush()`、`close()`。
   - `MemorySink`：现有 `deque(maxlen=2000)`。
   - `JsonlSink`：append-only；内部 `asyncio.Queue` + 后台 writer task，
-    避免在事件循环里做阻塞文件 IO（CLAUDE.md 约束）；定时 flush（默认 1s）。
+    避免在事件循环里做阻塞文件 IO（CLAUDE.md 约束）；每条记录立即 `flush()`，
+    后台 writer 只负责把已入队的行写盘，`stop()` 排空队列（5s 上限）。
   - `AuditLog`：同步写内存环形缓冲、异步入队文件；`record()` 返回 `bool`（是否成功入队）。
   - 队列满 / 写盘异常：置 `degraded=True`，暴露 `degraded_reason`，不阻塞硬件路径。
 - `models.py`：`CommandReceipt` 增加 `audit_ok: bool = True`（默认值保证旧测试不破）。
@@ -386,6 +389,7 @@ token 校验仍在 `gateway.confirm()`。
 | agent | 多轮、错误回灌、串行、max_steps、确认回路 | 脚本化 FakeLLM |
 | HTTP | 四端点、鉴权、急停旁路 | ASGI 测试 |
 | 全链路 | 自然语言 → 设备 → 回读 → 审计 | selftest（mock）+ 现场脚本 |
+| 离线现场演练 | 真实 Modbus TCP 从站上的字序/写入/回读/急停/soak | `tests/test_sim_device.py`、`tests/test_field_rehearsal.py` |
 
 **质量门（每个里程碑必跑）**
 
@@ -425,9 +429,9 @@ token 校验仍在 `gateway.confirm()`。
 | D4 | 多主站冲突 | v1 只做「非独占」标记 + 告警，不做仲裁（最小方案已实现：`exclusive_write` + `CommandReceipt.warning` + 审计 `warning`） | 已定（M6.6 离线部分） |
 | D5 | 场景失败是否回滚 | 不回滚，如实报告部分成功 | M3 前 |
 | D6 | 审计 fsync 频率 | 每条写入后台 `flush()`；进程崩溃可能丢队列中尚未落盘的记录，`stop()` 排空队列（5s 上限） | 已定 |
-| D7 | 策略热更新 | v1 重启生效；v2 再做 SIGHUP | v2 |
+| D7 | 策略热更新 | 已实现（v2 提前）：`POST /api/policy/reload` 在运行中的服务内装载/校验并原子替换；坏配置返回 400、旧策略继续生效；CLI `policy check` 用于重载前自检 | 已定 |
 | D8 | HTTP 鉴权形态 | Bearer token + 默认 localhost | M5 前 |
-| D9 | ShadowState 变更监听器（M1.1） | **v1 不做**：当前唯一消费者是 Web 状态区与策略判定，两者都靠 poller 或调用时读取拿到新鲜值；在没有第二个消费者（如 WebSocket 推送）之前，事件总线只是多余的一层间接。补做时机＝接入实时推送或点数 >200 需要增量更新 | 已定 |
+| D9 | ShadowState 变更监听器（M1.1） | 已实现（第三版 C9）：监听器只在值/质量变化时通知，`ShadowBroadcaster` 分发给 `GET /api/events` 的 SSE 订阅者；每个订阅者有界队列，慢客户端丢最旧事件。WebSocket 未做，SSE 足够当前单页消费 | 已定 |
 
 ---
 

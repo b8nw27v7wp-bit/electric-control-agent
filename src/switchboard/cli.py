@@ -5,6 +5,7 @@
     switchboard set DEVICE POINT V  写一个点（on/off 或数值）
     switchboard stop [--device X]   急停（确定性路径）
     switchboard audit               查看最近的操作审计（--file 读历史 JSONL）
+    switchboard policy check        校验设备档案与策略引用（不连设备）
     switchboard selftest            用 mock 跑一遍完整链路
     switchboard chat                进入对话
 """
@@ -23,8 +24,18 @@ from pathlib import Path
 from switchboard.agent.factory import build_llm, describe_llm
 from switchboard.agent.llm import LLMClient
 from switchboard.agent.session import AgentSession
-from switchboard.config import CONFIRM_SECRET_ENV, Runtime, build_runtime
+from switchboard.config import (
+    CONFIRM_SECRET_ENV,
+    DEVICES_DIRNAME,
+    POLICY_FILENAME,
+    Runtime,
+    build_runtime,
+    default_transport_factory,
+    load_devices,
+    load_policy,
+)
 from switchboard.devices.profile import PointSpec
+from switchboard.devices.registry import DeviceRegistry
 from switchboard.errors import (
     PolicyConfigError,
     ProfileError,
@@ -36,6 +47,7 @@ from switchboard.models import (
     DeviceCommand,
     PointKind,
     PointValue,
+    PolicyVerdict,
     Quality,
     ReceiptStatus,
     RiskLevel,
@@ -96,6 +108,9 @@ def _build_parser() -> argparse.ArgumentParser:
         default="low",
         help="操作风险等级，影响确认规则（默认 low）",
     )
+    p_set.add_argument(
+        "--dry-run", action="store_true", help="只预演策略判定，不写硬件、不写审计"
+    )
 
     p_stop = sub.add_parser("stop", parents=[common], help="急停")
     p_stop.add_argument("--device", default=None, help="只停这台设备")
@@ -130,6 +145,16 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="PATH",
         help="把选中的记录另存为 JSONL",
+    )
+
+    # `--config` 挂在 `check` 这一层，保持 `switchboard policy check --config DIR`
+    # 的自然语序；`policy` 本身只做子命令分组。
+    p_policy = sub.add_parser("policy", help="策略相关工具（当前只有 check）")
+    policy_sub = p_policy.add_subparsers(dest="policy_action")
+    policy_sub.add_parser(
+        "check",
+        parents=[common],
+        help="校验设备档案与策略规则引用，不连设备",
     )
 
     sub.add_parser("selftest", parents=[common], help="用 mock 跑一遍完整链路")
@@ -179,6 +204,8 @@ async def _dispatch(args: argparse.Namespace) -> int:
             return await _stop(args)
         case "audit":
             return await _audit(args)
+        case "policy":
+            return await _policy(args)
         case "selftest":
             return await _selftest(args)
         case "chat":
@@ -240,7 +267,9 @@ async def _read(args: argparse.Namespace) -> int:
 
 
 async def _set(args: argparse.Namespace) -> int:
-    rt = await _prepare(args)
+    # 预演只连设备、不预热全部点、不起后台轮询：preview() 会按需刷新
+    # 互锁条件点，没必要为了"看一眼判定"把整条总线读一遍。
+    rt = await _prepare(args, prewarm=not args.dry_run)
     device = rt.registry.get(args.device)
     spec = device.spec(args.point)
     value = _parse_value(args.value, spec)
@@ -253,10 +282,20 @@ async def _set(args: argparse.Namespace) -> int:
         reason=args.reason,
     )
 
+    risk = RiskLevel[args.risk.upper()]
+    if args.dry_run:
+        decision = await rt.gateway.preview(command, risk=risk)
+        print(f"预演（未写入）：{args.device}.{args.point} → {value!r}")
+        print(f"  判定：{decision.verdict.value}  rule={decision.rule_id or '-'}")
+        if decision.reason:
+            print(f"  {decision.reason}")
+        await rt.stop()
+        return 0 if decision.verdict is PolicyVerdict.ALLOW else 1
+
     if args.confirm:
         receipt = await rt.gateway.confirm(command, args.confirm)
     else:
-        receipt = await rt.gateway.write(command, risk=RiskLevel[args.risk.upper()])
+        receipt = await rt.gateway.write(command, risk=risk)
 
     _print_receipt(receipt)
     await rt.stop()
@@ -360,6 +399,33 @@ async def _audit(args: argparse.Namespace) -> int:
     if degraded:
         print(f"审计降级：{degraded_reason}", file=sys.stderr)
         return 1
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# policy
+# --------------------------------------------------------------------------- #
+
+
+async def _policy(args: argparse.Namespace) -> int:
+    """`policy check`：装载档案与策略并校验引用，不连接设备、不装配运行时。
+
+    契约：配置合法时返回 0 并打印规则摘要；档案/策略错误抛
+    `ProfileError` / `PolicyConfigError`，由 `main()` 统一映射为退出码 2。
+    """
+    if getattr(args, "policy_action", None) != "check":
+        print("用法：switchboard policy check --config DIR", file=sys.stderr)
+        return 2
+    root = Path(args.config)
+    profiles = load_devices(root / DEVICES_DIRNAME)
+    registry = DeviceRegistry.build(profiles, default_transport_factory)
+    config = load_policy(root / POLICY_FILENAME, registry)
+    print(
+        f"策略校验通过：{len(config.rules)} 条规则，"
+        f"确认阈值 {config.confirm_threshold.name.lower()}"
+    )
+    for rule in config.rules:
+        print(f"  {rule.id}  {type(rule).__name__}")
     return 0
 
 
@@ -676,15 +742,20 @@ def _export_jsonl(path: str, records: list[AuditRecord]) -> None:
     )
 
 
+#: 回执状态的中文名。新增状态（如 `event`，只用于审计）没有文案时退回枚举值，
+#: 不让 CLI 因为一张"理论上不会出现"的回执抛 `KeyError`。
+_RECEIPT_STATUS_TEXT = {
+    ReceiptStatus.APPLIED: "已执行",
+    ReceiptStatus.REJECTED: "被拒绝",
+    ReceiptStatus.CONFIRM_PENDING: "待确认",
+    ReceiptStatus.VERIFY_MISMATCH: "回读不一致",
+    ReceiptStatus.UNVERIFIED: "回读未校验",
+    ReceiptStatus.FAILED: "执行失败",
+}
+
+
 def _print_receipt(receipt: CommandReceipt) -> None:
-    status = {
-        ReceiptStatus.APPLIED: "已执行",
-        ReceiptStatus.REJECTED: "被拒绝",
-        ReceiptStatus.CONFIRM_PENDING: "待确认",
-        ReceiptStatus.VERIFY_MISMATCH: "回读不一致",
-        ReceiptStatus.UNVERIFIED: "回读未校验",
-        ReceiptStatus.FAILED: "执行失败",
-    }[receipt.status]
+    status = _RECEIPT_STATUS_TEXT.get(receipt.status, receipt.status.value)
     print(f"{receipt.device_id}.{receipt.point}: {status}")
     print(f"  {receipt.prev} -> {receipt.final}（请求 {receipt.requested}）")
     if receipt.verified is not None:

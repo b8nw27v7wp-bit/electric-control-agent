@@ -145,6 +145,100 @@ class Runtime:
         """复位急停闩锁；调用前必须由人确认现场安全。"""
         self.gateway.reset_estop()
 
+    # -- 策略热更新 -------------------------------------------------------- #
+
+    def policy_summary(self) -> dict[str, Any]:
+        """当前策略的只读摘要。用于 `/api/health` 与重载回执，确认新配置已生效。"""
+        config = self.policy.config
+        return {
+            "rules": len(config.rules),
+            "rule_ids": [rule.id for rule in config.rules],
+            "confirm_threshold": config.confirm_threshold.name.lower(),
+            "max_points_per_command": config.max_points_per_command,
+            "confirm_ttl_s": config.confirm_ttl_s,
+        }
+
+    def reload_policy(self, *, actor: str = "system:policy-reload") -> PolicyConfig:
+        """同步重载 `policy.yaml`。
+
+        契约：解析或引用校验失败时抛 `PolicyConfigError`，**旧策略保持不变**，
+        并记一条 `policy_reload_failed` 系统事件；成功后记 `policy_reload`。
+        只替换策略对象，不重连设备、不动影子状态、不重置确认密钥。
+        阻塞文件 IO；异步调用方应使用 `reload_policy_async()`。
+
+        文件缺失、或装载后一条规则都没有而当前策略非空时，同样按失败处理：
+        启动时容忍"没有策略文件"是为了离线配置，但运行中的热更新不能把
+        互锁/确认规则**静默清空**（fail-open）。
+        """
+        try:
+            config = self._load_policy_for_reload()
+        except PolicyConfigError as exc:
+            self._record_policy_reload_failed(actor, exc)
+            raise
+        return self._apply_policy(config, actor)
+
+    async def reload_policy_async(
+        self, *, actor: str = "system:policy-reload"
+    ) -> PolicyConfig:
+        """在事件循环外读文件、在循环内原子替换，避免阻塞异步服务。
+
+        审计与安全语义与 `reload_policy()` 一致（含空策略拒绝）；
+        审计事件本身只入队，不阻塞策略替换。
+        """
+        try:
+            config = await asyncio.to_thread(self._load_policy_for_reload)
+        except PolicyConfigError as exc:
+            self._record_policy_reload_failed(actor, exc)
+            raise
+        return self._apply_policy(config, actor)
+
+    def _load_policy_for_reload(self) -> PolicyConfig:
+        """装载并做热更新特有的安全检查。失败抛 `PolicyConfigError`。"""
+        path = self.config_dir / POLICY_FILENAME
+        if not path.exists():
+            # `load_policy` 对缺失文件返回空策略（启动时的离线语义）；
+            # 热更新把"文件不见了"当成事故，不当作"清空规则"。
+            raise PolicyConfigError(
+                f"{POLICY_FILENAME} 不存在（{path}）；拒绝用空策略替换，原策略继续生效"
+            )
+        config = load_policy(path, self.registry)
+        current = self.policy.config
+        if not config.rules and current.rules:
+            raise PolicyConfigError(
+                f"{POLICY_FILENAME} 装载后没有任何规则，而当前生效 {len(current.rules)} 条；"
+                "拒绝用空策略替换（会静默丢掉全部互锁/确认），原策略继续生效。"
+                "确实要清空规则请改文件后重启进程"
+            )
+        return config
+
+    def _apply_policy(self, config: PolicyConfig, actor: str) -> PolicyConfig:
+        self.policy.reload(config)
+        summary = self.policy_summary()
+        self.audit.record_event(
+            "policy_reload",
+            actor=actor,
+            detail=f"策略热更新：{summary['rules']} 条规则",
+            data=summary,
+        )
+        logger.info(
+            "策略已热更新：%s 条规则，确认阈值 %s",
+            len(config.rules),
+            config.confirm_threshold.name.lower(),
+        )
+        return config
+
+    def _record_policy_reload_failed(
+        self, actor: str, error: PolicyConfigError
+    ) -> None:
+        message = str(error)
+        self.audit.record_event(
+            "policy_reload_failed",
+            actor=actor,
+            detail=message,
+            data={"error": message},
+        )
+        logger.warning("策略热更新失败，继续使用旧策略：%s", message)
+
     def pause_refresh(self) -> None:
         """急停前暂停后台刷新；在途读帧仍会完成，最多等一帧。"""
         if self.poller is not None:
@@ -165,6 +259,14 @@ def _read_yaml(path: Path) -> dict[str, Any]:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         raise ProfileError(f"配置文件不存在: {path}") from None
+    except UnicodeDecodeError as exc:
+        # 被截断/混入二进制的内容不是合法 UTF-8：同样是配置问题，
+        # 热更新接口按 PolicyConfigError 映射为 400，不能漏成 500。
+        raise ProfileError(f"配置文件不是合法 UTF-8: {path}: {exc}") from exc
+    except OSError as exc:
+        # 权限不足、路径是目录等：与"文件不存在"一样是配置问题，
+        # 不能让热更新接口把它漏成 500。
+        raise ProfileError(f"配置文件无法读取: {path}: {exc}") from exc
     except yaml.YAMLError as exc:
         raise ProfileError(f"{path} YAML 解析失败: {exc}") from exc
     if not isinstance(raw, dict):
@@ -237,7 +339,12 @@ def load_policy(path: Path, registry: DeviceRegistry | None = None) -> PolicyCon
             path,
         )
         return PolicyConfig()
-    raw = _read_yaml(path)
+    try:
+        raw = _read_yaml(path)
+    except ProfileError as exc:
+        # 策略文件读不了/不是映射，和「规则非法」是同一类配置错误：
+        # 热更新接口按 PolicyConfigError 映射为 400，不能漏成 500。
+        raise PolicyConfigError(f"{path.name} 策略文件无法读取: {exc}") from exc
     try:
         config = PolicyConfig.model_validate(raw)
     except Exception as exc:

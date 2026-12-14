@@ -246,7 +246,11 @@ class PolicyDecision(BaseModel):
 
 
 class ReceiptStatus(StrEnum):
-    """一次写操作的终态。"""
+    """一次写操作的终态。
+
+    `EVENT` 只用于审计里的系统事件（策略重载等），不会出现在
+    `CommandReceipt` 中——事件不是一次硬件写操作。
+    """
 
     APPLIED = "applied"
     REJECTED = "rejected"
@@ -254,6 +258,7 @@ class ReceiptStatus(StrEnum):
     VERIFY_MISMATCH = "verify_mismatch"
     UNVERIFIED = "unverified"
     FAILED = "failed"
+    EVENT = "event"
 
 
 class CommandReceipt(BaseModel):

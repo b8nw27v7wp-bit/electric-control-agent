@@ -14,6 +14,7 @@
 | `policy-scene-checklist.md` | 策略规则与场景清单的现场确认表 |
 | `mock-drill.md` | `hardware_check --json` 在 mock 上的演练记录与证据 |
 | `fault-drills.md` | P0.4 故障演练：离线、异常码、回读不一致、审计不可写、确认重放 |
+| `evidence/tcp-rehearsal.md` | C10 离线 TCP 演练：真实 pymodbus 从站上跑字序/写入/急停/soak |
 | `evidence/` | 演练产出的 JSON 报告，原样归档，不手工改写 |
 
 ## 使用顺序
@@ -23,6 +24,8 @@
 3. **填地址核对表**：从设备手册抄「展示编号」（如 40001），换算成 0-based 协议地址（0），
    写清 kind、dtype、scale、word_order。
 4. **只读核对**：`hardware_check.py --expect-raw` / `--expect` 全部 PASS，报告存档。
+   出发前先跑 `python scripts/field_rehearsal.py --config config --soak-duration 120`，
+   在真实 Modbus TCP 模拟器上把同一套命令走一遍（证据 `evidence/tcp-rehearsal.*`）。
 5. **确认策略与场景**：按 `policy-scene-checklist.md` 逐条过，特别是互锁条件与安全测试点。
 6. **才允许写入**：只写安全点（建议备用回路），写后回读必须 `verified=True`，审计可查。
 

@@ -18,11 +18,11 @@ import json
 import logging
 import os
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
@@ -32,6 +32,7 @@ from switchboard.models import (
     PointValue,
     ReceiptStatus,
     finite_or_none,
+    new_id,
     utcnow,
 )
 
@@ -46,14 +47,27 @@ _RETRY_MAX_S = 10.0
 
 
 class AuditRecord(BaseModel):
-    """一条审计记录。字段与服务端事件溯源对齐，便于后续入库。"""
+    """一条审计记录。字段与服务端事件溯源对齐，便于后续入库。
+
+    两类记录共用同一模型，靠 `kind` 区分：
+
+    - `kind="command"`：一次写操作/判定，字段与 `CommandReceipt` 对应；
+    - `kind="event"`：系统事件（如 `policy_reload`），`status=event`，
+      `device`/`point` 为空，结构化信息放在 `event_data`。
+
+    旧 JSONL 没有 `kind`/`event`/`event_data`，按默认值解析为 command 记录；
+    新增字段只增不改，读取端必须保持向后兼容。
+    """
 
     ts: datetime = Field(default_factory=utcnow)
+    kind: Literal["command", "event"] = Field(
+        default="command", description="command | event"
+    )
     command_id: str
     actor: str
-    device: str
-    point: str
-    requested: PointValue
+    device: str = ""
+    point: str = ""
+    requested: PointValue | None = None
     prev: PointValue | None = None
     final: PointValue | None = None
     verified: bool | None = None
@@ -70,6 +84,10 @@ class AuditRecord(BaseModel):
     emergency: bool = False
     transport: str = ""
     warning: str = Field(default="", description="非致命告警，如非独占设备上的回读不一致")
+    event: str = Field(default="", description="系统事件名，如 policy_reload")
+    event_data: dict[str, Any] = Field(
+        default_factory=dict, description="系统事件的结构化数据"
+    )
 
     def to_jsonl(self) -> str:
         return json.dumps(
@@ -543,6 +561,35 @@ class AuditLog:
             emergency=receipt.emergency,
             transport=receipt.transport,
             warning=receipt.warning,
+        )
+        self._memory.write(entry)
+        if self._sink is None:
+            return True
+        return self._sink.write(entry)
+
+    def record_event(
+        self,
+        event: str,
+        *,
+        actor: str,
+        detail: str = "",
+        data: Mapping[str, Any] | None = None,
+    ) -> bool:
+        """记一条系统事件（策略重载、配置变更等）。
+
+        契约：事件不是硬件写操作，`status` 固定为 `event`，不占用
+        `command_id` 的写操作语义；返回 False 表示落盘端已降级，
+        与 `record()` 一致——事件已经进内存，但可能没有落盘。
+        """
+        entry = AuditRecord(
+            kind="event",
+            command_id=new_id("evt"),
+            actor=actor,
+            requested=None,
+            status=ReceiptStatus.EVENT,
+            event=event,
+            event_data=dict(data or {}),
+            detail=detail,
         )
         self._memory.write(entry)
         if self._sink is None:

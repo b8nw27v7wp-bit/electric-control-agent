@@ -14,6 +14,9 @@
 - [ ] 信号表、策略、场景按 [`field/policy-scene-checklist.md`](field/policy-scene-checklist.md) 确认
 - [ ] RTU 环境已装 `pip install -e ".[modbus]"`（含 pyserial）
 - [ ] 审计目录可写、磁盘空间足够
+- [ ] 出发前已跑过离线 TCP 演练：
+      `python scripts/field_rehearsal.py --config config --soak-duration 120`
+      （证据 `docs/field/evidence/tcp-rehearsal.json`；只证明流程，不替代现场验收）
 - [ ] **地址与字序未通过 `--expect-raw` 前，不进行任何写入**
 
 证据文件统一放在 `docs/field/evidence/`（或现场目录），命名：

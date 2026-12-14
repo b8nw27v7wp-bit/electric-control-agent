@@ -4,6 +4,7 @@ import { formatNumber } from '../charts'
 import type {
   Device,
   DevicePoint,
+  DeviceProfile,
   HeatRow,
   PeakPoint,
   PointCell,
@@ -19,6 +20,7 @@ const HEAT_COLUMNS = 24
 
 const props = defineProps<{
   devices: Device[]
+  profiles: DeviceProfile[]
   poller: PollerState | null
   samples: TelemetrySample[]
   powerSeries: SeriesPoint[]
@@ -174,6 +176,11 @@ const peakTime = computed(() =>
       <HeatmapPanel :rows="heatRows" :samples="samples" :columns="HEAT_COLUMNS" />
     </section>
 
-    <DevicePanel :devices="devices" :poller="poller" @open-mock="openMock" />
+    <DevicePanel
+      :devices="devices"
+      :profiles="profiles"
+      :poller="poller"
+      @open-mock="openMock"
+    />
   </aside>
 </template>

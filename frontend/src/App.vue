@@ -16,6 +16,7 @@ const {
   providers,
   scenes,
   devices,
+  deviceProfiles,
   poller,
   auditRecords,
   auditEmpty,
@@ -103,6 +104,7 @@ onBeforeUnmount(stop)
     </div>
     <AnalyticsSidebar
       :devices="devices"
+      :profiles="deviceProfiles"
       :poller="poller"
       :samples="telemetrySamples"
       :power-series="powerSeries"

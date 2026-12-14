@@ -110,6 +110,41 @@ export interface Device {
   points: DevicePoint[]
 }
 
+/** 档案里一个点的静态定义（`GET /api/devices`），与实时 `DevicePoint` 分开。 */
+export interface DevicePointSpec {
+  name: string
+  label: string
+  kind: string
+  address: number
+  dtype: string
+  register_count: number
+  scale: number
+  offset: number
+  unit: string | null
+  writable: boolean
+  min: number | null
+  max: number | null
+  stale_after_s: number
+  min_interval_s: number
+  emergency_stop: boolean
+  emergency_value: PointValue
+}
+
+export interface DeviceProfile {
+  id: string
+  name: string
+  transport: string
+  word_order: string
+  exclusive_write: boolean
+  connected: boolean
+  mock: boolean
+  points: DevicePointSpec[]
+}
+
+export interface DevicesResponse {
+  devices: DeviceProfile[]
+}
+
 export interface PollerState {
   running: boolean
   ticks: number
@@ -126,14 +161,35 @@ export interface StateResponse {
 
 export interface AuditRecord {
   ts: string
+  /** `command`：一次写入/判定；`event`：系统事件（旧记录没有该字段，按命令解析）。 */
+  kind?: 'command' | 'event'
   device: string
   point: string
-  requested: PointValue
+  requested?: PointValue
   rule_id?: string | null
   decision_reason?: string | null
   reason?: string | null
   detail?: string | null
   status: string
+  /** 系统事件名，如 `policy_reload`；命令记录为空。 */
+  event?: string | null
+  /** 系统事件的结构化数据；命令记录为空。 */
+  event_data?: Record<string, unknown> | null
+}
+
+/**
+ * SSE `/api/events` 的一条读数。`seconds_ago` 由服务端算好，客户端不依赖本机时钟。
+ * `previous` 只在 `state` 事件里出现，用来判断值/质量是否真正变化。
+ */
+export interface ReadingEvent {
+  device_id: string
+  point: string
+  value: PointValue
+  unit: string | null
+  quality: string
+  read_at: string
+  seconds_ago: number
+  previous?: { value: PointValue; quality: string } | null
 }
 
 export interface AuditResponse {
