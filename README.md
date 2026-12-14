@@ -245,7 +245,8 @@ npm run build   # vue-tsc 类型检查 + Vite 构建到 src/switchboard/web/
 `http://127.0.0.1:8080/`；使用前先在 8080 端口启动 `switchboard serve`。重构计划见
 [`docs/frontend-vue-refactor-plan.md`](docs/frontend-vue-refactor-plan.md)，
 右侧实时分析栏的数据口径见
-[`docs/frontend-analytics-panel.md`](docs/frontend-analytics-panel.md)。
+[`docs/frontend-analytics-panel.md`](docs/frontend-analytics-panel.md)。字体、字号、颜色令牌、
+间距与组件尺寸见 [`docs/frontend-ui-spec.md`](docs/frontend-ui-spec.md)。
 
 ### 模型设置界面
 
