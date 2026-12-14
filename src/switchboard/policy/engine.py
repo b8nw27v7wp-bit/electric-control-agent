@@ -260,6 +260,18 @@ class PolicyEngine:
     def config(self) -> PolicyConfig:
         return self._config
 
+    def reload(self, config: PolicyConfig) -> None:
+        """原子替换策略配置。
+
+        契约：调用方必须先完成解析与引用校验（见 `config.load_policy`），
+        本方法只做替换。`evaluate*` 是同步纯函数，事件循环内不会有 await
+        插入，因此替换对正在进行的判定不可见——一次判定永远使用同一份配置。
+
+        确认 token 的签名密钥**不**随之更换：已签发 token 在过期前仍可
+        通过签名校验，但 `CommandGateway.confirm()` 会按新配置重新复核。
+        """
+        self._config = config
+
     def watch_points(self) -> frozenset[PointKey]:
         """互锁条件点。
 
@@ -272,8 +284,24 @@ class PolicyEngine:
 
     # -- 公共入口 ---------------------------------------------------------- #
 
-    def evaluate(self, command: DeviceCommand, ctx: PolicyContext) -> PolicyDecision:
-        return self._evaluate(command, ctx, batch_size=ctx.batch_size)
+    def evaluate(
+        self,
+        command: DeviceCommand,
+        ctx: PolicyContext,
+        *,
+        ignore_confirm_rule: str | None = None,
+    ) -> PolicyDecision:
+        """单条判定。
+
+        `ignore_confirm_rule` 仅供确认复核使用：跳过签发该 token 的确认规则，
+        让确认后的复核仍能看见**其它**规则（包括新加进来的确认规则）。
+        """
+        return self._evaluate(
+            command,
+            ctx,
+            batch_size=ctx.batch_size,
+            ignore_confirm_rule=ignore_confirm_rule,
+        )
 
     def evaluate_batch(
         self,
@@ -306,6 +334,7 @@ class PolicyEngine:
         ctx: PolicyContext,
         *,
         batch_size: int,
+        ignore_confirm_rule: str | None = None,
     ) -> PolicyDecision:
         # 1. 静态检查：设备/点存在、可写、值类型正确
         try:
@@ -408,14 +437,20 @@ class PolicyEngine:
                 f"{self._config.max_points_per_command}",
             )
 
-        # 8. 确认
-        if ctx.risk >= self._config.confirm_threshold:
+        # 8. 确认。确认复核时跳过签发当前 token 的那条规则，
+        #    但其它确认规则（含热更新后新增的）仍然生效。
+        if (
+            ctx.risk >= self._config.confirm_threshold
+            and ignore_confirm_rule != "risk_threshold"
+        ):
             return PolicyDecision.confirm(
                 "risk_threshold",
                 f"{ctx.risk.label}操作需要二次确认",
                 self.make_token(command, "risk_threshold"),
             )
         for rule in self._rules(RequireConfirmRule):
+            if rule.id == ignore_confirm_rule:
+                continue
             if rule.applies(command.device_id, command.point) and (
                 ctx.risk >= rule.risk_at_least
             ):

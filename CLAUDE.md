@@ -31,7 +31,7 @@
 4. 策略互锁的状态订阅
 5. 审计持久化
 
-## M6 状态（2026-12-08）
+## M6 状态（2026-12-14）
 
 已落地的离线项（有测试，不代表真机验证）：
 
@@ -47,7 +47,7 @@
   （稳定性浸泡）、`scripts/archive_release.py`（带 SHA256 manifest 的归档）。
 - 模拟证据：`tests/test_p1_simulation.py` 6 项（真实 pymodbus TCP）、
   `tests/test_p1_rtu_simulation.py` 3 项（假串口 client）、`tests/test_p2_drills.py` 3 项。
-- `switchboard selftest` 9/9（含审计未降级）；`tests/` 243 项；pytest / ruff / mypy 全绿。
+- `switchboard selftest` 9/9（含审计未降级）；`tests/` 319 项；pytest / ruff / mypy 全绿。
 - 审查收口（`coderevieproblem.md`）：gateway 全局写锁 + 急停代次/闩锁
   （急停后普通写入与旧确认 token 一律拒绝，`reset_estop()` 复位）；NaN/Inf 全链路
   fail-closed；整数位宽与 float32 回读容差；pull 模式写前刷新互锁条件点；
@@ -70,11 +70,31 @@
   默认 `policy.yaml` 用水泵回路的 scoped `require_confirm` 让确认通道在
   agent 路径上可达。
 - Mock 初值预置与 `/api/mock/seed` 都按档案 `word_order` 编码。
+- 策略热更新（第三版 C1）：`Runtime.reload_policy_async()` + `POST /api/policy/reload`；
+  坏 YAML / 引用不存在的点返回 400，旧策略继续生效；文件缺失或重载后规则为空
+  同样拒绝（不允许热更新把互锁/确认静默清空）；CLI `policy check` 做重载前自检。
+- 写前预演（C2）：`CommandGateway.preview()` + `switchboard set --dry-run`；
+  只读互锁条件点并给出 allow/deny/confirm，不写硬件、不写审计。
+- 只读点表（C3）：`GET /api/devices` 返回 address/dtype/scale/量程/字序/独占写，
+  Web 设备卡片可展开；不新增写路径。
+- 确认复核收紧（C4）：`confirm()` 跳过签发 token 的那条确认规则，其余规则仍须 ALLOW；
+  策略热更新新增的确认规则会让旧 token 返回 `rejected`。
+- 策略重载审计（C8）：`AuditRecord` 增加 `kind/event/event_data` 与
+  `ReceiptStatus.EVENT`；成功记 `policy_reload`，失败记 `policy_reload_failed`，
+  旧 JSONL 按 command 记录兼容读取。
+- 实时推送（C9 / D9）：`ShadowState` 变更监听器只在值/质量变化时通知；
+  `ShadowBroadcaster` + `GET /api/events`（SSE）推送 `snapshot`/`state`，
+  慢订阅者丢最旧事件；前端 fetch 读流，断线回退 1s 轮询。
+- M6 离线 TCP 演练（C10）：`scripts/sim_device.py` 按档案起真实 pymodbus TCP 从站
+  （支持 `--fail-writes` / `--exception-code` / `--emit-config`）；
+  `scripts/field_rehearsal.py` 串起字序、hardware_check、soak 并落证据。
+  120s 演练通过，但真机/RTU/8h/物理急停仍未验收。
 
 仍需现场或真实 key，不得写成已完成：
 
 - M6.3 RTU 真实串口、M6.4 TCP 真设备、M6.5 8h 稳定性、M6.6 多主站现场现象。
-- M4.6 真模型冒烟（需要厂商 key）。
+- 物理急停按钮、现场验收记录签字、`v1.0.0` tag 与最终归档。
+- M4.6 真模型冒烟已于 2026-12-14 用 DeepSeek 完成（CLI + HTTP 两轮），传输层仍为 Mock。
 
 ## 测试
 

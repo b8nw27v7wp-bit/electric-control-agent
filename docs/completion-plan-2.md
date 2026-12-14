@@ -189,7 +189,8 @@
 ## 5. v2 backlog（明确不在本版）
 
 - 策略热更新（SIGHUP / 文件监听）。
-- `ShadowState` 变更监听器与 WebSocket 推送（D9 的补做时机）。
+- ~~`ShadowState` 变更监听器与 WebSocket 推送（D9）~~：变更监听器与 SSE 已于
+  第三版 C9 实现；WebSocket 仍未做。
 - 多主站仲裁或写入权协商。
 - OPC UA / MQTT / KNX 传输层。
 - 账号体系、多租户、远程暴露加固。
@@ -222,3 +223,21 @@
 
 合计约 5.4 人日（不含现场等待）。每批结束跑一次 `check.py --full`，
 把实际输出回填到本文件的对应任务下，再进入下一批。
+
+---
+
+## 8. 第三版收口复核（2026-12-14）
+
+第三版 [`completion-plan-3.md`](completion-plan-3.md) 复核实测后，本版遗留项状态：
+
+| ID | 状态 | 证据 |
+|---|---|---|
+| R1–R5 | 关闭 | `gateway.py` / `server.py` / `audit.py` 已按本版语义落地；`test_review_fixes.py`、`test_gateway.py`、`test_server.py` 覆盖 |
+| R6 | 关闭（第三版 C3） | 新增 `GET /api/devices` + Web「点表」折叠区；ASGI 用例断言 address/dtype/scale/word_order/exclusive_write |
+| R7 | 关闭（第三版 C6） | M4.5 改为关闭（`_chat_pending` 已实现交互确认）；审计 flush 表述改为立即 flush；D7 改为已实现 |
+| R8 | 关闭 | token 过期、`/api/confirm` 成功路径、`read --raw`、离线工具分发均在 `test_review_fixes.py` / `test_audit_cli.py` / `test_agent.py` 覆盖 |
+| R9 | 关闭 | `probe()` 接进 `config._prewarm`，`forget()` 接进 `Runtime.start`，`since()` 接进 `cli audit`，`watch_points()` 接进 `gateway._refresh_interlock_points` |
+| R10 | 部分 | `core.hooksPath` 已指向 `.githooks`；`ruff format --check` 仍有 37 个文件待重排，单独提交处理，暂不纳入质量门 |
+
+本轮新增的 C1–C5 见 `completion-plan-3.md`；现场项（M4.6 已完成，M6.3–M6.6、
+物理急停、验收签字）仍不得标记完成。

@@ -29,3 +29,16 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   }
   return data as T
 }
+
+/**
+ * 打开一条 SSE 流。`EventSource` 无法携带 Authorization 头，所以这里用
+ * `fetch` + `response.body.getReader()` 读原始帧。
+ *
+ * 契约：不做 JSON 内容协商、不设超时（长连接），错误状态由调用方检查
+ * `response.ok`；调用方负责在 `signal` 上中止以释放连接。
+ */
+export function fetchEventStream(path: string, signal: AbortSignal): Promise<Response> {
+  const headers = new Headers({ Accept: 'text/event-stream' })
+  if (authToken) headers.set('Authorization', `Bearer ${authToken}`)
+  return fetch(path, { headers, signal })
+}

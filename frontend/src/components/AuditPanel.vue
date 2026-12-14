@@ -8,7 +8,32 @@ defineProps<{
   info: string
 }>()
 
+function isEvent(record: AuditRecord): boolean {
+  return record.kind === 'event'
+}
+
+function what(record: AuditRecord): string {
+  if (isEvent(record)) return record.event || 'event'
+  return `${record.device}.${record.point} ${fmtValue(record.requested)}`
+}
+
+/** 把 `event_data` 压成一行 `key=value` 摘要，跳过空值。 */
+function eventSummary(data: Record<string, unknown> | null | undefined): string {
+  if (!data) return ''
+  return Object.entries(data)
+    .filter(([, value]) => value !== null && value !== undefined && value !== '')
+    .map(([key, value]) => `${key}=${typeof value === 'object' ? JSON.stringify(value) : String(value)}`)
+    .join(' · ')
+}
+
 function reason(record: AuditRecord): string {
+  if (isEvent(record)) {
+    const bits: string[] = []
+    if (record.detail) bits.push(record.detail)
+    const data = eventSummary(record.event_data)
+    if (data) bits.push(data)
+    return bits.join(' · ')
+  }
   const bits: string[] = []
   if (record.rule_id) bits.push(record.rule_id)
   const decisionReason = record.decision_reason || record.reason
@@ -31,13 +56,18 @@ function time(ts: string): string {
     <div id="audit" class="audit-list" :class="{ muted: empty }">
       <template v-if="empty">暂无记录</template>
       <template v-else>
-        <div v-for="(record, index) in records" :key="`${record.ts}-${index}`" class="audit-row">
+        <div
+          v-for="(record, index) in records"
+          :key="`${record.ts}-${index}`"
+          class="audit-row"
+          :class="{ 'audit-event': isEvent(record) }"
+        >
           <span class="t">{{ time(record.ts) }}</span>
-          <span class="what">
-            {{ `${record.device}.${record.point} ${fmtValue(record.requested)}` }}
-          </span>
+          <span class="what">{{ what(record) }}</span>
           <span class="why">{{ reason(record) }}</span>
-          <span :class="`status-${record.status}`">{{ record.status }}</span>
+          <span :class="[`status-${record.status}`, { 'status-event': isEvent(record) }]">
+            {{ record.status }}
+          </span>
         </div>
       </template>
     </div>

@@ -1,21 +1,35 @@
 import { computed, ref } from 'vue'
-import { api, setApiToken } from '../api'
+import { api, fetchEventStream, setApiToken } from '../api'
+import { applyReading, applySnapshot, parseSseFrame } from '../events'
 import type {
   AuditRecord,
   AuditResponse,
   ChatMessage,
   ChatResponse,
   Device,
+  DeviceProfile,
+  DevicesResponse,
   EstopResponse,
   ModelsResponse,
   PendingConfirmation,
   PollerState,
   Provider,
+  ReadingEvent,
   SceneRunResponse,
   Scenes,
   StateResponse,
   ToastState,
 } from '../types'
+
+/** 没有 SSE 时的状态轮询周期（毫秒）。 */
+export const STATE_POLL_MS = 1000
+/**
+ * SSE 正常时的低频对账周期（毫秒）。只读影子状态，不产生总线访问；
+ * 用于刷新 `quality`/`halted`/`audit_degraded`/`poller` 这些 SSE 不推的字段。
+ */
+export const SSE_RECONCILE_MS = 5000
+/** SSE 断开后的重连退避上限（毫秒）。 */
+const EVENT_RETRY_MAX_MS = 30000
 
 export function useSwitchboard() {
   const sessionId = ref<string | null>(null)
@@ -24,6 +38,7 @@ export function useSwitchboard() {
   const providers = ref<Provider[]>([])
   const scenes = ref<Scenes>({})
   const devices = ref<Device[]>([])
+  const deviceProfiles = ref<DeviceProfile[]>([])
   const poller = ref<PollerState | null>(null)
   const auditRecords = ref<AuditRecord[]>([])
   const auditEmpty = ref(false)
@@ -45,6 +60,11 @@ export function useSwitchboard() {
   let stateTimer: number | undefined
   let auditTimer: number | undefined
   let toastTimer: number | undefined
+  let running = false
+  let eventController: AbortController | null = null
+  let eventRetry: number | undefined
+  /** 下一次 SSE 重连的等待时长；连上后复位，避免一直高频重试。 */
+  let eventRetryDelayMs = 3000
 
   setApiToken(token.value)
 
@@ -123,8 +143,111 @@ export function useSwitchboard() {
     }
   }
 
+  function stopPolling(): void {
+    if (stateTimer === undefined) return
+    window.clearInterval(stateTimer)
+    stateTimer = undefined
+  }
+
+  /**
+   * 启动/调整状态轮询周期。
+   *
+   * `/api/state` 只读影子状态（不碰总线），所以 SSE 正常时也要保留一个低频
+   * 对账：`quality`（含真实陈旧）、`halted`、`audit_degraded`、`poller` 只有
+   * `/api/state` 会带，SSE 只推读数。前端**不能**用本地时钟自己判 stale——
+   * 值不变的点不会收到事件，那样会把健康点误报成陈旧。
+   */
+  function startPolling(intervalMs: number = STATE_POLL_MS): void {
+    if (!running) return
+    stopPolling()
+    stateTimer = window.setInterval(refreshState, intervalMs)
+  }
+
+  /** 处理一个完整的 SSE 帧；`hello`/心跳/坏 JSON 一律忽略。 */
+  function handleEventBlock(block: string): void {
+    const frame = parseSseFrame(block)
+    if (!frame) return
+    let payload: unknown
+    try {
+      payload = JSON.parse(frame.data)
+    } catch {
+      return
+    }
+    if (!payload || typeof payload !== 'object') return
+    if (frame.event === 'snapshot') {
+      const readings = (payload as { readings?: unknown }).readings
+      if (Array.isArray(readings)) {
+        devices.value = applySnapshot(devices.value, readings as ReadingEvent[])
+      }
+    } else if (frame.event === 'state') {
+      devices.value = applyReading(devices.value, payload as ReadingEvent)
+    }
+  }
+
+  /**
+   * 订阅 `/api/events`。成功时把 1s 轮询降为低频对账；失败或流结束时恢复
+   * 1s 轮询，并按指数退避重连（3s → 6s → … 上限 30s，连上后复位）。
+   * 失败不改连接文案（轮询仍是权威兜底）。
+   */
+  async function connectEvents(): Promise<void> {
+    if (!running || eventController) return
+    const controller = new AbortController()
+    eventController = controller
+    try {
+      const response = await fetchEventStream('/api/events', controller.signal)
+      if (!response.ok || !response.body) {
+        throw new Error(`HTTP ${response.status}`)
+      }
+      // SSE 只推读数变化；quality/halted/audit 等字段仍由 /api/state 对账，
+      // 只是把周期从 1s 放慢，不彻底停掉（否则这些指示器会冻结）。
+      startPolling(SSE_RECONCILE_MS)
+      eventRetryDelayMs = 3000
+      setConnection('已连接', 'ok')
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      while (running && !controller.signal.aborted) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const blocks = buffer.split(/\r?\n\r?\n/)
+        buffer = blocks.pop() ?? ''
+        for (const block of blocks) handleEventBlock(block)
+      }
+      if (buffer.trim()) handleEventBlock(buffer)
+    } catch {
+      // 网络中断或测试替身没有 body：交给 finally 恢复轮询并重连。
+    } finally {
+      if (eventController === controller) eventController = null
+      if (running && !controller.signal.aborted) {
+        startPolling()
+        if (eventRetry === undefined) {
+          eventRetry = window.setTimeout(() => {
+            eventRetry = undefined
+            void connectEvents()
+          }, eventRetryDelayMs)
+          eventRetryDelayMs = Math.min(eventRetryDelayMs * 2, EVENT_RETRY_MAX_MS)
+        }
+      }
+    }
+  }
+
   async function loadScenes(): Promise<void> {
     scenes.value = await api<Scenes>('/api/scenes')
+  }
+
+  /**
+   * 读取设备点表（只读静态档案）。启动时调用一次即可；失败不影响其它初始化，
+   * 只把点表置空并在 toast 里说明，页面其余部分照常工作。
+   */
+  async function loadDeviceProfiles(): Promise<void> {
+    try {
+      const data = await api<DevicesResponse>('/api/devices')
+      deviceProfiles.value = Array.isArray(data.devices) ? data.devices : []
+    } catch (error) {
+      deviceProfiles.value = []
+      showToast(`点表读取失败：${(error as Error).message}`, true)
+    }
   }
 
   async function runScene(name: string): Promise<void> {
@@ -264,24 +387,47 @@ export function useSwitchboard() {
     setApiToken(token.value)
     if (token.value) localStorage.setItem('switchboard.token', token.value)
     else localStorage.removeItem('switchboard.token')
+    if (running) {
+      // 用新 token 重新建流；旧流的中止不会被当成断线去排队重连。
+      const current = eventController
+      eventController = null
+      current?.abort()
+      if (eventRetry !== undefined) {
+        window.clearTimeout(eventRetry)
+        eventRetry = undefined
+      }
+      void connectEvents()
+    }
   }
 
   async function start(): Promise<void> {
+    running = true
     try {
       await loadModels()
       await loadScenes()
+      await loadDeviceProfiles()
       await refreshState()
       await refreshAudit()
     } catch (error) {
       setConnection('连接失败', 'bad')
       bannerText.value = `初始化失败：${(error as Error).message}`
     }
-    stateTimer = window.setInterval(refreshState, 1000)
+    startPolling()
     auditTimer = window.setInterval(refreshAudit, 4000)
+    void connectEvents()
   }
 
   function stop(): void {
-    if (stateTimer !== undefined) window.clearInterval(stateTimer)
+    running = false
+    if (eventController) {
+      eventController.abort()
+      eventController = null
+    }
+    if (eventRetry !== undefined) {
+      window.clearTimeout(eventRetry)
+      eventRetry = undefined
+    }
+    stopPolling()
     if (auditTimer !== undefined) window.clearInterval(auditTimer)
     if (toastTimer !== undefined) window.clearTimeout(toastTimer)
   }
@@ -293,6 +439,7 @@ export function useSwitchboard() {
     providers,
     scenes,
     devices,
+    deviceProfiles,
     poller,
     auditRecords,
     auditEmpty,
@@ -311,6 +458,7 @@ export function useSwitchboard() {
     selectProvider,
     reloadModels: loadModels,
     refreshState,
+    loadDeviceProfiles,
     runScene,
     confirmPending,
     closeModals,

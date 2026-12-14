@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSwitchboard } from '../src/composables/useSwitchboard'
-import type { PendingConfirmation, StateResponse } from '../src/types'
+import type { DevicesResponse, PendingConfirmation, StateResponse } from '../src/types'
 
 const emptyState: StateResponse = {
   devices: [],
@@ -16,6 +16,17 @@ function response(data: unknown, status = 200): Response {
     status,
     json: vi.fn().mockResolvedValue(data),
   } as unknown as Response
+}
+
+/** 模拟保持打开的 SSE 响应：帧写入后不 close，直到 `abort` 由调用方触发。 */
+function openStream(chunks: string[]): Response {
+  const encoder = new TextEncoder()
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk))
+    },
+  })
+  return { ok: true, status: 200, body } as unknown as Response
 }
 
 let fetchMock: ReturnType<typeof vi.fn>
@@ -197,6 +208,79 @@ describe('useSwitchboard', () => {
     board.stop()
   })
 
+  it('点表从 /api/devices 一次性装载，保留缩放、量程与急停字段', async () => {
+    const board = useSwitchboard()
+    const payload: DevicesResponse = {
+      devices: [
+        {
+          id: 'relay_board_1',
+          name: '8路继电器板',
+          transport: 'mock',
+          word_order: 'big',
+          exclusive_write: true,
+          connected: true,
+          mock: true,
+          points: [
+            {
+              name: 'relay_3',
+              label: '3号照明回路',
+              kind: 'coil',
+              address: 2,
+              dtype: 'bool',
+              register_count: 1,
+              scale: 1,
+              offset: 0,
+              unit: null,
+              writable: true,
+              min: null,
+              max: null,
+              stale_after_s: 5,
+              min_interval_s: 0.5,
+              emergency_stop: true,
+              emergency_value: false,
+            },
+          ],
+        },
+      ],
+    }
+    fetchMock.mockResolvedValue(response(payload))
+
+    await board.loadDeviceProfiles()
+
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/devices')
+    expect(board.deviceProfiles.value).toEqual(payload.devices)
+    expect(board.deviceProfiles.value[0].points[0].emergency_stop).toBe(true)
+    expect(board.deviceProfiles.value[0].word_order).toBe('big')
+    board.stop()
+  })
+
+  it('点表接口失败时降级为空点表，不阻断启动与其它面板', async () => {
+    const board = useSwitchboard()
+    fetchMock.mockImplementation((path: string) => {
+      if (path === '/api/models') {
+        return Promise.resolve(
+          response({
+            default: 'echo',
+            providers: [{ name: 'echo', kind: 'echo', model: 'echo', key_set: true }],
+          }),
+        )
+      }
+      if (path === '/api/scenes') return Promise.resolve(response({}))
+      if (path === '/api/devices') return Promise.resolve(response({ detail: '未实现' }, 404))
+      if (path === '/api/state') return Promise.resolve(response(emptyState))
+      if (path.startsWith('/api/audit')) return Promise.resolve(response({ records: [] }))
+      return Promise.resolve(response({}, 500))
+    })
+
+    await board.start()
+
+    expect(board.deviceProfiles.value).toEqual([])
+    expect(board.connectionText.value).toBe('已连接')
+    expect(board.bannerText.value).toBe('')
+    expect(board.toast.value.text).toContain('点表读取失败：未实现')
+    board.stop()
+  })
+
   it('Token 输入同步到 localStorage，清空时移除', () => {
     const board = useSwitchboard()
 
@@ -206,5 +290,136 @@ describe('useSwitchboard', () => {
     board.updateToken('')
     expect(localStorage.getItem('switchboard.token')).toBeNull()
     board.stop()
+  })
+
+  /**
+   * SSE 用例共用的接口替身：启动接口 + 一个保持打开的 `/api/events` 流。
+   * 返回 `/api/state` 的调用计数，用来断言轮询周期。
+   */
+  function mockSseServer(): { stateCalls: () => number } {
+    const state: StateResponse = {
+      ...emptyState,
+      devices: [
+        {
+          id: 'board_1',
+          name: '继电器板',
+          transport: 'mock',
+          mock: true,
+          connected: true,
+          points: [
+            {
+              name: 'relay_1',
+              label: '1号回路',
+              kind: 'coil',
+              writable: true,
+              unit: null,
+              value: false,
+              quality: 'good',
+              read_at: null,
+              seconds_ago: null,
+            },
+          ],
+        },
+      ],
+    }
+    let stateCalls = 0
+    fetchMock.mockImplementation((path: string) => {
+      if (path === '/api/models') {
+        return Promise.resolve(
+          response({
+            default: 'echo',
+            providers: [{ name: 'echo', kind: 'echo', model: 'echo', key_set: true }],
+          }),
+        )
+      }
+      if (path === '/api/scenes') return Promise.resolve(response({}))
+      if (path === '/api/devices') {
+        return Promise.resolve(
+          response({
+            devices: [
+              {
+                id: 'board_1',
+                name: '继电器板',
+                transport: 'mock',
+                word_order: 'big',
+                exclusive_write: true,
+                connected: true,
+                mock: true,
+                points: [
+                  {
+                    name: 'relay_1',
+                    label: '1号回路',
+                    kind: 'coil',
+                    address: 0,
+                    dtype: 'bool',
+                    register_count: 1,
+                    scale: 1,
+                    offset: 0,
+                    unit: null,
+                    writable: true,
+                    min: null,
+                    max: null,
+                    stale_after_s: 5,
+                    min_interval_s: 0.5,
+                    emergency_stop: true,
+                    emergency_value: false,
+                  },
+                ],
+              },
+            ],
+          }),
+        )
+      }
+      if (path === '/api/state') {
+        stateCalls += 1
+        return Promise.resolve(response(state))
+      }
+      if (path.startsWith('/api/audit')) return Promise.resolve(response({ records: [] }))
+      if (path === '/api/events') {
+        return Promise.resolve(
+          openStream([
+            'event: hello\ndata: {"ok":true}\n\n',
+            ': ping\n\n',
+            'event: snapshot\ndata: {"readings":[]}\n\n',
+            'event: state\ndata: {"device_id":"board_1","point":"relay_1","value":true,' +
+              '"unit":null,"quality":"good","read_at":"2026-12-14T00:00:01Z","seconds_ago":0.2}\n\n',
+          ]),
+        )
+      }
+      return Promise.resolve(response({}, 500))
+    })
+    return { stateCalls: () => stateCalls }
+  }
+
+  it('SSE 流应用 state 事件，并把 1s 轮询降为低频对账', async () => {
+    const { stateCalls } = mockSseServer()
+    const board = useSwitchboard()
+
+    await board.start()
+    await vi.waitFor(() => expect(board.devices.value[0].points[0].value).toBe(true))
+    expect(board.connectionText.value).toBe('已连接')
+
+    const callsAfterStream = stateCalls()
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    expect(stateCalls()).toBe(callsAfterStream)
+    board.stop()
+  })
+
+  it('SSE 正常时仍每 5s 对账 /api/state（halted/审计等字段不冻结）', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { stateCalls } = mockSseServer()
+      const board = useSwitchboard()
+
+      await board.start()
+      await vi.waitFor(() => expect(board.devices.value[0].points[0].value).toBe(true))
+
+      const callsAfterStream = stateCalls()
+      await vi.advanceTimersByTimeAsync(5200)
+      expect(stateCalls()).toBeGreaterThan(callsAfterStream)
+      board.stop()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

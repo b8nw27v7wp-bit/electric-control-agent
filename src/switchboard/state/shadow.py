@@ -9,13 +9,46 @@ LLM 上下文里出现的每个数值都必须带 quality。
 
 from __future__ import annotations
 
+import logging
+import math
 import time
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import suppress
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from switchboard.models import PointReading, Quality, utcnow
+from switchboard.models import PointReading, PointValue, Quality, utcnow
 
 PointKey = tuple[str, str]  # (device_id, point)
+
+logger = logging.getLogger(__name__)
+
+
+def _same_value(left: PointValue, right: PointValue) -> bool:
+    """读数比较。NaN 是"不可信读数"的合法表示，NaN != NaN 不能当成变化。"""
+    if (
+        isinstance(left, float)
+        and isinstance(right, float)
+        and math.isnan(left)
+        and math.isnan(right)
+    ):
+        return True
+    return left == right
+
+
+@dataclass(frozen=True, slots=True)
+class ChangeEvent:
+    """影子状态的一次**有效变化**。
+
+    只包含 `value` 或 `quality` 发生变化（或首次出现）的更新；
+    同一读数被后台 poller 反复刷新不会产生事件。
+    """
+
+    device_id: str
+    point: str
+    previous: PointReading | None
+    current: PointReading
+    changed_at: datetime
 
 
 class ShadowState:
@@ -30,11 +63,15 @@ class ShadowState:
         #: 单调时钟。陈旧判定必须用它：墙钟会被 NTP 步进/VM 快照恢复拉回，
         #: 让旧读数看起来永不过期（互锁 fail-open）或被误判成"来自未来"。
         self._clock = clock
+        #: 变更监听器。同步调用，必须是非阻塞的轻量回调（例如把事件放进
+        #: asyncio.Queue）；异常会被记录，但不会打断状态更新。
+        self._listeners: list[Callable[[ChangeEvent], None]] = []
 
     # -- 写入 -------------------------------------------------------------- #
 
     def update(self, reading: PointReading) -> None:
         key = (reading.device_id, reading.point)
+        previous = self._readings.get(key)
         if key in self._readings:
             # 热点 key 更新后移到队尾：淘汰应当是 LRU，而不是 FIFO。
             del self._readings[key]
@@ -42,6 +79,45 @@ class ShadowState:
         if len(self._readings) > self._capacity:
             for stale_key in list(self._readings)[: len(self._readings) - self._capacity]:
                 del self._readings[stale_key]
+        # 只有值或质量真的变了才通知：1s poller 会把同一读数反复写回来，
+        # 每次都通知会让订阅端（SSE/前端）被无意义刷新淹没。
+        if (
+            previous is None
+            or not _same_value(previous.value, reading.value)
+            or previous.quality != reading.quality
+        ):
+            self._notify(
+                ChangeEvent(
+                    device_id=reading.device_id,
+                    point=reading.point,
+                    previous=previous,
+                    current=reading,
+                    changed_at=utcnow(),
+                )
+            )
+
+    # -- 变更订阅 ---------------------------------------------------------- #
+
+    def add_listener(self, callback: Callable[[ChangeEvent], None]) -> None:
+        """注册变更监听器。重复注册同一回调只保留一份。"""
+        if callback not in self._listeners:
+            self._listeners.append(callback)
+
+    def remove_listener(self, callback: Callable[[ChangeEvent], None]) -> None:
+        """移除监听器；不存在时静默返回，便于订阅方无条件清理。"""
+        with suppress(ValueError):
+            self._listeners.remove(callback)
+
+    def _notify(self, event: ChangeEvent) -> None:
+        for callback in tuple(self._listeners):
+            try:
+                callback(event)
+            except Exception:  # noqa: BLE001 - 一个订阅端出错不能打断状态更新
+                logger.exception(
+                    "影子状态监听器异常（%s.%s），已跳过该订阅端",
+                    event.device_id,
+                    event.point,
+                )
 
     def _age_seconds(self, reading: PointReading, now: datetime) -> float:
         """读数的年龄（秒）。

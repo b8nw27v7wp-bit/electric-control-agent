@@ -108,6 +108,7 @@ switchboard/
 │   ├── advance-plan.md             # 推进排期：M6 收尾、真机接入与 v1 交付
 │   ├── completion-plan.md          # 第一版完善计划（P1/P2，已关闭）
 │   ├── completion-plan-2.md        # 第二版完善计划（R1–R10）
+│   ├── completion-plan-3.md        # 第三版：完成度评估与离线收口（C1–C7）
 │   ├── p1-runbook.md               # P1 现场接入执行手册
 │   ├── p1-checklist.md             # P1.1–P1.6 逐项执行清单
 │   ├── ops-runbook.md              # 安装、启停、审计、故障与回滚
@@ -136,7 +137,8 @@ switchboard/
 │   │   ├── resolver.py             # 信号别名 → (设备, 点)，白名单
 │   │   └── registry.py
 │   ├── state/
-│   │   ├── shadow.py
+│   │   ├── shadow.py               # 影子状态 + 变更监听器
+│   │   ├── stream.py                # ShadowBroadcaster：SSE 订阅分发
 │   │   └── poller.py               # 后台按周期刷新影子状态
 │   ├── policy/
 │   │   ├── engine.py
@@ -161,12 +163,14 @@ switchboard/
 ├── frontend/                       # Web 源码：Vue 3 + TypeScript + Vite + Vitest
 ├── scripts/
 │   ├── check.py                    # 一条命令跑完 pytest → ruff → mypy（--full 加 selftest）
+│   ├── sim_device.py               # 把设备档案跑成真实 Modbus TCP 从站（离线演练）
+│   ├── field_rehearsal.py          # 模拟器 + 验收工具的一条命令离线演练
 │   ├── hardware_check.py           # 现场验收：读点核对、可选写入与急停（默认只读）
 │   ├── word_order_probe.py         # 只读核对 32 位点 big/little 字序
 │   ├── soak.py                     # 稳定性浸泡：Task / 内存 / 审计轮转采样
 │   └── archive_release.py          # 交付归档 + SHA256 manifest
 ├── uv.lock                         # 依赖锁定
-└── tests/                          # 200 项：Mock + 真实 TCP 模拟 + 假串口
+└── tests/                          # 319 项：Mock + 真实 TCP 模拟 + 假串口
 ```
 
 ---
@@ -189,9 +193,15 @@ switchboard audit --file audit/audit.jsonl --tail 20
 switchboard audit --file audit/audit.jsonl --since 2026-12-08T00:00:00Z --json
 switchboard audit --file audit/audit.jsonl --export audit/export.jsonl
 switchboard set relay_board_1 relay_3 on --risk high   # 触发二次确认规则
+switchboard set relay_board_1 dim_1 60 --dry-run         # 只预演策略判定，不写硬件
+switchboard policy check            # 装载并校验 policy.yaml（不连接设备）
 switchboard models                  # 查看已配置的模型提供方
 switchboard serve                   # Web 界面，默认 http://127.0.0.1:8080/
 ```
+
+策略热更新（运行中的 `serve` 进程）：先 `switchboard policy check` 自检，再调用
+`POST /api/policy/reload`。坏 YAML / 引用不存在的设备点会返回 400，旧策略继续生效；
+鉴权与其它 `/api/*` 一致（配置了 token 时需 Bearer）。
 
 `audit --file` 直接读历史 JSONL，不装配运行时、不需要设备在线；不给 `--file` 时默认读
 `runtime.yaml` 里 `audit.path` 指向的审计文件（文件不存在才退回当前进程内存）；`--tail N`
@@ -271,6 +281,20 @@ npm run build   # vue-tsc 类型检查 + Vite 构建到 src/switchboard/web/
 接真实硬件时，把 `config/devices/*.yaml` 里的 `transport` 段改成实际地址即可，
 Skill 层与 Agent 层完全不用动。
 
+离线演练（真实 Modbus TCP，不接硬件）：
+
+```powershell
+# 起模拟器，并把指向它的临时配置写到 .tmp/field-sim
+python scripts/sim_device.py --config config --port 15020 --emit-config .tmp/field-sim
+
+# 另一个终端：按现场流程核对 / 写入 / 急停
+switchboard --config .tmp/field-sim read energy_meter power_total --raw
+python scripts/hardware_check.py --config .tmp/field-sim --expect-raw energy_meter.power_total=0x404C,0xCCCD --write relay_board_1.relay_8=on --estop
+
+# 一条命令跑完整演练并落证据
+python scripts/field_rehearsal.py --config config --soak-duration 120
+```
+
 ---
 
 ## 关键契约
@@ -333,7 +357,11 @@ if receipt.status != "applied":
 `audit --file` 历史查询）、
 HTTP API + 极简 Web（对话、设备状态、急停、审计、确认弹窗、场景按钮、
 虚拟设备初值与故障注入、右侧可滚动栏：功率/用电/电压/电流折线、实时热力图与设备状态）、
-CLI 九个子命令（`read --raw` 打印原始字、地址、字序与 `read_at`）。
+CLI 十个子命令（`read --raw` 打印原始字、地址、字序与 `read_at`；`set --dry-run`
+只预演策略判定；`policy check` 离线校验策略引用）。
+HTTP 另提供只读点表 `GET /api/devices`（address/dtype/scale/量程/字序/独占写）、
+策略热更新 `POST /api/policy/reload`（成功/失败都写独立 JSONL 审计事件）与
+影子状态 SSE 推送 `GET /api/events`（`hello` → `snapshot` → `state`，15s 心跳）。
 
 `scripts/hardware_check.py` 提供现场验收入口：默认只读，`--expect-raw` / `--expect`
 核对地址基准与工程值，`--write` 的写入一律经 `CommandGateway` 且强制写后回读，
@@ -347,13 +375,24 @@ CLI 九个子命令（`read --raw` 打印原始字、地址、字序与 `read_at
 采样 Task 数、内存与审计文件轮转；P2 离线演练记录见
 [`docs/field/p2-simulation.md`](docs/field/p2-simulation.md)。
 
+`scripts/sim_device.py` + `scripts/field_rehearsal.py` 把同一套流程搬到**真实
+Modbus TCP 从站**上：按档案映射点表、注入写不变/异常码，跑字序、写入回读、急停与
+120s 浸泡。证据见 [`docs/field/evidence/tcp-rehearsal.json`](docs/field/evidence/tcp-rehearsal.json)；
+这是离线演练，不改变 M6.3–M6.6 的未验收状态。
+
+`scripts/sim_device.py` 把 `config/devices/*.yaml` 的点表跑成一台真实 Modbus TCP
+从站（地址/dtype/scale/字序/初值都来自档案），可注入“写成功但值不变”和从站异常码。
+`scripts/field_rehearsal.py` 用一条命令完成“起模拟器 → 写临时配置 → 字序核对 →
+hardware_check 写入/回读/急停 → soak”，证据写到 `docs/field/evidence/tcp-rehearsal.*`。
+这是离线演练，**不能**替代 M6.3–M6.6 的真机、8h 与物理急停验收。
+
 `scripts/archive_release.py` 把配置、文档、证据与构建产物打成带 SHA256 manifest 的
 zip；运维步骤见 [`docs/ops-runbook.md`](docs/ops-runbook.md)，交付评审见
 [`docs/v1-delivery-review.md`](docs/v1-delivery-review.md)。
 
 `switchboard selftest` 覆盖 9 个环节：初始读取、写后回读、越界拒绝、
 跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性与审计未降级——当前 9/9 通过；
-`tests/` 244 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
+`tests/` 319 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
 非独占告警用例、`hardware_check.py` / `word_order_probe.py` / `soak.py` /
 `archive_release.py` 的交付工具回归），
 `scripts/check.py --full` 一条命令跑完 pytest → ruff → mypy → selftest。
@@ -373,5 +412,9 @@ Modbus TCP 已用进程内 pymodbus 从站做过回环验证：连接、写入�
 
 1. RTU 真实串口与 TCP 真实设备的现场联调（M6.3 / M6.4）
 2. 8h 真机连续运行与现场多主站现象（`soak.py` 已提供加速演练；M6.5 / M6.6 现场部分）
-3. 策略热更新（当前改 `policy.yaml` 需重启）
+3. 物理急停按钮与现场验收签字（CLI / HTTP 急停已测）
+
+策略热更新已改为运行中可重载（`POST /api/policy/reload`），成功/失败都会写
+`kind=event` 的 JSONL 审计记录；页面状态改为 SSE 推送（`GET /api/events`），
+SSE 正常时保留 5s 状态对账，断线时自动回退到 1s 轮询。
 

@@ -191,6 +191,45 @@ class CommandGateway:
 
     # -- 写入口 ------------------------------------------------------------ #
 
+    async def preview(
+        self,
+        command: DeviceCommand,
+        *,
+        risk: RiskLevel = RiskLevel.LOW,
+    ) -> PolicyDecision:
+        """写前预演：用当前影子状态判定，但**不写硬件、不写审计**。
+
+        与 `write()` 使用同一把写锁、同一份快照与同一条策略入口，因此
+        "预演会放行"与"立刻执行会放行"在状态不变时一致（状态可能在这两步
+        之间变化，预演不是承诺）。会刷新陈旧/缺失的互锁条件点——这只是读。
+
+        用途：现场改策略/接线前先确认目标点会被哪条规则拦住；CLI
+        `set --dry-run` 与脚本前置检查都走这里。急停闩锁生效时直接拒绝。
+        """
+        if self._halted:
+            return PolicyDecision.deny(
+                "estop_latch", "急停尚未复位，拒绝普通写入；确认现场安全后执行 resume"
+            )
+        async with self._write_lock:
+            if self._halted:
+                return PolicyDecision.deny(
+                    "estop_latch", "急停尚未复位，拒绝普通写入；确认现场安全后执行 resume"
+                )
+            await self._refresh_interlock_points()
+            # 刷新期间可能触发急停：预演也必须反映闩锁，而不是给出一份
+            # 急停前的旧判定。
+            if self._halted:
+                return PolicyDecision.deny(
+                    "estop_latch", "急停尚未复位，拒绝普通写入；确认现场安全后执行 resume"
+                )
+            ctx = PolicyContext(
+                snapshot=self._shadow.snapshot(self._staleness),
+                last_writes=dict(self._last_writes),
+                risk=risk,
+                batch_size=1,
+            )
+            return self._policy.evaluate(command, ctx)
+
     async def write(
         self,
         command: DeviceCommand,
@@ -318,9 +357,14 @@ class CommandGateway:
             if rejection is not None:
                 return rejection
 
-            # 复核：确认只解除「需要二次确认」这一条，其余规则仍按**当前**状态判定。
-            # 签发 token 之后世界可能变了（总闸闭合、设备掉线、值越界），
-            # 不能拿旧判定当通行证。风险按 LOW 传入，避免复核时再次要求确认。
+            # 复核：确认 token 只解除签发它的那条确认规则，其余规则仍按
+            # **当前**状态判定。签发 token 之后世界可能变了（总闸闭合、设备
+            # 掉线、值越界），不能拿旧判定当通行证。
+            rule_id = self._policy.verify_token(token, command)
+            if rule_id is None:  # _confirm_rejection 已挡过，防御并发/时钟边界
+                return self._rejected(
+                    command, "confirm_token", "确认 token 无效、已过期或已使用"
+                )
             await self._refresh_interlock_points()
             ctx = PolicyContext(
                 snapshot=self._shadow.snapshot(self._staleness),
@@ -328,8 +372,22 @@ class CommandGateway:
                 risk=RiskLevel.LOW,
                 batch_size=1,
             )
-            recheck = self._policy.evaluate(command, ctx)
-            if recheck.verdict is PolicyVerdict.DENY:
+            recheck = self._policy.evaluate(
+                command, ctx, ignore_confirm_rule=rule_id
+            )
+            # 复核结果不是 ALLOW 就不能执行：
+            # - DENY：互锁/量程/设备状态在签发 token 后变了；
+            # - CONFIRM：策略热更新又加了一条需要确认的规则。拿旧 token 当
+            #   "已确认"会绕过新规则，必须让操作重新走一遍确认。
+            if recheck.verdict is not PolicyVerdict.ALLOW:
+                if recheck.verdict is PolicyVerdict.CONFIRM:
+                    detail = (
+                        "确认后复核又命中新的确认规则"
+                        f"（{recheck.rule_id or 'confirm'}）：{recheck.reason}；"
+                        "请重新发起操作"
+                    )
+                else:
+                    detail = f"确认后复核未通过：{recheck.reason}"
                 receipt = CommandReceipt(
                     command_id=command.command_id,
                     status=ReceiptStatus.REJECTED,
@@ -340,11 +398,10 @@ class CommandGateway:
                     final=self._shadow_value(command),
                     decision=recheck,
                     transport=self._transport_desc(command.device_id),
-                    detail=f"确认后复核未通过：{recheck.reason}",
+                    detail=detail,
                 )
                 return self._record(command, receipt)
 
-            rule_id = self._policy.verify_token(token, command) or "confirm_token"
             self._mark_token_used(token)
             if self._halted:
                 return self._rejected(

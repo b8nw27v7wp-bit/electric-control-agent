@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import json
 import logging
 import os
 import time
@@ -25,7 +26,12 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -34,6 +40,7 @@ from switchboard.agent.session import AgentSession
 from switchboard.config import Runtime
 from switchboard.errors import (
     LLMError,
+    PolicyConfigError,
     ProfileError,
     SecretStoreError,
     SettingsError,
@@ -41,6 +48,7 @@ from switchboard.errors import (
 )
 from switchboard.models import (
     PendingConfirmation,
+    PointReading,
     PointValue,
     finite_or_none,
     utcnow,
@@ -60,6 +68,7 @@ from switchboard.settings import (
 )
 from switchboard.skills.base import SkillContext
 from switchboard.skills.builtin.scene import SetSceneArgs
+from switchboard.state.stream import ShadowBroadcaster
 from switchboard.transport.mock import MockTransport
 
 WEB_DIR = Path(__file__).parent / "web"
@@ -231,6 +240,34 @@ def _reading(data: Any) -> dict[str, Any] | None:
     }
 
 
+def _reading_event(
+    reading: PointReading, previous: PointReading | None = None
+) -> dict[str, Any]:
+    """SSE 的一条状态事件。`seconds_ago` 在服务端算，避免客户端时钟偏差。"""
+    payload: dict[str, Any] = {
+        "device_id": reading.device_id,
+        "point": reading.point,
+        "value": finite_or_none(reading.value),
+        "unit": reading.unit,
+        "quality": reading.quality.value,
+        "read_at": reading.read_at.isoformat(),
+        "seconds_ago": round(
+            max((utcnow() - reading.read_at).total_seconds(), 0.0), 1
+        ),
+    }
+    if previous is not None:
+        payload["previous"] = {
+            "value": finite_or_none(previous.value),
+            "quality": previous.quality.value,
+        }
+    return payload
+
+
+def _sse_frame(event: str, data: dict[str, Any]) -> str:
+    body = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return f"event: {event}\ndata: {body}\n\n"
+
+
 # --------------------------------------------------------------------------- #
 # 应用
 # --------------------------------------------------------------------------- #
@@ -249,6 +286,8 @@ def create_app(
     把服务暴露到局域网却完全不鉴权。
     """
     effective_bind = bind or runtime.settings.server.bind
+    #: 每个应用实例一个广播器；监听器在 lifespan 结束时移除。
+    broadcaster = ShadowBroadcaster(runtime.shadow)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -276,6 +315,7 @@ def create_app(
         try:
             yield
         finally:
+            broadcaster.close()
             for state in list(app.state.sessions.values()):
                 await state.session.aclose()
             app.state.sessions.clear()
@@ -426,7 +466,52 @@ def create_app(
             "sessions": len(app.state.sessions),
             "audit_degraded": runtime.audit.degraded,
             "halted": runtime.gateway.halted,
+            "policy": runtime.policy_summary(),
         }
+
+    @app.get("/api/devices")
+    async def devices() -> dict[str, Any]:
+        """只读点表：设备模型 + 每个点的原始定义。
+
+        这里只读档案（装载期已校验），不读总线、不写任何点；页面与现场核对
+        用的是同一份声明，避免"页面显示的范围"和"策略实际使用的范围"不一致。
+        """
+        items = []
+        for device in runtime.registry.all():
+            profile = device.profile
+            items.append(
+                {
+                    "id": device.id,
+                    "name": profile.name,
+                    "transport": profile.transport.describe(),
+                    "word_order": profile.word_order.value,
+                    "exclusive_write": profile.exclusive_write,
+                    "connected": device.connected,
+                    "mock": isinstance(device.transport, MockTransport),
+                    "points": [
+                        {
+                            "name": spec.name,
+                            "label": spec.label or spec.name,
+                            "kind": spec.kind.value,
+                            "address": spec.address,
+                            "dtype": spec.dtype.value,
+                            "register_count": spec.register_count,
+                            "scale": spec.scale,
+                            "offset": spec.offset,
+                            "unit": spec.unit,
+                            "writable": spec.effective_writable,
+                            "min": spec.min_value,
+                            "max": spec.max_value,
+                            "stale_after_s": spec.stale_after.total_seconds(),
+                            "min_interval_s": spec.min_interval.total_seconds(),
+                            "emergency_stop": spec.emergency_stop,
+                            "emergency_value": spec.emergency_value,
+                        }
+                        for spec in profile.points.values()
+                    ],
+                }
+            )
+        return {"devices": items}
 
     @app.get("/api/models")
     async def models() -> dict[str, Any]:
@@ -718,6 +803,66 @@ def create_app(
                 if poller is not None
                 else None
             ),
+        }
+
+    @app.get("/api/events")
+    async def events(request: Request) -> StreamingResponse:
+        """影子状态变更的 SSE 流（只读）。
+
+        帧格式：
+        - `event: hello`：连接建立；
+        - `event: snapshot`：连接时的全量读数（`readings` 数组）；
+        - `event: state`：单个点的值/质量变化；
+        - `: ping`：心跳（15s 无事件时），客户端可忽略。
+
+        鉴权与其它 `/api/*` 一致：浏览器用 `fetch` 带 Bearer 读流，
+        不用 `EventSource`（它无法设置 Authorization 头）。
+        慢客户端只丢最旧事件，不阻塞读写链路。
+        """
+
+        async def frames() -> AsyncIterator[str]:
+            # 先订阅、再取快照：这两步之间没有 await，事件循环插不进来。
+            # 反过来（先快照再订阅）会漏掉两步之间发生的变更。
+            changes = broadcaster.stream()
+            snapshot = runtime.shadow.snapshot(runtime.gateway.staleness)
+            yield _sse_frame("hello", {"ok": True})
+            yield _sse_frame(
+                "snapshot",
+                {"readings": [_reading_event(item) for item in snapshot.values()]},
+            )
+            async for change in changes:
+                if await request.is_disconnected():
+                    break
+                if change is None:
+                    yield ": ping\n\n"
+                else:
+                    yield _sse_frame(
+                        "state", _reading_event(change.current, change.previous)
+                    )
+
+        return StreamingResponse(
+            frames(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    # -- 策略热更新 -------------------------------------------------------- #
+
+    @app.post("/api/policy/reload")
+    async def reload_policy() -> dict[str, Any]:
+        """重读 `policy.yaml`，返回生效后的摘要。
+
+        契约：解析失败或引用不存在的设备/点 → 400，且**旧策略保持不变**；
+        成功时不重连设备、不动影子状态、不重置确认密钥。
+        """
+        try:
+            await runtime.reload_policy_async(actor="web:policy-reload")
+        except (PolicyConfigError, ProfileError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            **runtime.policy_summary(),
+            "audit_degraded": runtime.audit.degraded,
         }
 
     # -- 对话 -------------------------------------------------------------- #

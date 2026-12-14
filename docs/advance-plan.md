@@ -182,7 +182,8 @@ Day 5  验收记录、遗留项、回滚与运维交接
 ## 9. v2 backlog（明确不在本次）
 
 - 策略热更新（SIGHUP / 文件监听）。
-- `ShadowState` 变更监听器与 WebSocket 推送（D9）。
+- ~~`ShadowState` 变更监听器与 WebSocket 推送（D9）~~：变更监听器与 SSE 已于
+  第三版 C9 实现；WebSocket 仍未做。
 - 多主站仲裁或写入权协商。
 - OPC UA / MQTT / KNX 传输层。
 - 账号体系、多租户、远程暴露加固。
@@ -249,6 +250,23 @@ P0.1 解除条件：配置任一支持 tools 的 provider key（推荐 DeepSeek 
 
 模拟记录见 [`docs/field/p2-simulation.md`](field/p2-simulation.md)。模拟不能关闭 8h 真机、
 物理急停按钮与现场磁盘/权限相关的任务。
+
+### P1/P2 离线 TCP 演练（2026-12-14）
+
+新增两个离线工具，把 P1/P2 的**命令路径**在真实 Modbus TCP 上跑一遍：
+
+- `scripts/sim_device.py`：按 `config/devices/*.yaml` 起真实 pymodbus TCP 从站
+  （地址/dtype/scale/字序/初值来自档案），可注入 `--fail-writes`（写成功但值不变）
+  与 `--exception-code`（从站异常码）。
+- `scripts/field_rehearsal.py`：起模拟器、写临时配置、跑 `word_order_probe` →
+  `hardware_check --expect-raw/--write/--estop` → `soak`，证据落
+  [`docs/field/evidence/tcp-rehearsal.json`](field/evidence/tcp-rehearsal.json)。
+
+120s 演练结果：字序 `big` 与原始字 `0x404C 0xCCCD` 一致；写入 applied + 回读通过；
+急停 9 个回路；soak 60 次 applied、无 Task 泄漏、审计 60 条无坏行。
+
+这仍是离线演练：没有真实串口、总线干扰、PLC 并发与物理急停。P1.1–P1.6 与
+P2.1–P2.4 的现场部分保持未关闭。
 
 ### P3 离线准备（2026-12-08）
 
