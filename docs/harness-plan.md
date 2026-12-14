@@ -20,7 +20,7 @@
 | 6 | 审计失败：降级继续；`audit_ok=False` + Web 告警条 + CLI 非零退出；32MB 轮转留 10 份 |
 | 7 | 场景失败：尽力而为 + 如实报告；不回滚、不做 strict |
 | 8 | 二次确认：一次操作一个确认框；token 单次、单点、120s；确认前展示详情 |
-| 9 | 模型接入：第三方 OpenAI 兼容网关，协议级兼容 + 能力开关；离线回环测试通过，真模型冒烟待厂商 key（M4.6）；不自建网关 |
+| 9 | 模型接入：第三方 OpenAI 兼容网关，协议级兼容 + 能力开关；离线回环测试通过，真模型冒烟已通过（DeepSeek，2026-12-14，CLI + HTTP 两轮）；不自建网关 |
 | 10 | 模型切换：页面顶部 provider/model 下拉，切换即新开会话；CLI 对应 `--provider/--model` |
 | 11 | 账号：不做；默认只监听 127.0.0.1，非本机地址必须带 token |
 | 12 | 节奏：先搭框架、测试后置；一周内出可演示骨架 |
@@ -115,7 +115,7 @@
 | M3.2–M3.5 场景组装 / 部分失败 / 整批边界 / 回读不一致 | 关闭 | `tests/test_scene.py` 6 项 |
 | M4.1–M4.4 假模型 / 错误回灌 / 串行 / 上下文质量 | 关闭 | `tests/test_agent.py` 14 项 |
 | M4.5 确认回路 | 部分 | HTTP `/api/confirm` + token 单次/单点/120s 已实现；CLI 仍是 `set ... --confirm TOKEN` 重跑，**没有**交互式 y/n。见 `docs/completion-plan.md` P2.1 |
-| M4.6 真模型冒烟 | 未做 | 需要厂商 key，见 README「当前边界 · 还没有实现」 |
+| M4.6 真模型冒烟 | 关闭（真模型） | 2026-12-14 DeepSeek（`deepseek-chat`，OpenAI 兼容口）：CLI `chat` 两轮（开→关客厅灯、读电表电压/总功率）与 HTTP `/api/chat` 两轮（走廊灯开→关+读数）均完成写后回读；水泵 `relay_7` 命中 `CF-pump` 返回待确认，`/api/confirm` 回执 `applied` + `verified` + `audit_ok`，同一 token 重放 404。传输层仍是 Mock，真机未接 |
 | M5.5 HTTP 端点与鉴权 | 关闭 | `tests/test_server.py` 12 项（含 little 字序档案经 `/api/mock/seed` 写入后回读、echo 密钥元数据） |
 | M6.1 `word_order` | 关闭（离线） | 档案级 `big|little`；`tests/test_word_order.py` 7 项：float32/int32/uint32 往返、16 位不受影响、`Device` 读写传递、mock 初值预置、默认 big；另有 `tests/test_server.py` 的 `/api/mock/seed` 字序回归。编解码与调用点已覆盖，真机字序未核对 |
 | M6.2 地址基准核对（工具/文档部分） | 关闭（离线） | `address` 明确为 0-based 协议地址；`switchboard read --raw` 与 `hardware_check.py --expect-raw` / `--expect` 提供核对入口。现场已知寄存器核对未做 |
@@ -133,6 +133,11 @@
 - 审计：selftest 运行后 JSONL 文件条数随操作递增（含场景的 3 条）；路径不可写时写入仍 applied、`audit_ok=False`
 - Web：`serve` 启动后 `/`、`/api/state`、`/api/scenes/home`、`/api/estop`、
   `/api/mock/*`、`/api/audit` 全部通过；页面在 1440×1000 下三区完整可见
+- 真模型冒烟（2026-12-14，DeepSeek `deepseek-chat` 经 OpenAI 兼容口）：CLI `chat` 两轮
+  「开客厅灯 → 关灯 + 读电压/总功率」；HTTP `/api/chat` 两轮（同 session，走廊灯开 → 关 + 读数）。
+  审计新增两条 `actor=agent:session-*` 记录，`prev` 与 `final` 随真实写入翻转且 `verified:true`。
+  水泵 `relay_7` 触发 `CF-pump` 待确认，`/api/confirm` 回执 `applied`/`verified`/`audit_ok`，
+  同一 token 重放返回 404（单次性成立）
 
 ---
 
