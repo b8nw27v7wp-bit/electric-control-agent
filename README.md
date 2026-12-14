@@ -247,6 +247,23 @@ npm run build   # vue-tsc 类型检查 + Vite 构建到 src/switchboard/web/
 右侧实时分析栏的数据口径见
 [`docs/frontend-analytics-panel.md`](docs/frontend-analytics-panel.md)。
 
+### 模型设置界面
+
+顶栏「设置」可以改每个厂商的 `kind`、`base_url`、`model`、密钥、`max_tokens` /
+`temperature` / `timeout_s`，以及兼容开关：`supports_tools`、`supports_tool_choice`、
+`strict_tools`、`system_role`（`user` 表示 system 提示退化成 user 前缀）、
+`max_tokens_field`（部分网关只认 `max_completion_tokens`）、附加请求头。
+「测试连接」会先发一次最小请求并附带一个空工具，用来确认端点真的接受 `tools`；
+返回里给出耗时、回复与是否发送了 tools，失败也是 200 + `ok:false` 而不是接口报错。
+
+- 改动写进 `config/llm.local.yaml`，**只记录与 `llm.yaml` 不同的字段**；基线文件不被改写，
+  pyyaml 也就不会重排或丢掉里面的注释。该文件已 gitignore，可能含明文密钥：不要提交、不要外发。
+- 密钥取值顺序：`api_key_env` 指向的环境变量优先，其次本地文件里的值。界面只显示
+  「已设置/未设置 + 来源」，任何接口都不回显明文。
+- 保存即时生效，但只影响**之后新开**的会话；进行中的会话保持原厂商（会话中途不换模型）。
+- `llm.yaml` 里定义的 provider 不能从界面删除（删了重启又复活），要下线请改基线文件；
+  界面新增的 provider 可以删除，删到覆盖层为空时 `llm.local.yaml` 会自动消失。
+
 接真实硬件时，把 `config/devices/*.yaml` 里的 `transport` 段改成实际地址即可，
 Skill 层与 Agent 层完全不用动。
 
