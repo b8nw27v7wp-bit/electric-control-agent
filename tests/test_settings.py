@@ -257,6 +257,29 @@ def test_settings_create_then_delete_local_provider(client: TestClient) -> None:
 # --------------------------------------------------------------------------- #
 
 
+def test_saving_settings_drops_existing_sessions(client: TestClient) -> None:
+    """模型客户端是构造时固化的快照（含 key），配置一变旧会话必须丢弃。
+
+    否则界面上刚保存的新 key 对已开的会话无效，现象是「保存没生效」。
+    """
+    first = client.post("/api/chat", json={"message": "hi", "provider": "echo"})
+    assert first.status_code == 200, first.text
+    session_id = first.json()["session_id"]
+    assert client.get("/api/health").json()["sessions"] == 1
+
+    assert client.put("/api/settings/providers/fake", json={"model": "fake-new"}).status_code == 200
+
+    assert client.get("/api/health").json()["sessions"] == 0
+
+    # 拿旧 id 再发：后端按「没有这个会话」新建，不会复用旧客户端
+    again = client.post(
+        "/api/chat",
+        json={"message": "hi again", "provider": "echo", "session_id": session_id},
+    )
+    assert again.status_code == 200
+    assert again.json()["session_id"] != session_id
+
+
 def test_probe_echo_is_ok(client: TestClient) -> None:
     response = client.post("/api/settings/providers/echo/probe", json={})
 

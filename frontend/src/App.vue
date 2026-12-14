@@ -40,6 +40,7 @@ const {
   openMock,
   sendChat,
   newSession,
+  dropSession,
   emergencyStop,
   resume,
   updateToken,
@@ -61,6 +62,12 @@ const {
 } = useTelemetry(devices)
 
 const settingsOpen = ref(false)
+
+/** 设置保存后：顶栏下拉跟上新配置，并让当前会话失效（后端已丢弃它）。 */
+function onSettingsChanged(): void {
+  void reloadModels()
+  dropSession()
+}
 
 onMounted(() => {
   void start()
@@ -130,7 +137,7 @@ onBeforeUnmount(stop)
   <SettingsDialog
     v-if="settingsOpen"
     @close="settingsOpen = false"
-    @changed="reloadModels"
+    @changed="onSettingsChanged"
     @toast="showToast"
   />
 

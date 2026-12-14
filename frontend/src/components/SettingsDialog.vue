@@ -138,7 +138,7 @@ async function onSave(provider: ProviderSettings): Promise<void> {
     )
     clearKey[provider.name] = false
     emit('changed')
-    emit('toast', `${provider.name} 已保存`)
+    emit('toast', `${provider.name} 已保存，下一条消息按新配置新开会话`)
   }
 }
 

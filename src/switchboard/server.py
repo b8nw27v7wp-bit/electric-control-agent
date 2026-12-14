@@ -366,6 +366,21 @@ def create_app(
             oldest = app.state.sessions.pop(victim_id)
             await oldest.session.aclose()
 
+    async def _drop_sessions(reason: str) -> None:
+        """配置变更后丢弃全部会话。
+
+        每个会话的模型客户端是构造时固化的快照（key、base_url、能力开关都在里面）。
+        不丢弃的话，界面上刚保存的新 key 对已开的会话无效，用户看到的现象是「保存没生效」。
+        「会话中途不换厂商」本来就要求配置变化后新开会话，这里就是那条规则的执行点。
+        """
+        dropped = len(app.state.sessions)
+        if not dropped:
+            return
+        for state in list(app.state.sessions.values()):
+            await state.session.aclose()
+        app.state.sessions.clear()
+        logger.info("配置变更（%s）：已丢弃 %d 个会话，下一条消息按新配置新开", reason, dropped)
+
     async def new_session(provider: str | None, model: str | None) -> SessionState:
         # 每次都读 app.state：设置界面保存后会把新配置挂在这里，热生效。
         # 已存在的会话不重建（会话中途不换厂商），只影响之后新开的会话。
@@ -497,6 +512,7 @@ def create_app(
         except (SettingsError, SecretStoreError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         app.state.llm_config = updated
+        await _drop_sessions(f"provider:{name}")
         origins = list_provider_origins(runtime.config_dir)
         return {
             "ok": True,
@@ -511,6 +527,7 @@ def create_app(
         except (SettingsError, SecretStoreError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         app.state.llm_config = updated
+        await _drop_sessions(f"delete:{name}")
         return {"ok": True, "default": updated.default}
 
     @app.put("/api/settings/default")
@@ -520,6 +537,7 @@ def create_app(
         except (SettingsError, SecretStoreError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         app.state.llm_config = updated
+        await _drop_sessions(f"default:{body.name}")
         return {"ok": True, "default": updated.default}
 
     @app.post("/api/settings/providers/{name}/probe")

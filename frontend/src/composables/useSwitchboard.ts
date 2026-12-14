@@ -211,6 +211,11 @@ export function useSwitchboard() {
     showToast('下一条消息会创建新会话')
   }
 
+  /** 配置变更后丢弃当前会话 id，但保留消息记录（只是展示，不再有上下文）。 */
+  function dropSession(): void {
+    sessionId.value = null
+  }
+
   async function emergencyStop(): Promise<void> {
     try {
       const result = await api<EstopResponse>('/api/estop', { method: 'POST' })
@@ -312,6 +317,7 @@ export function useSwitchboard() {
     openMock,
     sendChat,
     newSession,
+    dropSession,
     emergencyStop,
     resume,
     updateToken,
