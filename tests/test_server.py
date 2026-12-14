@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,19 @@ def test_health(client: TestClient) -> None:
 
     assert body["ok"] is True
     assert body["audit_degraded"] is False
+
+
+def test_vite_index_and_assets_are_served(client: TestClient) -> None:
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert '<div id="app"></div>' in response.text
+    assets = re.findall(r'(?:src|href)="(/static/assets/[^"]+)"', response.text)
+    assert len(assets) == 2, "Vite 入口应引用一份 JS 和一份 CSS"
+    for path in assets:
+        asset = client.get(path)
+        assert asset.status_code == 200, path
+        assert asset.content, path
 
 
 def test_state_lists_devices_with_quality(client: TestClient) -> None:
@@ -325,11 +339,13 @@ def test_sessions_are_capped() -> None:
 
 def test_web_ui_can_send_bearer_token() -> None:
     """非本机监听时页面必须能带 Authorization，否则整个 UI 都是 401。"""
-    web = Path(__file__).resolve().parent.parent / "src" / "switchboard" / "web"
+    root = Path(__file__).resolve().parent.parent
 
-    html = (web / "index.html").read_text(encoding="utf-8")
-    script = (web / "app.js").read_text(encoding="utf-8")
+    top_bar = (root / "frontend" / "src" / "components" / "TopBar.vue").read_text(
+        encoding="utf-8"
+    )
+    api_client = (root / "frontend" / "src" / "api.ts").read_text(encoding="utf-8")
 
-    assert 'id="token"' in html
-    assert "Authorization" in script
-    assert "Bearer" in script
+    assert 'id="token"' in top_bar
+    assert "Authorization" in api_client
+    assert "Bearer" in api_client

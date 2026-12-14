@@ -1,0 +1,129 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted } from 'vue'
+import AnalyticsSidebar from './components/AnalyticsSidebar.vue'
+import AuditPanel from './components/AuditPanel.vue'
+import ChatPanel from './components/ChatPanel.vue'
+import ConfirmDialog from './components/ConfirmDialog.vue'
+import MockDialog from './components/MockDialog.vue'
+import TopBar from './components/TopBar.vue'
+import { useSwitchboard } from './composables/useSwitchboard'
+import { useTelemetry } from './composables/useTelemetry'
+
+const {
+  provider,
+  modelLabel,
+  providers,
+  scenes,
+  devices,
+  poller,
+  auditRecords,
+  auditEmpty,
+  auditInfo,
+  messages,
+  emptyMessage,
+  pending,
+  confirmVisible,
+  mockDevice,
+  halted,
+  bannerText,
+  connectionText,
+  connectionState,
+  token,
+  toast,
+  selectProvider,
+  refreshState,
+  runScene,
+  confirmPending,
+  closeModals,
+  openMock,
+  sendChat,
+  newSession,
+  emergencyStop,
+  resume,
+  updateToken,
+  showToast,
+  start,
+  stop,
+} = useSwitchboard()
+
+const {
+  samples: telemetrySamples,
+  powerSeries,
+  energySeries,
+  voltageSeries,
+  currentSeries,
+  latest: latestTelemetry,
+  peak: peakPower,
+  energyKwh,
+  hasPower,
+} = useTelemetry(devices)
+
+onMounted(() => {
+  void start()
+})
+onBeforeUnmount(stop)
+</script>
+
+<template>
+  <TopBar
+    :providers="providers"
+    :provider="provider"
+    :model-label="modelLabel"
+    :token="token"
+    :connection-text="connectionText"
+    :connection-state="connectionState"
+    :halted="halted"
+    @select-provider="selectProvider"
+    @update-token="updateToken"
+    @estop="emergencyStop"
+    @resume="resume"
+  />
+
+  <div id="banner" class="banner" :class="{ hidden: !bannerText }">{{ bannerText }}</div>
+
+  <main class="layout">
+    <div class="main-column">
+      <ChatPanel
+        :messages="messages"
+        :empty-message="emptyMessage"
+        :scenes="scenes"
+        @send="sendChat"
+        @new-session="newSession"
+        @run-scene="runScene"
+      />
+      <AuditPanel :records="auditRecords" :empty="auditEmpty" :info="auditInfo" />
+    </div>
+    <AnalyticsSidebar
+      :devices="devices"
+      :poller="poller"
+      :samples="telemetrySamples"
+      :power-series="powerSeries"
+      :energy-series="energySeries"
+      :voltage-series="voltageSeries"
+      :current-series="currentSeries"
+      :latest-power="latestTelemetry?.powerKw ?? null"
+      :peak="peakPower"
+      :energy-kwh="energyKwh"
+      :has-power="hasPower"
+      @open-mock="openMock"
+    />
+  </main>
+
+  <ConfirmDialog
+    v-if="confirmVisible"
+    :pending="pending"
+    @confirm="confirmPending"
+    @cancel="closeModals"
+  />
+  <MockDialog
+    v-if="mockDevice && !confirmVisible"
+    :device="mockDevice"
+    @close="closeModals"
+    @refresh="refreshState"
+    @toast="showToast"
+  />
+
+  <div id="toast" class="toast" :class="{ bad: toast.bad, hidden: !toast.visible }">
+    {{ toast.text }}
+  </div>
+</template>

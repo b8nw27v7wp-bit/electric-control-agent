@@ -1,81 +1,13 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>switchboard · 电控智能体</title>
-  <link rel="stylesheet" href="/static/style.css?v=20261208">
-</head>
-<body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="mark"></span>
-      <h1>switchboard</h1>
-      <span class="sub">电控智能体 harness</span>
-    </div>
-    <div class="controls">
-      <label class="field">
-        <span>模型</span>
-        <select id="provider"></select>
-      </label>
-      <span id="model-name" class="muted"></span>
-      <label class="field">
-        <span>Token</span>
-        <input id="token" type="password" placeholder="本机无需" autocomplete="off">
-      </label>
-      <span id="conn" class="chip chip-idle">连接中</span>
-      <button id="resume" class="ghost hidden" title="现场确认安全后恢复普通写入">复位</button>
-      <button id="estop" class="estop" title="断开全部可写输出">急停</button>
-    </div>
-  </header>
-
-  <div id="banner" class="banner hidden"></div>
-
-  <main class="layout">
-    <section class="panel">
-      <div class="panel-head">
-        <h2>对话</h2>
-        <button id="new-session" class="ghost">新会话</button>
-      </div>
-      <div id="messages" class="messages">
-        <div class="empty">输入一句话，或点下面的场景按钮。</div>
-      </div>
-      <div id="scenes" class="scenes"></div>
-      <form id="chat-form" class="composer">
-        <input id="chat-input" autocomplete="off" placeholder="例如：把客厅灯打开 / 主灯调到 60%">
-        <button type="submit">发送</button>
-      </form>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head">
-        <h2>设备状态</h2>
-        <span id="poll-info" class="muted"></span>
-      </div>
-      <div id="devices" class="devices"></div>
-    </section>
-  </main>
-
-  <section class="panel audit-panel">
-    <div class="panel-head">
-      <h2>审计</h2>
-      <span id="audit-info" class="muted"></span>
-    </div>
-    <div id="audit" class="audit-list"></div>
-  </section>
-
-  <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-card">
-      <h3 id="modal-title">确认操作</h3>
-      <div id="modal-body"></div>
-      <div class="modal-actions">
-        <button id="modal-cancel" class="ghost">取消</button>
-        <button id="modal-ok">确认执行</button>
-      </div>
-    </div>
-  </div>
-
-  <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=20261209"></script>
-</body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>switchboard · 电控智能体</title>
+    <script type="module" crossorigin src="/static/assets/index-wUwt3Rdk.js"></script>
+    <link rel="stylesheet" crossorigin href="/static/assets/index-BG9_CBl5.css">
+  </head>
+  <body>
+    <div id="app"></div>
+  </body>
 </html>
