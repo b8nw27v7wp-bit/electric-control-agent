@@ -400,10 +400,10 @@ zip；运维步骤见 [`docs/ops-runbook.md`](docs/ops-runbook.md)，交付评�
 
 `switchboard selftest` 覆盖 9 个环节：初始读取、写后回读、越界拒绝、
 跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性与审计未降级——当前 9/9 通过；
-`tests/` 319 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
+`tests/` 333 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
 非独占告警用例、`hardware_check.py` / `word_order_probe.py` / `soak.py` /
-`archive_release.py` 的交付工具回归），
-`scripts/check.py --full` 一条命令跑完 pytest → ruff → mypy → selftest。
+`archive_release.py` 的交付工具回归、问答库语料一致性 14 项），
+`scripts/check.py --full` 一条命令跑完 pytest → ruff → mypy → qa 语料 → selftest。
 
 Modbus TCP 已用进程内 pymodbus 从站做过回环验证：连接、写入、回读校验走通；
 量程拒绝与变位频率拒绝由策略层测试覆盖（与传输层无关）。`tests/test_p1_simulation.py`
