@@ -65,6 +65,7 @@ class AnthropicLLM:
         effort: str = DEFAULT_EFFORT,
         max_tokens: int = DEFAULT_MAX_TOKENS,
         timeout_s: float = 60.0,
+        api_key: str | None = None,
         client: Any | None = None,
     ) -> None:
         try:
@@ -78,7 +79,12 @@ class AnthropicLLM:
         self.effort = effort
         self.max_tokens = max_tokens
         self._timeout_s = timeout_s
-        self._client = client or anthropic.AsyncAnthropic(timeout=timeout_s)
+        self._client = client or anthropic.AsyncAnthropic(
+            # 传进来的是 resolve_api_key() 的结果（环境变量优先、本地覆盖兜底）；
+            # None 时交给 SDK 自己读 ANTHROPIC_API_KEY
+            api_key=api_key or None,
+            timeout=timeout_s,
+        )
 
     async def complete(
         self,

@@ -36,6 +36,7 @@ def _build_one(spec: ProviderConfig, model: str, api_key: str | None) -> LLMClie
             effort=spec.effort,
             max_tokens=spec.max_tokens,
             timeout_s=spec.timeout_s,
+            api_key=api_key,
         )
     if spec.kind == "openai_compat":
         return OpenAICompatLLM(
