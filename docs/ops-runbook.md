@@ -41,16 +41,20 @@ npm run build
 
 ### 模型密钥与设置界面
 
-部署机推荐用环境变量管密钥：在 `switchboard serve` 的进程环境里设置
-`DEEPSEEK_API_KEY`、`DASHSCOPE_API_KEY` 等（变量名由 `llm.yaml` 的 `api_key_env` 决定）。
-有环境变量时，设置界面只显示来源为「环境变量」，本地文件里的值不生效，也不会覆盖它。
+密钥三种来源，优先级从高到低：
 
-没有环境变量时可在页面「设置」里填：值写进 `config/llm.local.yaml`（已 gitignore，
-明文、仅本机）。该文件只保存与 `llm.yaml` 不同的字段；删掉它等于回到基线配置。
-界面不回显已存的密钥——换 key 直接填新的，「清除本地密钥」勾上保存即删除。
+1. **环境变量**（部署机推荐）：`llm.yaml` 里 `api_key_env` 指向的变量，如 `DEEPSEEK_API_KEY`。
+   设置界面只显示「环境变量」，本地值不生效。
+2. **系统凭据库**：页面「设置」里填的 key。Windows 凭据管理器里条目为 service=`switchboard`、
+   account=`llm:<provider>`；`cmdkey /list | findstr switchboard` 能看到条目（不含密码）。
+   macOS/Linux 分别落钥匙串与 SecretService。
+3. **本地文件**（降级）：没装 `keyring` 时才写 `config/llm.local.yaml` 的 `api_key`，明文且已 gitignore。
 
-排查顺序：先点「测试连接」，它会给出发往 `base_url` 的最小请求结果（成功含耗时与
-tools 是否被接受）；再确认 `model` 名与网关实际支持的模型一致；最后才怀疑网络/代理。
+装了 `keyring` 但 key 仍在文件里时，重启 `switchboard serve`：启动会把明文迁进凭据库并删除文件里的明文
+（日志会提示迁移了哪些 provider）。界面「清除已存密钥」删除凭据库条目；删除 provider 也会一并清理。
+
+排查顺序：先点「测试连接」，它给出发往 `base_url` 的最小请求结果（成功含耗时与 tools 是否被接受）；
+再确认 `model` 名与网关实际支持的模型一致；最后才怀疑网络/代理。
 接口错误只带状态码与响应片段，不含密钥，可以整段贴出来排查。
 
 ## 2. 配置目录
