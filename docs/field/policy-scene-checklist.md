@@ -60,8 +60,8 @@ switchboard set relay_board_1 relay_7 on --config config
 - 现场第一次执行场景前，先做只读核对；执行后逐点回读确认状态。
 
 ```powershell
-# CLI 触发场景（也可以从 Web 页面点按钮）
-switchboard chat --offline --config config
+# CLI 触发场景（也可以从 Web 页面点按钮；需要真实厂商 key）
+switchboard chat --config config
 # 输入：回家
 ```
 

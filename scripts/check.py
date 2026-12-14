@@ -41,6 +41,8 @@ def main(argv: list[str]) -> int:
         ("pytest", [sys.executable, "-m", "pytest", "-q", *extra_pytest]),
         ("ruff", [sys.executable, "-m", "ruff", "check", "src", "tests", "scripts"]),
         ("mypy", [sys.executable, "-m", "mypy", "src/switchboard"]),
+        # 问答库语料与配置的一致性（不调用模型、不连设备）
+        ("qa-corpus", [sys.executable, "scripts/qa_suite.py", "--dry-run"]),
     ]
     if full:
         steps.append(("selftest", [sys.executable, "-m", "switchboard.cli", "selftest"]))

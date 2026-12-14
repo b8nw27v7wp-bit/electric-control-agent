@@ -114,9 +114,14 @@ switchboard/
 │   ├── v1-delivery-review.md       # 对照 v1 完成定义的交付评审
 │   ├── acceptance-record-template.md
 │   ├── field/                      # 现场接入包、模拟演练与证据
+│   ├── qa-suite.md                 # 模拟问答库：真实模型 × Mock 设备的对话回归
 │   ├── device-profile-spec.md      # 设备档案 YAML 规格
 │   ├── skill-spec.md               # Skill 契约与风险分级
 │   └── policy-spec.md              # 策略规则类型与判定顺序
+├── qa/
+│   └── library.yaml                # 模拟问答库：真实模型 × Mock 设备的回归语料
+├── scripts/
+│   ├── qa_suite.py                 # 问答库跑分器（--dry-run 只校验语料）
 ├── src/switchboard/
 │   ├── models.py                   # 全部核心 pydantic 模型
 │   ├── errors.py
@@ -190,6 +195,9 @@ switchboard audit --file audit/audit.jsonl --since 2026-12-08T00:00:00Z --json
 switchboard audit --file audit/audit.jsonl --export audit/export.jsonl
 switchboard set relay_board_1 relay_3 on --risk high   # 触发二次确认规则
 switchboard models                  # 查看已配置的模型提供方
+switchboard chat                    # 用默认 provider 对话（需要真实厂商 key）
+python scripts/qa_suite.py --dry-run        # 校验模拟问答库语料，不联网
+python scripts/qa_suite.py --json qa/report.json   # 真实模型跑一遍电控问答库
 switchboard serve                   # Web 界面，默认 http://127.0.0.1:8080/
 ```
 
