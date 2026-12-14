@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import logging
 import os
 import time
 from collections.abc import AsyncIterator
@@ -31,7 +32,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from switchboard.agent.factory import build_llm, build_one
 from switchboard.agent.session import AgentSession
 from switchboard.config import Runtime
-from switchboard.errors import LLMError, ProfileError, SettingsError, SignalError
+from switchboard.errors import (
+    LLMError,
+    ProfileError,
+    SecretStoreError,
+    SettingsError,
+    SignalError,
+)
 from switchboard.models import (
     PendingConfirmation,
     PointValue,
@@ -44,7 +51,9 @@ from switchboard.settings import (
     delete_provider,
     key_source,
     list_provider_origins,
+    load_llm_config,
     local_settings_path,
+    migrate_plaintext_keys,
     resolve_api_key,
     save_default,
     save_provider,
@@ -54,6 +63,8 @@ from switchboard.skills.builtin.scene import SetSceneArgs
 from switchboard.transport.mock import MockTransport
 
 WEB_DIR = Path(__file__).parent / "web"
+
+logger = logging.getLogger(__name__)
 
 #: 同时保留的会话上限。超出的按插入顺序淘汰，并关闭其模型客户端。
 MAX_SESSIONS = 32
@@ -247,6 +258,20 @@ def create_app(
                 f"bind={effective_bind} 不是本机地址，"
                 f"必须设置环境变量 {server.token_env}"
             )
+
+        # 早期版本把明文 key 写在 llm.local.yaml；凭据库可用后迁走它。
+        try:
+            moved = migrate_plaintext_keys(runtime.config_dir)
+        except SecretStoreError as exc:  # 迁移失败不拦启动，但要说出来
+            logger.warning("明文密钥迁移到系统凭据库失败：%s", exc)
+            moved = []
+        if moved:
+            logger.warning(
+                "已把 %s 的明文密钥迁入系统凭据库，并删除 llm.local.yaml 中的明文",
+                "、".join(moved),
+            )
+            app.state.llm_config = load_llm_config(runtime.config_dir)
+
         await runtime.start()
         try:
             yield
@@ -469,7 +494,7 @@ def create_app(
             updated = save_provider(
                 runtime.config_dir, name, body.patch_fields(), api_key=api_key
             )
-        except SettingsError as exc:
+        except (SettingsError, SecretStoreError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         app.state.llm_config = updated
         origins = list_provider_origins(runtime.config_dir)
@@ -483,7 +508,7 @@ def create_app(
     async def settings_delete_provider(name: str) -> dict[str, Any]:
         try:
             updated = delete_provider(runtime.config_dir, name)
-        except SettingsError as exc:
+        except (SettingsError, SecretStoreError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         app.state.llm_config = updated
         return {"ok": True, "default": updated.default}
@@ -492,7 +517,7 @@ def create_app(
     async def settings_default(body: DefaultProviderRequest) -> dict[str, Any]:
         try:
             updated = save_default(runtime.config_dir, body.name)
-        except SettingsError as exc:
+        except (SettingsError, SecretStoreError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         app.state.llm_config = updated
         return {"ok": True, "default": updated.default}

@@ -46,7 +46,7 @@ from switchboard.policy.audit import (
     read_audit_log,
     read_jsonl,
 )
-from switchboard.settings import load_llm_config, load_runtime_settings
+from switchboard.settings import key_source, load_llm_config, load_runtime_settings
 from switchboard.skills.base import SkillContext
 from switchboard.skills.builtin.scene import SetSceneArgs, SetSceneSkill
 
@@ -597,10 +597,14 @@ async def _models(args: argparse.Namespace) -> int:
         spec = config.providers[name]
         if spec.kind == "echo":
             key_state = "无需 key"
-        elif os.environ.get(spec.api_key_env):
-            key_state = "已设置"
         else:
-            key_state = f"未设置 {spec.api_key_env}"
+            source = key_source(config, name)
+            key_state = {
+                "env": f"环境变量 {spec.api_key_env}",
+                "keyring": "系统凭据库",
+                "file": "本地文件（明文，装 keyring 可升级）",
+                "none": f"未设置 {spec.api_key_env}",
+            }[source]
         location = spec.base_url or "-"
         print(
             f"{name:<{width}}  {spec.kind:<14}  {spec.model:<20}  "

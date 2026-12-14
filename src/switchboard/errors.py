@@ -29,6 +29,14 @@ class SettingsError(SwitchboardError):
     """`llm.yaml` / `runtime.yaml` 等运行时配置非法。装载期就该失败。"""
 
 
+class SecretStoreError(SwitchboardError):
+    """系统凭据库操作失败（写入/删除）。
+
+    不做静默降级：用户要求存进凭据库时，偷偷改成明文写盘是最坏的结果。
+    读失败不走这个异常——读不到按「未设置」处理并记 warning。
+    """
+
+
 class LLMError(SwitchboardError):
     """模型调用失败：缺 key、HTTP 错误、响应形状不符。
 

@@ -81,11 +81,12 @@ def test_overlay_merges_fields_and_keeps_base(cfg: Path) -> None:
     assert config.api_keys["fake"] == "sk-local-1"
 
 
-def test_local_key_used_when_env_missing(cfg: Path) -> None:
+def test_file_key_used_when_no_keyring(cfg: Path) -> None:
+    """降级路径：没有系统凭据库时，key 存在本地文件里并可用。"""
     save_provider(cfg, "fake", {}, api_key="sk-local-2")
     config = load_llm_config(cfg)
 
-    assert key_source(config, "fake") == "local"
+    assert key_source(config, "fake") == "file"
     assert resolve_api_key(config, "fake") == "sk-local-2"
 
 
@@ -125,7 +126,9 @@ def test_base_yaml_is_never_rewritten(cfg: Path) -> None:
 
     assert (cfg / "llm.yaml").read_text(encoding="utf-8") == before
     written = (cfg / LOCAL_FILE).read_text(encoding="utf-8")
-    assert "环境变量优先" in written  # 文件头就把优先级写在最显眼处
+    # 文件头必须把「别提交」和密钥优先级说清楚
+    assert "请勿提交到版本库" in written
+    assert "系统凭据库" in written
 
 
 def test_unknown_patch_field_is_rejected(cfg: Path) -> None:
@@ -206,7 +209,7 @@ def test_settings_never_returns_key(client: TestClient, cfg: Path) -> None:
 
     item = next(p for p in response.json()["providers"] if p["name"] == "fake")
     assert item["key_set"] is True
-    assert item["key_source"] == "local"
+    assert item["key_source"] == "file"  # 测试环境无凭据库 → 降级到本地文件
     assert item["model"] == "fake-2"
     assert item["removable"] is False  # 基线定义的 provider 不能从界面删
 

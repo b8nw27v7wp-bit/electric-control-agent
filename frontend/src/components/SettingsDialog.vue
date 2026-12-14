@@ -34,14 +34,16 @@ function form(name: string): ProviderFormState {
 function keyLabel(provider: ProviderSettings): string {
   if (provider.kind === 'echo') return '无需密钥'
   if (provider.key_source === 'env') return `环境变量 ${provider.api_key_env}`
-  if (provider.key_source === 'local') return '本地文件已存'
+  if (provider.key_source === 'keyring') return '系统凭据库'
+  if (provider.key_source === 'file') return '本地文件（明文）'
   return '未设置'
 }
 
 function keyPlaceholder(provider: ProviderSettings): string {
-  if (provider.key_source === 'env') return `已由环境变量提供，留空即不覆盖`
-  if (provider.key_source === 'local') return '已保存；留空表示不修改'
-  return '粘贴 API Key（只写入本地覆盖文件）'
+  if (provider.key_source === 'env') return '已由环境变量提供，留空即不覆盖'
+  if (provider.key_source === 'keyring') return '已存入系统凭据库；留空表示不修改'
+  if (provider.key_source === 'file') return '已存在本地文件；留空表示不修改'
+  return '粘贴 API Key（存入系统凭据库）'
 }
 
 function toggle(name: string): void {
@@ -161,8 +163,9 @@ function probeOf(name: string) {
         <div>
           <h3>模型设置</h3>
           <p class="settings-note">
-            API Key 只写入本地覆盖文件 <code>{{ settings.localFile.value || 'config/llm.local.yaml' }}</code>，
-            不进版本库、不回显；同名环境变量优先。改完即生效，只影响之后新开的会话。
+            API Key 存入系统凭据库（Windows 凭据管理器 / macOS 钥匙串 / Linux SecretService），
+            不进版本库、不回显；同名环境变量优先。凭据库不可用时才降级到本地文件
+            <code>config/llm.local.yaml</code>（已 gitignore，明文）。改完即生效，只影响之后新开的会话。
           </p>
         </div>
         <button class="ghost" @click="emit('close')">关闭</button>
@@ -286,8 +289,11 @@ function probeOf(name: string) {
                 {{ settings.probing.value === item.name ? '测试中…' : '测试连接' }}
               </button>
               <button :disabled="settings.busy.value === item.name" @click="onSave(item)">保存</button>
-              <label v-if="item.key_source === 'local'" class="settings-inline">
-                <input v-model="clearKey[item.name]" type="checkbox" />清除本地密钥
+              <label
+                v-if="item.key_source === 'keyring' || item.key_source === 'file'"
+                class="settings-inline"
+              >
+                <input v-model="clearKey[item.name]" type="checkbox" />清除已存密钥
               </label>
               <button v-if="item.removable" class="ghost settings-danger" @click="onDelete(item)">
                 删除

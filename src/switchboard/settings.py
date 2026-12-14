@@ -24,6 +24,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from switchboard.errors import SettingsError
+from switchboard.secrets import secret_store
 
 LLM_FILENAME = "llm.yaml"
 #: 设置界面生成的本地覆盖层（含可选明文 key）。不进版本库。
@@ -294,7 +295,7 @@ def load_llm_config(config_dir: str | Path) -> LLMConfig:
 
 
 def resolve_api_key(config: LLMConfig, name: str) -> str | None:
-    """取实际生效的密钥：环境变量优先，其次本地覆盖层。
+    """取实际生效的密钥：环境变量 → 系统凭据库 → 本地文件里的明文（降级）。
 
     返回值**只**用于发请求，不要放进 API 响应、日志或异常文本。
     """
@@ -304,25 +305,34 @@ def resolve_api_key(config: LLMConfig, name: str) -> str | None:
     env_key = os.environ.get(spec.api_key_env, "").strip()
     if env_key:
         return env_key
+    stored = secret_store().get(name)
+    if stored:
+        return stored
     return config.api_keys.get(name) or None
 
 
-def key_source(config: LLMConfig, name: str) -> Literal["env", "local", "none"]:
-    """密钥来源，供设置界面显示「已设置」而不回显明文。"""
+def key_source(config: LLMConfig, name: str) -> Literal["env", "keyring", "file", "none"]:
+    """密钥来源，供设置界面显示「已设置」而不回显明文。
+
+    `file` 是降级状态：系统凭据库不可用时，key 只能躺在 `llm.local.yaml` 里。
+    """
     spec = config.providers[name]
     if spec.kind == "echo":
         return "none"
     if os.environ.get(spec.api_key_env, "").strip():
         return "env"
+    if secret_store().get(name):
+        return "keyring"
     if config.api_keys.get(name):
-        return "local"
+        return "file"
     return "none"
 
 
 def _dump_local(local: dict[str, Any]) -> str:
     header = (
         "# switchboard 本地模型覆盖 —— 设置界面生成，请勿提交到版本库。\n"
-        "# 环境变量优先：设置了 provider 的 api_key_env，这里的 api_key 不生效。\n"
+        "# 这里只放与 llm.yaml 不同的非密字段；密钥优先存系统凭据库，\n"
+        "# 仅当凭据库不可用时才降级为这里的 api_key 明文（此时同名的环境变量仍然优先）。\n"
     )
     body = yaml.safe_dump(local, allow_unicode=True, sort_keys=False, default_flow_style=False)
     return header + body
@@ -406,13 +416,57 @@ def save_provider(
     overlay: dict[str, Any] = dict(providers.get(name) or {})
     overlay.update(patch)
     if api_key is not None:
-        if api_key.strip():
-            overlay["api_key"] = api_key.strip()
+        value = api_key.strip()
+        if secret_store().kind == "keyring":
+            # 凭据库可用时明文绝不落文件：写库成功才把文件里的旧明文字段删掉
+            if value:
+                secret_store().set(name, value)
+            else:
+                secret_store().delete(name)
+            overlay.pop("api_key", None)
+        elif value:
+            overlay["api_key"] = value
         else:
             overlay.pop("api_key", None)
     providers[name] = overlay
-    local["providers"] = providers
+    # 只改了密钥时覆盖项会是空壳（`providers.deepseek: {}`），没意义，清掉
+    if not overlay:
+        providers.pop(name, None)
+    if providers:
+        local["providers"] = providers
+    else:
+        local.pop("providers", None)
     return _commit_local(config_dir, local)
+
+
+def migrate_plaintext_keys(config_dir: str | Path) -> list[str]:
+    """把 `llm.local.yaml` 里的明文密钥迁进系统凭据库并删除明文字段。
+
+    这是给「先用了降级存法、后来装上 keyring」的场景准备的；凭据库不可用时
+    什么都不做（返回空列表），明文保持原样，界面会继续标 `file`。
+    返回迁移过的 provider 名，供启动日志说明发生了什么。
+    """
+    store = secret_store()
+    if store.kind != "keyring":
+        return []
+
+    local = _read_local_raw(config_dir)
+    providers = local.get("providers") or {}
+    if not isinstance(providers, dict):
+        return []
+
+    moved: list[str] = []
+    for provider_name, overlay in providers.items():
+        if not isinstance(overlay, dict):
+            continue
+        value = overlay.get("api_key")
+        if isinstance(value, str) and value.strip():
+            store.set(provider_name, value.strip())
+            overlay.pop("api_key", None)
+            moved.append(provider_name)
+    if moved:
+        _commit_local(config_dir, local)
+    return moved
 
 
 def delete_provider(config_dir: str | Path, name: str) -> LLMConfig:
@@ -440,6 +494,9 @@ def delete_provider(config_dir: str | Path, name: str) -> LLMConfig:
         local.pop("providers", None)
     if local.get("default") == name:
         local.pop("default", None)
+    # 顺手清掉凭据库里的条目，避免删除后密钥继续留在系统里
+    if secret_store().kind == "keyring":
+        secret_store().delete(name)
     return _commit_local(config_dir, local)
 
 

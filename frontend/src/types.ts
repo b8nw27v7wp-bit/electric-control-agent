@@ -15,7 +15,8 @@ export interface ModelsResponse {
 }
 
 export type ProviderKind = 'echo' | 'openai_compat' | 'anthropic'
-export type KeySource = 'env' | 'local' | 'none'
+/** env＝环境变量；keyring＝系统凭据库；file＝降级到本地明文文件；none＝未设置。 */
+export type KeySource = 'env' | 'keyring' | 'file' | 'none'
 
 /** 设置界面里的一个 provider（GET /api/settings/providers 的单项）。 */
 export interface ProviderSettings {
