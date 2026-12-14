@@ -1,10 +1,5 @@
 <script setup lang="ts">
-import type { Provider } from '../types'
-
 defineProps<{
-  providers: Provider[]
-  provider: string | null
-  modelLabel: string
   token: string
   connectionText: string
   connectionState: 'idle' | 'ok' | 'bad'
@@ -12,16 +7,11 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{
-  selectProvider: [name: string]
   updateToken: [value: string]
   openSettings: []
   estop: []
   resume: []
 }>()
-
-function selectProvider(event: Event): void {
-  emit('selectProvider', (event.target as HTMLSelectElement).value)
-}
 
 function updateToken(event: Event): void {
   emit('updateToken', (event.target as HTMLInputElement).value)
@@ -33,18 +23,8 @@ function updateToken(event: Event): void {
     <div class="brand">
       <span class="mark"></span>
       <h1>switchboard</h1>
-      <span class="sub">电控智能体 harness</span>
     </div>
     <div class="controls">
-      <label class="field">
-        <span>模型</span>
-        <select id="provider" :value="provider" @change="selectProvider">
-          <option v-for="item in providers" :key="item.name" :value="item.name">
-            {{ item.name }}
-          </option>
-        </select>
-      </label>
-      <span id="model-name" class="muted">{{ modelLabel }}</span>
       <label class="field">
         <span>Token</span>
         <input

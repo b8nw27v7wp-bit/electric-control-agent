@@ -77,14 +77,10 @@ onBeforeUnmount(stop)
 
 <template>
   <TopBar
-    :providers="providers"
-    :provider="provider"
-    :model-label="modelLabel"
     :token="token"
     :connection-text="connectionText"
     :connection-state="connectionState"
     :halted="halted"
-    @select-provider="selectProvider"
     @update-token="updateToken"
     @open-settings="settingsOpen = true"
     @estop="emergencyStop"
@@ -99,9 +95,13 @@ onBeforeUnmount(stop)
         :messages="messages"
         :empty-message="emptyMessage"
         :scenes="scenes"
+        :providers="providers"
+        :provider="provider"
+        :model-label="modelLabel"
         @send="sendChat"
         @new-session="newSession"
         @run-scene="runScene"
+        @select-provider="selectProvider"
       />
       <AuditPanel :records="auditRecords" :empty="auditEmpty" :info="auditInfo" />
     </div>

@@ -1,18 +1,26 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
-import type { ChatMessage, Scenes } from '../types'
+import type { ChatMessage, Provider, Scenes } from '../types'
 
 const props = defineProps<{
   messages: ChatMessage[]
   emptyMessage: string
   scenes: Scenes
+  providers: Provider[]
+  provider: string | null
+  modelLabel: string
 }>()
 
 const emit = defineEmits<{
   send: [text: string]
   newSession: []
   runScene: [name: string]
+  selectProvider: [name: string]
 }>()
+
+function selectProvider(event: Event): void {
+  emit('selectProvider', (event.target as HTMLSelectElement).value)
+}
 
 const draft = ref('')
 const messageBox = ref<HTMLElement | null>(null)
@@ -36,7 +44,18 @@ function submit(): void {
   <section class="panel">
     <div class="panel-head">
       <h2>对话</h2>
-      <button id="new-session" class="ghost" @click="emit('newSession')">新会话</button>
+      <div class="chat-head-controls">
+        <label class="field">
+          <span>模型</span>
+          <select id="provider" :value="provider" @change="selectProvider">
+            <option v-for="item in providers" :key="item.name" :value="item.name">
+              {{ item.name }}
+            </option>
+          </select>
+        </label>
+        <span id="model-name" class="muted">{{ modelLabel }}</span>
+        <button id="new-session" class="ghost" @click="emit('newSession')">新会话</button>
+      </div>
     </div>
     <div id="messages" ref="messageBox" class="messages">
       <div v-if="!messages.length" class="empty">{{ emptyMessage }}</div>
