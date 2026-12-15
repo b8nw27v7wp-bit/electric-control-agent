@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import math
 import secrets
 import string as _string
@@ -290,23 +291,30 @@ class PolicyEngine:
         ctx: PolicyContext,
         *,
         ignore_confirm_rule: str | None = None,
+        skip_confirm: bool = False,
     ) -> PolicyDecision:
         """单条判定。
 
         `ignore_confirm_rule` 仅供确认复核使用：跳过签发该 token 的确认规则，
         让确认后的复核仍能看见**其它**规则（包括新加进来的确认规则）。
+
+        `skip_confirm` 只由网关在核验了有效的无人值守任务授权后传入。它跳过确认
+        环节，其余规则（量程、互锁、设备状态、写入间隔等）照常执行。
         """
         return self._evaluate(
             command,
             ctx,
             batch_size=ctx.batch_size,
             ignore_confirm_rule=ignore_confirm_rule,
+            skip_confirm=skip_confirm,
         )
 
     def evaluate_batch(
         self,
         commands: Sequence[DeviceCommand],
         ctx: PolicyContext,
+        *,
+        skip_confirm: bool = False,
     ) -> list[PolicyDecision]:
         """批量判定。
 
@@ -322,9 +330,36 @@ class PolicyEngine:
                 PolicyDecision.deny("batch_size", reason) for _ in commands
             ]
         return [
-            self._evaluate(command, ctx, batch_size=len(commands))
+            self._evaluate(
+                command, ctx, batch_size=len(commands), skip_confirm=skip_confirm
+            )
             for command in commands
         ]
+
+    def confirm_policy_fingerprint(self) -> str:
+        """当前确认相关策略的稳定摘要。
+
+        无人值守任务批准时记录该摘要；执行时摘要变化说明确认规则或全局阈值
+        被改过，原授权自动失效，不能拿旧批准放行新规则。量程/互锁/频率规则
+        不在此摘要内——它们本来就每次重新判定。
+        """
+        rules = []
+        for rule in self._config.rules:
+            if isinstance(rule, RequireConfirmRule):
+                rules.append(
+                    {
+                        "id": rule.id,
+                        "device": rule.device,
+                        "points": rule.points,
+                        "risk_at_least": int(rule.risk_at_least),
+                    }
+                )
+        payload = {
+            "confirm_threshold": int(self._config.confirm_threshold),
+            "rules": sorted(rules, key=lambda item: str(item["id"])),
+        }
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
 
     # -- 判定主流程 -------------------------------------------------------- #
 
@@ -335,6 +370,7 @@ class PolicyEngine:
         *,
         batch_size: int,
         ignore_confirm_rule: str | None = None,
+        skip_confirm: bool = False,
     ) -> PolicyDecision:
         # 1. 静态检查：设备/点存在、可写、值类型正确
         try:
@@ -439,6 +475,9 @@ class PolicyEngine:
 
         # 8. 确认。确认复核时跳过签发当前 token 的那条规则，
         #    但其它确认规则（含热更新后新增的）仍然生效。
+        #    无人值守任务授权（已核验指纹/代次/有效期）可以跳过整个确认环节。
+        if skip_confirm:
+            return PolicyDecision.allow()
         if (
             ctx.risk >= self._config.confirm_threshold
             and ignore_confirm_rule != "risk_threshold"

@@ -14,8 +14,9 @@ Skill 是**代码定义的**富操作，不是模型临时拼装的寄存器写�
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, ClassVar, Generic, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, TypeVar
 
 from pydantic import BaseModel
 
@@ -25,8 +26,20 @@ from switchboard.devices.registry import DeviceRegistry
 from switchboard.devices.resolver import DeviceResolver
 from switchboard.gateway import CommandGateway
 from switchboard.history import HistoryCatalog
-from switchboard.models import PointReading, RiskLevel, SceneConfig, SkillResult
+from switchboard.models import (
+    CommandReceipt,
+    DeviceCommand,
+    PointReading,
+    RiskLevel,
+    SceneConfig,
+    SkillResult,
+)
 from switchboard.state.shadow import ShadowState
+
+if TYPE_CHECKING:
+    from switchboard.scheduling.store import ScheduleStore
+    from switchboard.skills.registry import SkillRegistry
+    from switchboard.weather.service import WeatherService
 
 
 @dataclass(frozen=True)
@@ -110,6 +123,11 @@ class SkillContext:
         scenes: SceneConfig | None = None,
         session_id: str = "local",
         history: HistoryCatalog | None = None,
+        weather: WeatherService | None = None,
+        schedules: ScheduleStore | None = None,
+        skill_registry: SkillRegistry | None = None,
+        actor: str | None = None,
+        grant_id: str | None = None,
     ) -> None:
         self.gateway = gateway
         self.shadow = shadow
@@ -122,6 +140,16 @@ class SkillContext:
         self.session_id = session_id
         #: 使用历史（对话/用电）的只读与受控修改入口。不是设备写路径。
         self.history = history
+        #: 天气服务只提供外部数值，不碰设备；未配置时为 None。
+        self.weather = weather
+        #: 定时任务存储；未启用调度器时为 None。
+        self.schedules = schedules
+        #: 已注册 Skill 清单，供 create_schedule 用目标 Skill 的参数模型做创建时校验。
+        self.skill_registry = skill_registry
+        #: 调度器执行任务时使用的 actor（如 scheduler:<id>）；Agent 会话不设置。
+        self._actor_override = actor
+        #: 仅由调度执行器在服务端注入的任务授权 id；Agent 会话永远为 None。
+        self._grant_id = grant_id
 
     @property
     def registry(self) -> DeviceCatalog:
@@ -130,7 +158,19 @@ class SkillContext:
 
     @property
     def actor(self) -> str:
-        return f"agent:{self.session_id}"
+        return self._actor_override or f"agent:{self.session_id}"
+
+    async def write(
+        self, command: DeviceCommand, *, risk: RiskLevel = RiskLevel.LOW
+    ) -> CommandReceipt:
+        """经唯一写入口写一个点；任务授权只由服务端上下文透传，模型无法设置。"""
+        return await self.gateway.write(command, risk=risk, grant_id=self._grant_id)
+
+    async def write_many(
+        self, commands: Sequence[DeviceCommand], *, risk: RiskLevel = RiskLevel.LOW
+    ) -> list[CommandReceipt]:
+        """经唯一写入口批量写入；授权语义同 `write()`。"""
+        return await self.gateway.write_many(commands, risk=risk, grant_id=self._grant_id)
 
     def resolve(self, signal: str) -> tuple[DeviceView, PointSpec]:
         """信号名 → `(设备视图, 点定义)`。未定义时抛 `SignalError` 并附可用名字。"""

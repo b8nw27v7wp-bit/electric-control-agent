@@ -30,18 +30,30 @@ from switchboard.policy.engine import (
     RuleBase,
     ScopedRule,
 )
+from switchboard.scheduling.store import ScheduleStore
 from switchboard.settings import RuntimeSettings, load_runtime_settings
 from switchboard.skills.base import Skill
 from switchboard.skills.builtin.emergency import EmergencyStopSkill
 from switchboard.skills.builtin.history_data import QueryHistorySkill, UpdateHistorySkill
 from switchboard.skills.builtin.meter import ListDevicesSkill, ReadMeterSkill
 from switchboard.skills.builtin.scene import SetSceneSkill
+from switchboard.skills.builtin.schedule import (
+    CancelScheduleSkill,
+    CreateScheduleSkill,
+    ListSchedulesSkill,
+)
 from switchboard.skills.builtin.switch import SetLevelSkill, SetSwitchSkill
+from switchboard.skills.builtin.temperature import (
+    ApplyWeatherSetpointSkill,
+    GetWeatherSkill,
+    SetTemperatureSkill,
+)
 from switchboard.skills.registry import SkillRegistry
 from switchboard.state.poller import StatePoller
 from switchboard.state.shadow import ShadowState
 from switchboard.transport.base import Transport, TransportConfig, TransportFactory
 from switchboard.transport.mock import MockTransport
+from switchboard.weather.service import WeatherService, build_weather_service
 
 DEVICES_DIRNAME = "devices"
 POLICY_FILENAME = "policy.yaml"
@@ -78,6 +90,10 @@ class Runtime:
     poller: StatePoller | None = None
     #: 对话记录与用电历史。未启用时为 None，Web 接口返回 `enabled=false`。
     history: HistoryStore | None = None
+    #: 天气服务（config/weather.yaml）；未配置时为 None。
+    weather: WeatherService | None = None
+    #: 定时任务存储；调度器未启用或初始化失败时为 None。
+    scheduler_store: ScheduleStore | None = None
     _started: bool = field(default=False, repr=False)
     _start_results: dict[str, str | None] = field(default_factory=dict, repr=False)
     _start_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
@@ -473,6 +489,12 @@ def default_skills() -> list[Skill[Any]]:
         SetSwitchSkill(),
         SetLevelSkill(),
         SetSceneSkill(),
+        SetTemperatureSkill(),
+        GetWeatherSkill(),
+        ApplyWeatherSetpointSkill(),
+        CreateScheduleSkill(),
+        ListSchedulesSkill(),
+        CancelScheduleSkill(),
         QueryHistorySkill(),
         UpdateHistorySkill(),
         EmergencyStopSkill(),
@@ -539,6 +561,27 @@ def build_runtime(
             logger.warning("使用历史不可用，已降级为关闭：%s", exc)
             history = None
 
+    weather = build_weather_service(root)
+
+    scheduler_store: ScheduleStore | None = None
+    scheduler_settings = runtime_settings.scheduler
+    if scheduler_settings.enabled:
+        schedule_path = Path(scheduler_settings.path)
+        if not schedule_path.is_absolute():
+            # 与审计/历史一致：相对路径以项目根（配置目录的上一级）为基准。
+            schedule_path = root.resolve().parent / schedule_path
+        try:
+            scheduler_store = ScheduleStore(
+                schedule_path,
+                timezone=scheduler_settings.timezone,
+                approval_ttl_days=scheduler_settings.approval_ttl_days,
+                default_catch_up_grace_s=scheduler_settings.default_catch_up_grace_s,
+            )
+            gateway.set_grant_verifier(scheduler_store.get_write_grant)
+        except Exception as exc:  # noqa: BLE001 - 调度存储故障不能拖垮设备读写
+            logger.warning("定时任务存储不可用，已降级为关闭：%s", exc)
+            scheduler_store = None
+
     poller: StatePoller | None = None
     refresh = runtime_settings.state_refresh
     if refresh.mode == "poll":
@@ -573,4 +616,6 @@ def build_runtime(
         settings=runtime_settings,
         poller=poller,
         history=history,
+        weather=weather,
+        scheduler_store=scheduler_store,
     )

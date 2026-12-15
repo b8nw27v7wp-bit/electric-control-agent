@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
@@ -35,6 +35,10 @@ from switchboard.skills.base import SkillContext
 from switchboard.skills.registry import SkillRegistry
 from switchboard.state.shadow import ShadowState
 
+if TYPE_CHECKING:
+    from switchboard.scheduling.store import ScheduleStore
+    from switchboard.weather.service import WeatherService
+
 MAX_STEPS = 8
 
 
@@ -51,6 +55,8 @@ class TurnDeps:
     system_prompt: str
     scenes: SceneConfig = field(default_factory=SceneConfig)
     history: HistoryCatalog | None = None
+    weather: WeatherService | None = None
+    schedules: ScheduleStore | None = None
     session_id: str = "local"
     max_steps: int = MAX_STEPS
     transcript: list[dict[str, Any]] = field(default_factory=list)
@@ -111,6 +117,9 @@ async def _dispatch(call: Any, deps: TurnDeps) -> dict[str, Any]:
         scenes=deps.scenes,
         session_id=deps.session_id,
         history=deps.history,
+        weather=deps.weather,
+        schedules=deps.schedules,
+        skill_registry=deps.skills,
     )
 
     try:

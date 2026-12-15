@@ -7,7 +7,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from switchboard.devices.registry import DeviceRegistry
 from switchboard.devices.resolver import DeviceResolver
@@ -34,6 +35,11 @@ _RULES = """\
 7. 查询历史对话、历史用电或回路功率用 query_history；修改历史会话用 update_history。
    删除历史必须先向用户确认，得到明确同意后才带 confirm=true 调用，不要自行确认。
    历史用电是采样估算，不是电表累计寄存器，回答时说明这一点。
+8. 用户要创建定时任务时用 create_schedule，时间按「当前时间」里的时区理解。
+   创建成功只代表「待人工批准」，任务尚未生效；必须把任务 id 和待批准状态告诉用户，
+   绝不能声称已经生效或自行批准。查看/取消用 list_schedules / cancel_schedule。
+9. 天气与温度：问天气用 get_weather；按天气自动调温用 apply_weather_setpoint；
+   用户指定温度度数用 set_temperature。不要编造天气，也不要用 set_level 设置温度设定点。
 """
 
 
@@ -45,15 +51,25 @@ def build_system_prompt(
     resolver: DeviceResolver,
     extra: str = "",
     stale_after: Mapping[PointKey, timedelta] | None = None,
+    timezone: str = "Asia/Shanghai",
+    now: datetime | None = None,
 ) -> str:
     """装配系统提示。每轮重新生成——状态会变，设备与信号清单不会。
 
     `stale_after` 传每个点的陈旧阈值；不传时按 5s 判定，宁可把读数说得不可信，
-    也不能让模型拿着过期状态做决定。
+    也不能让模型拿着过期状态做决定。`timezone` 用于把当前时间与定时任务口径对齐。
     """
+    moment = now or datetime.now(UTC)
+    try:
+        local = moment.astimezone(ZoneInfo(timezone))
+        zone_text = timezone
+    except Exception:  # noqa: BLE001 - 配置层已校验；兜底仍给出可读时间
+        local = moment.astimezone(UTC)
+        zone_text = "UTC"
     sections = [
         _ROLE,
         _RULES,
+        f"## 当前时间\n{local.isoformat()}（时区 {zone_text}）",
         # 不把主机地址/端口/串口号送进第三方模型上下文。
         "## 可用设备\n" + registry.describe(include_transport=False),
         "## 可用信号\n" + resolver.catalog(),

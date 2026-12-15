@@ -20,9 +20,10 @@ import contextlib
 import os
 from pathlib import Path
 from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from switchboard.errors import SettingsError
 from switchboard.secrets import secret_store
@@ -188,6 +189,35 @@ class HistorySettings(BaseModel):
     retention_days: int = Field(default=30, ge=1)
 
 
+class SchedulerSettings(BaseModel):
+    """定时任务运行参数（`runtime.yaml` 的 `scheduler` 段）。
+
+    只有启用调度器的运行时（`switchboard serve`）才开始执行任务；任务表独立落
+    SQLite，不依赖使用历史是否开启。待执行任务必须由人显式批准，批准后到点按
+    保存的 Skill 参数执行，不调用 LLM。
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = False
+    path: str = Field(default="schedules/schedules.db", min_length=1)
+    timezone: str = "Asia/Shanghai"
+    poll_interval_s: float = Field(default=5.0, ge=0.2, le=300)
+    #: 服务停机错过计划时刻后，在宽限期内启动时补跑一次；超过则只记错过。
+    default_catch_up_grace_s: int = Field(default=1800, ge=0, le=86400)
+    #: 任务授权有效期上限；到期后任务不再执行，需要重新批准。
+    approval_ttl_days: int = Field(default=30, ge=1, le=365)
+
+    @field_validator("timezone")
+    @classmethod
+    def _valid_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"未知时区 {value!r}") from exc
+        return value
+
+
 class ServerSettings(BaseModel):
     """Web 服务。默认只监听本机，个人开箱即用。
 
@@ -214,6 +244,7 @@ class RuntimeSettings(BaseModel):
     state_refresh: StateRefreshSettings = Field(default_factory=StateRefreshSettings)
     audit: AuditSettings = Field(default_factory=AuditSettings)
     history: HistorySettings = Field(default_factory=HistorySettings)
+    scheduler: SchedulerSettings = Field(default_factory=SchedulerSettings)
     server: ServerSettings = Field(default_factory=ServerSettings)
 
 

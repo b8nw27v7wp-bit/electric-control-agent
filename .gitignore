@@ -16,6 +16,7 @@ venv/
 *.log
 audit/*.jsonl
 history/
+schedules/
 .env
 # 设置界面生成的本地模型覆盖（非密字段；凭据库不可用时才含明文 key，绝不入库）
 config/llm.local.yaml

@@ -1,0 +1,793 @@
+"""定时任务 SQLite 存储。
+
+所有写操作在短事务内完成；跨进程/重启不重复执行靠 `claim_due_tasks` 里的
+`BEGIN IMMEDIATE` + `running_since` 占位保证。服务端没有常驻连接，适合 CLI 与
+Web 同时读写同一个数据库文件。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import sqlite3
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from switchboard.errors import ScheduleError
+from switchboard.models import WriteGrant, new_id, utcnow
+from switchboard.scheduling.cron import CronExpression, parse_cron
+from switchboard.scheduling.models import (
+    ApprovalStatus,
+    RunStatus,
+    ScheduledTask,
+    ScheduleKind,
+    ScheduleRun,
+)
+
+#: `running_since` 超过该时长仍未收尾，视为进程异常退出遗留，允许下一次 tick 回收。
+_STALE_RUNNING_S = 3600.0
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS schedules (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    action_skill TEXT NOT NULL,
+    action_args TEXT NOT NULL,
+    schedule_kind TEXT NOT NULL,
+    cron TEXT,
+    run_at TEXT,
+    timezone TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    catch_up_grace_s INTEGER NOT NULL,
+    expires_at TEXT,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    next_run_at TEXT,
+    last_run_at TEXT,
+    last_status TEXT NOT NULL DEFAULT '',
+    last_detail TEXT NOT NULL DEFAULT '',
+    approval_status TEXT NOT NULL,
+    approval_policy_hash TEXT NOT NULL DEFAULT '',
+    approval_estop_generation INTEGER NOT NULL DEFAULT 0,
+    approved_by TEXT NOT NULL DEFAULT '',
+    approved_at TEXT,
+    approval_expires_at TEXT,
+    approval_revoked_at TEXT,
+    approval_reason TEXT NOT NULL DEFAULT '',
+    running_since TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(enabled, approval_status, next_run_at);
+CREATE TABLE IF NOT EXISTS schedule_runs (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    scheduled_for TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    status TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    result TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_task ON schedule_runs(task_id, started_at);
+CREATE TABLE IF NOT EXISTS schedule_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+INSERT OR IGNORE INTO schedule_meta (key, value) VALUES ('estop_generation', '0');
+"""
+_COLUMNS = (
+    "id, name, action_skill, action_args, schedule_kind, cron, run_at, timezone, enabled, "
+    "catch_up_grace_s, expires_at, created_by, created_at, updated_at, next_run_at, "
+    "last_run_at, last_status, last_detail, approval_status, approval_policy_hash, "
+    "approval_estop_generation, approved_by, approved_at, approval_expires_at, "
+    "approval_revoked_at, approval_reason, running_since"
+)
+
+
+def _iso(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).isoformat()
+
+
+def _dt(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    parsed = datetime.fromisoformat(value)
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+def _parse_tz(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except Exception as exc:  # noqa: BLE001 - 配置期错误统一归一化
+        raise ScheduleError(f"未知时区 {name!r}") from exc
+
+
+def parse_when(
+    when: str, timezone: str, now: datetime | None = None
+) -> tuple[ScheduleKind, str | None, datetime | None, datetime]:
+    """解析调度时间。
+
+    `when` 可以是 5 字段 cron（分 时 日 月 周），也可以是带/不带时区的 ISO 8601
+    单次时间（不带时区按任务时区解释）。返回
+    `(kind, cron, run_at_utc, next_run_at_utc)`；错误抛 `ScheduleError`。
+    """
+    moment = now or utcnow()
+    tz = _parse_tz(timezone)
+    text = when.strip()
+    if not text:
+        raise ScheduleError("when 不能为空：请给 5 字段 cron 或 ISO 8601 时间")
+    fields = text.split()
+    if len(fields) == 5 and not ("-" in fields[0] and "T" in text):
+        where = text
+        cron = parse_cron(where)
+        next_run = cron.next_after(moment, tz)
+        return ScheduleKind.CRON, cron.expression, None, next_run
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise ScheduleError(
+            f"无法解析调度时间 {when!r}：需要 5 字段 cron 或 ISO 8601 时间"
+        ) from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=tz)
+    run_at = parsed.astimezone(UTC)
+    if run_at <= moment.astimezone(UTC):
+        raise ScheduleError("单次任务的执行时间必须晚于当前时间")
+    return ScheduleKind.ONCE, None, run_at, run_at
+
+
+def next_cron_run(cron: str, timezone: str, after: datetime) -> datetime:
+    """严格晚于 `after` 的下一次 cron 时刻（UTC）。"""
+    return CronExpression(cron).next_after(after, _parse_tz(timezone))
+
+
+class ScheduleStore:
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        timezone: str = "Asia/Shanghai",
+        approval_ttl_days: int = 30,
+        default_catch_up_grace_s: int = 1800,
+    ) -> None:
+        _parse_tz(timezone)
+        self.path = Path(path)
+        self.timezone = timezone
+        self.approval_ttl_days = approval_ttl_days
+        self.default_catch_up_grace_s = default_catch_up_grace_s
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as conn:
+            conn.executescript(_SCHEMA)
+
+    @contextlib.contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.path, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA busy_timeout = 5000")
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _task_from_row(row: sqlite3.Row) -> ScheduledTask:
+        return ScheduledTask(
+            id=row["id"],
+            name=row["name"],
+            action_skill=row["action_skill"],
+            action_args=json.loads(row["action_args"]),
+            schedule_kind=ScheduleKind(row["schedule_kind"]),
+            cron=row["cron"],
+            run_at=_dt(row["run_at"]),
+            timezone=row["timezone"],
+            enabled=bool(row["enabled"]),
+            catch_up_grace_s=int(row["catch_up_grace_s"]),
+            expires_at=_dt(row["expires_at"]),
+            created_by=row["created_by"],
+            created_at=_dt(row["created_at"]) or utcnow(),
+            updated_at=_dt(row["updated_at"]) or utcnow(),
+            next_run_at=_dt(row["next_run_at"]),
+            last_run_at=_dt(row["last_run_at"]),
+            last_status=row["last_status"],
+            last_detail=row["last_detail"],
+            approval_status=ApprovalStatus(row["approval_status"]),
+            approval_policy_hash=row["approval_policy_hash"],
+            approval_estop_generation=int(row["approval_estop_generation"]),
+            approved_by=row["approved_by"],
+            approved_at=_dt(row["approved_at"]),
+            approval_expires_at=_dt(row["approval_expires_at"]),
+            approval_revoked_at=_dt(row["approval_revoked_at"]),
+            approval_reason=row["approval_reason"],
+            running_since=_dt(row["running_since"]),
+        )
+
+    @staticmethod
+    def _run_from_row(row: sqlite3.Row) -> ScheduleRun:
+        return ScheduleRun(
+            id=row["id"],
+            task_id=row["task_id"],
+            scheduled_for=_dt(row["scheduled_for"]) or utcnow(),
+            started_at=_dt(row["started_at"]) or utcnow(),
+            finished_at=_dt(row["finished_at"]),
+            status=RunStatus(row["status"]),
+            detail=row["detail"],
+            result=json.loads(row["result"] or "{}"),
+        )
+
+    def _get(self, conn: sqlite3.Connection, task_id: str) -> ScheduledTask | None:
+        row = conn.execute(
+            f"SELECT {_COLUMNS} FROM schedules WHERE id = ?", (task_id,)
+        ).fetchone()
+        return self._task_from_row(row) if row is not None else None
+
+    @staticmethod
+    def _estop_generation(conn: sqlite3.Connection) -> int:
+        row = conn.execute(
+            "SELECT value FROM schedule_meta WHERE key = 'estop_generation'"
+        ).fetchone()
+        try:
+            return int(row["value"]) if row is not None else 0
+        except (TypeError, ValueError):  # pragma: no cover - 数据库损坏时按 0 处理
+            return 0
+
+    def get_task(self, task_id: str) -> ScheduledTask | None:
+        with self._connect() as conn:
+            return self._get(conn, task_id)
+
+    def list_tasks(self, *, include_disabled: bool = True, limit: int = 100) -> list[ScheduledTask]:
+        sql = f"SELECT {_COLUMNS} FROM schedules"
+        params: list[Any] = []
+        if not include_disabled:
+            sql += " WHERE enabled = 1"
+        sql += " ORDER BY created_at DESC LIMIT ?"
+        params.append(limit)
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._task_from_row(row) for row in rows]
+
+    def create_task(
+        self,
+        *,
+        name: str,
+        action_skill: str,
+        action_args: dict[str, Any],
+        when: str,
+        timezone: str,
+        created_by: str,
+        catch_up_grace_s: int = 1800,
+        expires_at: datetime | None = None,
+        now: datetime | None = None,
+    ) -> ScheduledTask:
+        moment = now or utcnow()
+        kind, cron, run_at, next_run = parse_when(when, timezone, now=moment)
+        if expires_at is not None:
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=UTC)
+            if expires_at <= moment:
+                raise ScheduleError("任务到期时间必须晚于当前时间")
+            if next_run > expires_at:
+                raise ScheduleError("任务首次执行时间晚于到期时间，永远不会执行")
+        task = ScheduledTask(
+            id=new_id("sch"),
+            name=name,
+            action_skill=action_skill,
+            action_args=dict(action_args),
+            schedule_kind=kind,
+            cron=cron,
+            run_at=run_at,
+            timezone=timezone,
+            enabled=True,
+            catch_up_grace_s=catch_up_grace_s,
+            expires_at=expires_at,
+            created_by=created_by,
+            created_at=moment,
+            updated_at=moment,
+            next_run_at=next_run,
+            approval_status=ApprovalStatus.PENDING,
+        )
+        values = (
+            task.id,
+            task.name,
+            task.action_skill,
+            json.dumps(task.action_args, ensure_ascii=False, separators=(",", ":")),
+            task.schedule_kind.value,
+            task.cron,
+            _iso(task.run_at),
+            task.timezone,
+            int(task.enabled),
+            task.catch_up_grace_s,
+            _iso(task.expires_at),
+            task.created_by,
+            _iso(task.created_at),
+            _iso(task.updated_at),
+            _iso(task.next_run_at),
+            _iso(task.last_run_at),
+            task.last_status,
+            task.last_detail,
+            task.approval_status.value,
+            task.approval_policy_hash,
+            task.approval_estop_generation,
+            task.approved_by,
+            _iso(task.approved_at),
+            _iso(task.approval_expires_at),
+            _iso(task.approval_revoked_at),
+            task.approval_reason,
+            _iso(task.running_since),
+        )
+        placeholders = ", ".join("?" for _ in range(len(values)))
+        with self._connect() as conn:
+            conn.execute(
+                f"INSERT INTO schedules ({_COLUMNS}) VALUES ({placeholders})", values
+            )
+        return task
+
+    def approve_task(
+        self,
+        task_id: str,
+        *,
+        approved_by: str,
+        policy_confirm_hash: str,
+        approval_expires_at: datetime,
+        now: datetime | None = None,
+    ) -> ScheduledTask:
+        """批准任务并签发无人值守授权。
+
+        确认策略指纹与**存储中的**急停代次在批准时冻结（不依赖调用方进程的
+        内存状态，跨进程 CLI/HTTP 批准一致）；任务到期时间与授权到期时间取更早者。
+        任务不存在/已取消/已过期/下一执行时刻已过期时抛 `ScheduleError`。
+        """
+        moment = now or utcnow()
+        if approval_expires_at.tzinfo is None:
+            approval_expires_at = approval_expires_at.replace(tzinfo=UTC)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            task = self._get(conn, task_id)
+            if task is None:
+                raise ScheduleError(f"没有找到定时任务 {task_id!r}")
+            if not task.enabled or task.approval_status is ApprovalStatus.REVOKED:
+                raise ScheduleError("任务已取消，不能批准")
+            if not task.name:  # pragma: no cover - 仅兜底
+                raise ScheduleError("任务名称不能为空")
+            if task.expires_at is not None and task.expires_at <= moment:
+                conn.execute(
+                    "UPDATE schedules SET approval_status = ?, enabled = 0, next_run_at = NULL, "
+                    "updated_at = ? WHERE id = ?",
+                    (ApprovalStatus.EXPIRED.value, _iso(moment), task_id),
+                )
+                raise ScheduleError("任务已过期，请重新创建")
+            if task.schedule_kind is ScheduleKind.ONCE:
+                if task.run_at is None or task.run_at <= moment:
+                    raise ScheduleError("单次任务的执行时间已过，请重新创建")
+                next_run = task.run_at
+            else:
+                if not task.cron:
+                    raise ScheduleError("周期任务缺少 cron 表达式")
+                next_run = next_cron_run(task.cron, task.timezone, moment)
+                if task.expires_at is not None and next_run > task.expires_at:
+                    raise ScheduleError("任务到期前已没有可执行时刻，请延长到期时间或修改计划")
+            expires = approval_expires_at
+            if task.expires_at is not None and task.expires_at < expires:
+                expires = task.expires_at
+            if expires <= moment:
+                raise ScheduleError("授权到期时间必须晚于当前时间")
+            generation = self._estop_generation(conn)
+            conn.execute(
+                "UPDATE schedules SET approval_status = ?, approval_policy_hash = ?, "
+                "approval_estop_generation = ?, approved_by = ?, approved_at = ?, "
+                "approval_expires_at = ?, approval_revoked_at = NULL, approval_reason = '', "
+                "next_run_at = ?, updated_at = ? WHERE id = ?",
+                (
+                    ApprovalStatus.APPROVED.value,
+                    policy_confirm_hash,
+                    generation,
+                    approved_by,
+                    _iso(moment),
+                    _iso(expires),
+                    _iso(next_run),
+                    _iso(moment),
+                    task_id,
+                ),
+            )
+            updated = self._get(conn, task_id)
+            assert updated is not None
+            return updated
+
+    def cancel_task(
+        self, task_id: str, *, actor: str, now: datetime | None = None
+    ) -> ScheduledTask | None:
+        moment = now or utcnow()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            task = self._get(conn, task_id)
+            if task is None:
+                return None
+            conn.execute(
+                "UPDATE schedules SET enabled = 0, approval_status = ?, "
+                "approval_revoked_at = ?, approval_reason = ?, next_run_at = NULL, "
+                "updated_at = ? WHERE id = ?",
+                (
+                    ApprovalStatus.REVOKED.value,
+                    _iso(moment),
+                    f"已由 {actor} 取消",
+                    _iso(moment),
+                    task_id,
+                ),
+            )
+            return self._get(conn, task_id)
+
+    def require_reapproval_for_all(
+        self, *, actor: str, reason: str, now: datetime | None = None
+    ) -> int:
+        """把所有已批准任务标成待重新批准（不推进急停代次）。"""
+        moment = now or utcnow()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.execute(
+                "UPDATE schedules SET approval_status = ?, approval_revoked_at = ?, "
+                "approval_reason = ?, updated_at = ? WHERE approval_status = ?",
+                (
+                    ApprovalStatus.NEEDS_REAPPROVAL.value,
+                    _iso(moment),
+                    f"{reason}（{actor}）",
+                    _iso(moment),
+                    ApprovalStatus.APPROVED.value,
+                ),
+            )
+            return int(cursor.rowcount or 0)
+
+    def register_estop(
+        self, *, actor: str, reason: str, now: datetime | None = None
+    ) -> tuple[int, int]:
+        """登记一次急停（跨进程共享）：推进急停代次并作废所有已批准任务。
+
+        返回 `(新急停代次, 被作废的已批准任务数)`。任何进程批准任务时都会读取
+        存储里的当前代次，因此 CLI 在急停复位后重新批准的任务不会被 serve 进程的
+        旧内存代次误判失效。
+        """
+        moment = now or utcnow()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            generation = self._estop_generation(conn) + 1
+            conn.execute(
+                "UPDATE schedule_meta SET value = ? WHERE key = 'estop_generation'",
+                (str(generation),),
+            )
+            cursor = conn.execute(
+                "UPDATE schedules SET approval_status = ?, approval_revoked_at = ?, "
+                "approval_reason = ?, updated_at = ? WHERE approval_status = ?",
+                (
+                    ApprovalStatus.NEEDS_REAPPROVAL.value,
+                    _iso(moment),
+                    f"{reason}（{actor}）",
+                    _iso(moment),
+                    ApprovalStatus.APPROVED.value,
+                ),
+            )
+            return generation, int(cursor.rowcount or 0)
+
+    def mark_needs_reapproval(
+        self, task_id: str, *, reason: str, now: datetime | None = None
+    ) -> None:
+        moment = now or utcnow()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE schedules SET approval_status = ?, approval_revoked_at = ?, "
+                "approval_reason = ?, updated_at = ? WHERE id = ? AND approval_status = ?",
+                (
+                    ApprovalStatus.NEEDS_REAPPROVAL.value,
+                    _iso(moment),
+                    reason[:500],
+                    _iso(moment),
+                    task_id,
+                    ApprovalStatus.APPROVED.value,
+                ),
+            )
+
+    def recover_interrupted_runs(self, *, now: datetime | None = None) -> int:
+        """服务启动时调用：把上次进程中断遗留的 `running` 记录标失败并释放占位。
+
+        不重放已开始的写入：设备可能已经收到命令，盲目重试会重复动作。
+        """
+        moment = now or utcnow()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            running_rows = conn.execute(
+                "SELECT id, task_id FROM schedule_runs WHERE status = ?",
+                (RunStatus.RUNNING.value,),
+            ).fetchall()
+            for row in running_rows:
+                conn.execute(
+                    "UPDATE schedule_runs SET status = ?, finished_at = ?, detail = ? "
+                    "WHERE id = ?",
+                    (
+                        RunStatus.FAILED.value,
+                        _iso(moment),
+                        "服务在任务执行期间中断；不自动重放写入",
+                        row["id"],
+                    ),
+                )
+            cursor = conn.execute(
+                "UPDATE schedules SET running_since = NULL, last_status = ?, last_detail = ?, "
+                "updated_at = ? WHERE running_since IS NOT NULL",
+                (
+                    RunStatus.FAILED.value,
+                    "上次执行因服务中断未收尾；不自动重放写入",
+                    _iso(moment),
+                ),
+            )
+            return int(cursor.rowcount or 0)
+
+    def get_write_grant(self, grant_id: str) -> WriteGrant | None:
+        """供网关查询任务授权快照；未批准/已撤销/代次过期/无到期时间一律视为无授权。"""
+        with self._connect() as conn:
+            task = self._get(conn, grant_id)
+            if task is None:
+                return None
+            if task.approval_status is not ApprovalStatus.APPROVED:
+                return None
+            if task.approval_revoked_at is not None or task.approval_expires_at is None:
+                return None
+            current_generation = self._estop_generation(conn)
+        if task.approval_estop_generation != current_generation:
+            return None
+        expires = task.approval_expires_at
+        if task.expires_at is not None and task.expires_at < expires:
+            expires = task.expires_at
+        return WriteGrant(
+            grant_id=task.id,
+            task_id=task.id,
+            confirm_policy_hash=task.approval_policy_hash,
+            estop_generation=task.approval_estop_generation,
+            expires_at=expires,
+            revoked=False,
+        )
+
+    def claim_due_tasks(
+        self, now: datetime | None = None, *, limit: int = 20
+    ) -> list[tuple[ScheduledTask, ScheduleRun]]:
+        """占位并返回到点的已批准任务；错过的记 `missed`，不重复领取。"""
+        moment = now or utcnow()
+        claimed: list[tuple[ScheduledTask, ScheduleRun]] = []
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                f"SELECT {_COLUMNS} FROM schedules WHERE enabled = 1 AND approval_status = ? "
+                "AND next_run_at IS NOT NULL AND next_run_at <= ? "
+                "ORDER BY next_run_at LIMIT ?",
+                (ApprovalStatus.APPROVED.value, _iso(moment), limit),
+            ).fetchall()
+            for row in rows:
+                task = self._task_from_row(row)
+                if task.running_since is not None:
+                    if (moment - task.running_since).total_seconds() < _STALE_RUNNING_S:
+                        continue  # 上一次仍在执行，跳过本次
+                    conn.execute(
+                        "UPDATE schedule_runs SET status = ?, finished_at = ?, detail = ? "
+                        "WHERE task_id = ? AND status = ?",
+                        (
+                            RunStatus.FAILED.value,
+                            _iso(moment),
+                            "上次执行异常中断（超过最大运行时长），已标记失败",
+                            task.id,
+                            RunStatus.RUNNING.value,
+                        ),
+                    )
+                    conn.execute(
+                        "UPDATE schedules SET running_since = NULL WHERE id = ?", (task.id,)
+                    )
+                scheduled_for = task.next_run_at
+                if scheduled_for is None:
+                    continue
+                approval_expired = (
+                    task.approval_expires_at is None or task.approval_expires_at <= moment
+                )
+                task_expired = task.expires_at is not None and (
+                    task.expires_at <= moment or scheduled_for > task.expires_at
+                )
+                if approval_expired or task_expired:
+                    detail = (
+                        "任务授权已到期，需重新批准"
+                        if approval_expired and not task_expired
+                        else "任务已到期"
+                    )
+                    conn.execute(
+                        "UPDATE schedules SET enabled = 0, approval_status = ?, "
+                        "next_run_at = NULL, last_status = ?, last_detail = ?, updated_at = ? "
+                        "WHERE id = ?",
+                        (
+                            ApprovalStatus.EXPIRED.value,
+                            RunStatus.MISSED.value,
+                            detail,
+                            _iso(moment),
+                            task.id,
+                        ),
+                    )
+                    continue
+                grace = timedelta(seconds=task.catch_up_grace_s)
+                if moment > scheduled_for + grace:
+                    detail = (
+                        f"错过计划时刻 {scheduled_for.isoformat()}（宽限 "
+                        f"{task.catch_up_grace_s}s），本次不补跑"
+                    )
+                    self._insert_run(
+                        conn,
+                        task_id=task.id,
+                        scheduled_for=scheduled_for,
+                        started_at=moment,
+                        finished_at=moment,
+                        status=RunStatus.MISSED,
+                        detail=detail,
+                        result={},
+                    )
+                    next_run: datetime | None = None
+                    enabled = task.enabled
+                    if task.schedule_kind is ScheduleKind.CRON and task.cron:
+                        next_run = next_cron_run(task.cron, task.timezone, moment)
+                    else:
+                        enabled = False
+                    conn.execute(
+                        "UPDATE schedules SET next_run_at = ?, enabled = ?, last_status = ?, "
+                        "last_detail = ?, updated_at = ? WHERE id = ?",
+                        (
+                            _iso(next_run),
+                            int(enabled),
+                            RunStatus.MISSED.value,
+                            detail,
+                            _iso(moment),
+                            task.id,
+                        ),
+                    )
+                    continue
+                run_id = new_id("run")
+                self._insert_run(
+                    conn,
+                    run_id=run_id,
+                    task_id=task.id,
+                    scheduled_for=scheduled_for,
+                    started_at=moment,
+                    finished_at=None,
+                    status=RunStatus.RUNNING,
+                    detail="",
+                    result={},
+                )
+                next_run = None
+                enabled = task.enabled
+                if task.schedule_kind is ScheduleKind.CRON and task.cron:
+                    next_run = next_cron_run(task.cron, task.timezone, moment)
+                else:
+                    enabled = False  # 单次任务领取后不再有下次
+                conn.execute(
+                    "UPDATE schedules SET running_since = ?, last_run_at = ?, last_status = ?, "
+                    "last_detail = '', next_run_at = ?, enabled = ?, updated_at = ? WHERE id = ?",
+                    (
+                        _iso(moment),
+                        _iso(moment),
+                        RunStatus.RUNNING.value,
+                        _iso(next_run),
+                        int(enabled),
+                        _iso(moment),
+                        task.id,
+                    ),
+                )
+                fresh = self._get(conn, task.id)
+                run = ScheduleRun(
+                    id=run_id,
+                    task_id=task.id,
+                    scheduled_for=scheduled_for,
+                    started_at=moment,
+                    status=RunStatus.RUNNING,
+                )
+                if fresh is not None:
+                    claimed.append((fresh, run))
+        return claimed
+
+    @staticmethod
+    def _insert_run(
+        conn: sqlite3.Connection,
+        *,
+        task_id: str,
+        scheduled_for: datetime,
+        started_at: datetime,
+        finished_at: datetime | None,
+        status: RunStatus,
+        detail: str,
+        result: dict[str, Any],
+        run_id: str | None = None,
+    ) -> str:
+        rid = run_id or new_id("run")
+        conn.execute(
+            "INSERT INTO schedule_runs "
+            "(id, task_id, scheduled_for, started_at, finished_at, status, detail, result) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                rid,
+                task_id,
+                _iso(scheduled_for),
+                _iso(started_at),
+                _iso(finished_at),
+                status.value,
+                detail,
+                json.dumps(result, ensure_ascii=False, default=str),
+            ),
+        )
+        return rid
+
+    def finish_run(
+        self,
+        run_id: str,
+        task_id: str,
+        *,
+        status: RunStatus,
+        detail: str,
+        result: dict[str, Any] | None = None,
+        now: datetime | None = None,
+    ) -> ScheduledTask | None:
+        moment = now or utcnow()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE schedule_runs SET status = ?, finished_at = ?, detail = ?, result = ? "
+                "WHERE id = ?",
+                (
+                    status.value,
+                    _iso(moment),
+                    detail[:2000],
+                    json.dumps(result or {}, ensure_ascii=False, default=str),
+                    run_id,
+                ),
+            )
+            sets = [
+                "running_since = NULL",
+                "last_run_at = ?",
+                "last_status = ?",
+                "last_detail = ?",
+                "updated_at = ?",
+            ]
+            params: list[Any] = [
+                _iso(moment),
+                status.value,
+                detail[:2000],
+                _iso(moment),
+            ]
+            if status is RunStatus.NEEDS_REAPPROVAL:
+                sets.extend(
+                    [
+                        "approval_status = ?",
+                        "approval_revoked_at = ?",
+                        "approval_reason = ?",
+                    ]
+                )
+                params.extend(
+                    [ApprovalStatus.NEEDS_REAPPROVAL.value, _iso(moment), detail[:500]]
+                )
+            params.append(task_id)
+            conn.execute(
+                f"UPDATE schedules SET {', '.join(sets)} WHERE id = ?", params
+            )
+            return self._get(conn, task_id)
+
+    def list_runs(self, task_id: str | None = None, *, limit: int = 50) -> list[ScheduleRun]:
+        limit = max(1, min(limit, 200))
+        with self._connect() as conn:
+            if task_id is None:
+                rows = conn.execute(
+                    "SELECT * FROM schedule_runs ORDER BY started_at DESC LIMIT ?", (limit,)
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM schedule_runs WHERE task_id = ? "
+                    "ORDER BY started_at DESC LIMIT ?",
+                    (task_id, limit),
+                ).fetchall()
+        return [self._run_from_row(row) for row in rows]

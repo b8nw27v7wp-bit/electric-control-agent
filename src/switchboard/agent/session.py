@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from switchboard.agent.context import build_system_prompt
@@ -16,6 +16,10 @@ from switchboard.history import HistoryCatalog
 from switchboard.models import PendingConfirmation, SceneConfig
 from switchboard.skills.registry import SkillRegistry
 from switchboard.state.shadow import ShadowState
+
+if TYPE_CHECKING:
+    from switchboard.scheduling.store import ScheduleStore
+    from switchboard.weather.service import WeatherService
 
 #: 保留的最大消息条数。历史只追加不裁剪，超上下文后该会话会永久失败。
 MAX_HISTORY_MESSAGES = 200
@@ -70,6 +74,9 @@ class AgentSession:
         shadow: ShadowState,
         scenes: SceneConfig | None = None,
         history: HistoryCatalog | None = None,
+        weather: WeatherService | None = None,
+        schedules: ScheduleStore | None = None,
+        schedule_timezone: str = "Asia/Shanghai",
         session_id: str | None = None,
         messages: list[dict[str, Any]] | None = None,
         max_steps: int = MAX_STEPS,
@@ -89,12 +96,15 @@ class AgentSession:
             system_prompt="",
             scenes=scenes or SceneConfig(),
             history=history,
+            weather=weather,
+            schedules=schedules,
             session_id=self.session_id,
             max_steps=max_steps,
             transcript=self.messages,
             pending=self._pending,
         )
         self._extra_prompt = extra_prompt
+        self._schedule_timezone = schedule_timezone
 
     @property
     def history(self) -> list[dict[str, Any]]:
@@ -135,6 +145,7 @@ class AgentSession:
             resolver=self._deps.resolver,
             extra=self._extra_prompt,
             stale_after=self._deps.gateway.staleness,
+            timezone=self._schedule_timezone,
         )
         start = len(self.messages)
         try:

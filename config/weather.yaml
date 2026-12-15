@@ -1,0 +1,49 @@
+# 天气与调温规则。
+#
+# 地点固定为宁波市海曙区，时区 Asia/Shanghai。天气只提供数值输入，
+# 目标温度由下面的规则表确定性计算，不允许后台 LLM 临时决定。
+# 定时调温只写 `target_signal` 指向的温度设定点，仍受网关量程、设备状态、
+# 写入间隔、回读与急停约束。
+
+provider:
+  # open_meteo：按经纬度查询，无需密钥（需要安装 httpx，`pip install -e ".[weather]"`）
+  # mock：离线演示/测试用固定值，不发网络请求
+  kind: open_meteo
+  # 宁波市海曙区中心附近；如现场有更精确坐标，改这里即可。
+  latitude: 29.859
+  longitude: 121.551
+  timeout_s: 10.0
+  mock:
+    temperature_c: 28.0
+    today_max_c: 31.0
+    today_min_c: 24.0
+    humidity_percent: 65.0
+
+location_name: 宁波市海曙区
+timezone: Asia/Shanghai
+
+# 天气缓存 10 分钟；到点取数失败时，最多允许使用 6 小时内的最近一次有效天气。
+cache_ttl_s: 600
+max_age_s: 21600
+
+# 用当天预报最高气温决定设定温度（早上 8 点看当前气温不能代表下午负荷）。
+# 可选：today_max_c | today_min_c | current_temperature_c
+metric: today_max_c
+
+target_signal: fresh_supply_air_temp_setpoint
+# 当前设定值与目标差值小于该值时跳过写入，避免反复微调。
+deadband_c: 0.3
+# 规则结果的兜底夹取范围；仍须落在设备档案与 policy.yaml 的量程内。
+min_target_c: 18.0
+max_target_c: 28.0
+# 室外读数合理范围，超出视为天气源异常，不写设备。
+outdoor_min_c: -30.0
+outdoor_max_c: 55.0
+
+# 按室外指标从高到低匹配：达到 min_outdoor_c 即采用对应 target_c；都不满足用 default_target_c。
+rules:
+  - min_outdoor_c: 30.0
+    target_c: 26.0
+  - min_outdoor_c: 10.0
+    target_c: 24.0
+default_target_c: 22.0

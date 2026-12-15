@@ -31,7 +31,7 @@ from __future__ import annotations
 import asyncio
 import math
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 
 from switchboard.devices.device import Device
@@ -49,6 +49,7 @@ from switchboard.models import (
     Quality,
     ReceiptStatus,
     RiskLevel,
+    WriteGrant,
     utcnow,
 )
 from switchboard.policy.audit import AuditLog
@@ -107,6 +108,8 @@ class CommandGateway:
         self._halted = False
         #: 最近一次急停时刻。早于它签发的确认 token 一律作废。
         self._estop_at: datetime | None = None
+        #: 无人值守任务授权查询器。只由运行时注入；Skill/模型无法设置。
+        self._grant_verifier: Callable[[str], WriteGrant | None] | None = None
         self._staleness: dict[PointKey, timedelta] = {
             (device.id, spec.name): spec.stale_after
             for device in registry.all()
@@ -136,6 +139,35 @@ class CommandGateway:
     def halted(self) -> bool:
         """急停闩锁是否生效。普通写入在复位前一律拒绝。"""
         return self._halted
+
+    @property
+    def estop_generation(self) -> int:
+        """急停代次。任务授权绑定批准时的代次；急停后旧授权自动失效。"""
+        return self._estop_epoch
+
+    def set_grant_verifier(self, verifier: Callable[[str], WriteGrant | None] | None) -> None:
+        """注入无人值守任务授权查询器（运行时装配阶段调用）。
+
+        查询器接收 grant_id 返回服务端保存的授权快照，并负责按**跨进程共享的**
+        急停代次/撤销状态返回 `None`；网关再核对当前确认策略指纹与有效期。
+        传入 `None` 可关闭。
+        """
+        self._grant_verifier = verifier
+
+    def _valid_grant(self, grant_id: str | None) -> WriteGrant | None:
+        if not grant_id or self._grant_verifier is None:
+            return None
+        try:
+            grant = self._grant_verifier(grant_id)
+        except Exception:  # noqa: BLE001 - 授权查询异常按"无授权"处理，绝不自动放行
+            return None
+        if grant is None or grant.revoked:
+            return None
+        if grant.expires_at is not None and utcnow() >= grant.expires_at:
+            return None
+        if grant.confirm_policy_hash != self._policy.confirm_policy_fingerprint():
+            return None
+        return grant
 
     async def read(self, device_id: str, point: str) -> PointReading:
         """读取一个点并刷新影子状态。
@@ -235,9 +267,16 @@ class CommandGateway:
         command: DeviceCommand,
         *,
         risk: RiskLevel = RiskLevel.LOW,
+        grant_id: str | None = None,
     ) -> CommandReceipt:
-        """单点写入。返回回执，不抛业务异常。"""
-        receipts = await self._write_many([command], risk=risk, emergency=False)
+        """单点写入。返回回执，不抛业务异常。
+
+        `grant_id` 只供调度器执行已批准任务时传入；网关向服务端授权存储核验，
+        有效时只跳过确认环节，其余策略与回读校验不变。普通调用方不传即可。
+        """
+        receipts = await self._write_many(
+            [command], risk=risk, emergency=False, grant_id=grant_id
+        )
         return receipts[0]
 
     async def write_many(
@@ -245,6 +284,7 @@ class CommandGateway:
         commands: Sequence[DeviceCommand],
         *,
         risk: RiskLevel = RiskLevel.LOW,
+        grant_id: str | None = None,
     ) -> list[CommandReceipt]:
         """批量写入。
 
@@ -255,10 +295,14 @@ class CommandGateway:
         整批判定与执行在同一把写锁内；急停代次在锁内快照，
         每个点下发前复核——急停插进来时，剩余命令直接中止。
 
+        `grant_id` 语义同 `write()`；任务授权不能绕过急停闩锁。
+
         急停路径**不**经过本方法：`emergency` 是内部参数，只有
         `emergency_stop()` 能置位。外部代码拿到 `DeviceCommand` 也伪造不了它。
         """
-        return await self._write_many(commands, risk=risk, emergency=False)
+        return await self._write_many(
+            commands, risk=risk, emergency=False, grant_id=grant_id
+        )
 
     async def _write_many(
         self,
@@ -266,6 +310,7 @@ class CommandGateway:
         *,
         risk: RiskLevel,
         emergency: bool,
+        grant_id: str | None = None,
     ) -> list[CommandReceipt]:
         if not commands:
             return []
@@ -302,6 +347,25 @@ class CommandGateway:
                 emergency=emergency,
             )
             decisions = self._policy.evaluate_batch(commands, ctx)
+            # 无人值守任务授权：仅在核验了当前确认策略指纹、急停代次、有效期与
+            # 撤销状态后，才跳过确认环节重新判定一次；量程/互锁/设备状态/频率
+            # 等仍由策略重新计算，任何一个 DENY 都保持拒绝。
+            if not emergency and any(d.verdict is PolicyVerdict.CONFIRM for d in decisions):
+                grant = self._valid_grant(grant_id)
+                if grant is not None:
+                    approved = self._policy.evaluate_batch(commands, ctx, skip_confirm=True)
+                    merged: list[PolicyDecision] = []
+                    for original, checked in zip(decisions, approved, strict=True):
+                        if original.verdict is PolicyVerdict.CONFIRM and checked.allowed:
+                            merged.append(
+                                PolicyDecision.allow(
+                                    f"无人值守任务 {grant.task_id} 已授权"
+                                    f"（原确认规则：{original.rule_id or 'confirm'}）"
+                                )
+                            )
+                        else:
+                            merged.append(checked)
+                    decisions = merged
             # 同一批次里重复写同一个点时，后续命令没有独立的目标状态可判定
             # （快照是写前的，频率检查也看不到同批前面的写入）。直接拒绝，
             # 而不是让第二条靠共享快照绕过 min_interval。

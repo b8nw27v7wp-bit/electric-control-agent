@@ -12,6 +12,8 @@ license = { text = "Proprietary" }
 dependencies = [
     "pydantic>=2.7",
     "PyYAML>=6.0",
+    # Windows 不自带 IANA 时区库；定时任务与天气规则都按时区计算，必须显式依赖。
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]
@@ -22,6 +24,8 @@ modbus = ["pymodbus>=3.6", "pyserial>=3.5"]
 llm = ["anthropic>=1.0"]
 llm-openai = ["httpx>=0.27"]
 http = ["fastapi>=0.110", "uvicorn>=0.30", "keyring>=24"]
+# 天气接口（Open-Meteo）走 httpx；与 llm-openai 共用同一依赖。
+weather = ["httpx>=0.27"]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",

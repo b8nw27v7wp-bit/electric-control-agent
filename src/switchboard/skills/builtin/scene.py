@@ -80,7 +80,7 @@ class SetSceneSkill(Skill[SetSceneArgs]):
                 )
             )
 
-        receipts = await ctx.gateway.write_many(commands, risk=self.risk)
+        receipts = await ctx.write_many(commands, risk=self.risk)
         ok, detail = summarize_receipts(receipts, names)
         applied = sum(1 for receipt in receipts if receipt.ok)
         total = len(receipts)

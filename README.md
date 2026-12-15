@@ -183,7 +183,7 @@ switchboard/
 ## 快速开始
 
 ```powershell
-pip install -e ".[dev,modbus,llm,llm-openai,http]"
+pip install -e ".[dev,modbus,llm,llm-openai,http,weather]"
 ```
 
 离线跑通一次控制（Mock 传输层，不接硬件）：
@@ -206,6 +206,22 @@ python scripts/qa_suite.py --dry-run        # 校验模拟问答库语料，不�
 python scripts/qa_suite.py --json qa/report.json   # 真实模型跑一遍电控问答库
 switchboard serve                   # Web 界面，默认 http://127.0.0.1:8080/
 ```
+
+天气调温与定时任务（详见 [`docs/scheduling-weather.md`](docs/scheduling-weather.md)）：
+
+```powershell
+# 对话示例：每天早上 8 点根据宁波市海曙区天气调整新风机房送风温度
+# Agent 调 create_schedule 后任务为待批准状态，不会直接执行
+switchboard schedule list            # 查看任务、批准状态、下次执行时间
+switchboard schedule approve TASK_ID # 人工批准；之后 serve 运行时到点无人值守执行
+switchboard schedule cancel TASK_ID  # 取消任务并作废授权
+```
+
+- 天气配置在 `config/weather.yaml`（地点固定宁波市海曙区；默认 Open-Meteo，可用 `provider.kind: mock` 离线演示）。
+- 温度设定点为 `fresh_air_plant.supply_air_temp_setpoint`（信号 `fresh_supply_air_temp_setpoint`，现场 18..28℃）。
+- 调度器只在 `switchboard serve` 运行时执行；部署时应让 `serve` 作为后台服务常驻。
+- 无人值守授权绑定批准时的确认策略指纹与急停代次；策略确认规则变化或急停后自动失效，需要重新批准。
+- 新接口：`GET /api/schedules`、`GET /api/schedules/{id}/runs`、`POST /api/schedules/{id}/approve`、`DELETE /api/schedules/{id}`。
 
 策略热更新（运行中的 `serve` 进程）：先 `switchboard policy check` 自检，再调用
 `POST /api/policy/reload`。坏 YAML / 引用不存在的设备点会返回 400，旧策略继续生效；

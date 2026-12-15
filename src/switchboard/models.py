@@ -207,6 +207,25 @@ class DeviceCommand(BaseModel):
         return f"{self.device_id}|{self.point}|{self.value!r}"
 
 
+class WriteGrant(BaseModel):
+    """无人值守任务的写入授权快照（只由网关向调度存储查询）。
+
+    授权只覆盖确认环节：量程、互锁、设备状态、写入间隔仍由策略照常判定。
+    确认策略指纹、有效期任一不匹配，网关就按普通写入处理，该确认的操作回到
+    `confirm_pending`，绝不自动放行。跨进程的急停代次与撤销状态由签发查询器
+    （调度存储）核验——急停代次不匹配时查询器直接不返回授权。
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    grant_id: str
+    task_id: str
+    confirm_policy_hash: str
+    estop_generation: int = Field(ge=0)
+    expires_at: datetime | None = None
+    revoked: bool = False
+
+
 class PolicyVerdict(StrEnum):
     ALLOW = "allow"
     DENY = "deny"

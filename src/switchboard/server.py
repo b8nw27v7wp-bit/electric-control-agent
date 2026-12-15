@@ -22,6 +22,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -43,6 +44,7 @@ from switchboard.errors import (
     LLMError,
     PolicyConfigError,
     ProfileError,
+    ScheduleError,
     SecretStoreError,
     SettingsError,
     SignalError,
@@ -55,6 +57,8 @@ from switchboard.models import (
     finite_or_none,
     utcnow,
 )
+from switchboard.scheduling.models import ScheduleView
+from switchboard.scheduling.runner import SchedulerRunner
 from switchboard.settings import (
     LLMConfig,
     ProviderConfig,
@@ -193,6 +197,12 @@ class RenameSessionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     title: str = Field(min_length=1, max_length=80)
+
+
+class ScheduleApproveRequest(BaseModel):
+    """人工批准定时任务。调用者身份只用于审计；权限由 HTTP 鉴权中间件负责。"""
+
+    approved_by: str = Field(default="web", min_length=1, max_length=80)
 
 
 class SqlRequest(BaseModel):
@@ -354,9 +364,28 @@ def create_app(
             history_task = asyncio.create_task(
                 _sample_history(), name="switchboard-history-sampler"
             )
+        scheduler_runner: SchedulerRunner | None = None
+        if runtime.scheduler_store is not None:
+            runtime.scheduler_store.recover_interrupted_runs(now=utcnow())
+            scheduler_runner = SchedulerRunner(
+                store=runtime.scheduler_store,
+                gateway=runtime.gateway,
+                shadow=runtime.shadow,
+                registry=runtime.registry,
+                resolver=runtime.resolver,
+                skills=runtime.skills,
+                audit=runtime.audit,
+                settings=runtime.settings.scheduler,
+                scenes=runtime.scenes,
+                weather=runtime.weather,
+            )
+            await scheduler_runner.start()
+        app.state.scheduler_runner = scheduler_runner
         try:
             yield
         finally:
+            if scheduler_runner is not None:
+                await scheduler_runner.stop()
             if history_task is not None:
                 history_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -488,6 +517,9 @@ def create_app(
             shadow=runtime.shadow,
             scenes=runtime.scenes,
             history=runtime.history.catalog if runtime.history is not None else None,
+            weather=runtime.weather,
+            schedules=runtime.scheduler_store,
+            schedule_timezone=runtime.settings.scheduler.timezone,
             session_id=session_id,
             messages=messages,
         )
@@ -989,6 +1021,95 @@ def create_app(
             "audit_degraded": runtime.audit.degraded,
         }
 
+    # -- 定时任务 ---------------------------------------------------------- #
+
+    @app.get("/api/schedules")
+    async def schedules() -> dict[str, Any]:
+        store = runtime.scheduler_store
+        if store is None:
+            return {
+                "enabled": False,
+                "running": False,
+                "timezone": runtime.settings.scheduler.timezone,
+                "tasks": [],
+                "recent_runs": [],
+            }
+        runner: SchedulerRunner | None = getattr(app.state, "scheduler_runner", None)
+        return {
+            "enabled": True,
+            "running": runner is not None,
+            "timezone": store.timezone,
+            "approval_ttl_days": store.approval_ttl_days,
+            "tasks": [
+                ScheduleView.from_task(task).model_dump(mode="json")
+                for task in store.list_tasks()
+            ],
+            "recent_runs": [
+                run.model_dump(mode="json") for run in store.list_runs(limit=30)
+            ],
+        }
+
+    @app.get("/api/schedules/{task_id}/runs")
+    async def schedule_runs(task_id: str, limit: int = 50) -> dict[str, Any]:
+        store = runtime.scheduler_store
+        if store is None:
+            raise HTTPException(status_code=404, detail="定时任务未启用")
+        if store.get_task(task_id) is None:
+            raise HTTPException(status_code=404, detail="没有这个定时任务")
+        return {
+            "task_id": task_id,
+            "runs": [run.model_dump(mode="json") for run in store.list_runs(task_id, limit=limit)],
+        }
+
+    @app.post("/api/schedules/{task_id}/approve")
+    async def approve_schedule(
+        task_id: str, body: ScheduleApproveRequest | None = None
+    ) -> dict[str, Any]:
+        """人工批准任务：冻结当前确认策略指纹与急停代次，之后才允许无人值守执行。"""
+        store = runtime.scheduler_store
+        if store is None:
+            raise HTTPException(status_code=404, detail="定时任务未启用")
+        requester = body or ScheduleApproveRequest()
+        if runtime.gateway.halted:
+            raise HTTPException(status_code=409, detail="急停闩锁生效中，不能批准定时任务")
+        now = utcnow()
+        try:
+            task = store.approve_task(
+                task_id,
+                approved_by=requester.approved_by,
+                policy_confirm_hash=runtime.policy.confirm_policy_fingerprint(),
+                approval_expires_at=now + timedelta(days=store.approval_ttl_days),
+                now=now,
+            )
+        except ScheduleError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        expires_text = (
+            task.approval_expires_at.isoformat() if task.approval_expires_at else None
+        )
+        runtime.audit.record_event(
+            "schedule_approved",
+            actor=f"web:{requester.approved_by}",
+            detail=f"批准定时任务「{task.name}」",
+            data={"task_id": task.id, "approval_expires_at": expires_text},
+        )
+        return {"task": ScheduleView.from_task(task).model_dump(mode="json")}
+
+    @app.delete("/api/schedules/{task_id}")
+    async def cancel_schedule(task_id: str) -> dict[str, Any]:
+        store = runtime.scheduler_store
+        if store is None:
+            raise HTTPException(status_code=404, detail="定时任务未启用")
+        task = store.cancel_task(task_id, actor="web", now=utcnow())
+        if task is None:
+            raise HTTPException(status_code=404, detail="没有这个定时任务")
+        runtime.audit.record_event(
+            "schedule_cancelled",
+            actor="web",
+            detail=f"取消定时任务「{task.name}」",
+            data={"task_id": task.id},
+        )
+        return {"task": ScheduleView.from_task(task).model_dump(mode="json")}
+
     # -- 对话 -------------------------------------------------------------- #
 
     @app.post("/api/chat")
@@ -1070,6 +1191,12 @@ def create_app(
         for state_obj in app.state.sessions.values():
             state_obj.pending.clear()
             state_obj.session.clear_pending()
+        # 无人值守授权一并作废并推进共享急停代次：解除急停后必须人工重新批准，
+        # 不能自动续跑写设备；跨进程 CLI 重新批准时读取的是同一代次。
+        if runtime.scheduler_store is not None:
+            runtime.scheduler_store.register_estop(
+                actor="web:estop", reason="急停触发，任务授权已失效"
+            )
         return {
             "count": len(receipts),
             "receipts": [_receipt(receipt) for receipt in receipts],

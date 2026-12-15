@@ -44,7 +44,7 @@ class SetSwitchSkill(Skill[SetSwitchArgs]):
             )
 
         action = "打开" if args.on else "关闭"
-        receipt = await ctx.gateway.write(
+        receipt = await ctx.write(
             DeviceCommand(
                 device_id=device.id,
                 point=spec.name,
@@ -100,7 +100,7 @@ class SetLevelSkill(Skill[SetLevelArgs]):
         high = spec.max_value if spec.max_value is not None else 100.0
         target_value = round(low + (high - low) * (args.percent / 100.0), 3)
 
-        receipt = await ctx.gateway.write(
+        receipt = await ctx.write(
             DeviceCommand(
                 device_id=device.id,
                 point=spec.name,
