@@ -1,6 +1,12 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
-import type { ChatMessage, Provider, Scenes } from '../types'
+import { computed, nextTick, ref, watch } from 'vue'
+import type {
+  ChatMessage,
+  HistorySessionSummary,
+  Provider,
+  Scenes,
+  SqlStatementResult,
+} from '../types'
 
 const props = defineProps<{
   messages: ChatMessage[]
@@ -9,6 +15,8 @@ const props = defineProps<{
   providers: Provider[]
   provider: string | null
   modelLabel: string
+  history: HistorySessionSummary[]
+  sessionId: string | null
 }>()
 
 const emit = defineEmits<{
@@ -16,10 +24,90 @@ const emit = defineEmits<{
   newSession: []
   runScene: [name: string]
   selectProvider: [name: string]
+  openHistory: [sessionId: string]
+  renameHistory: [sessionId: string, title: string]
+  deleteHistory: [sessionId: string]
 }>()
+
+const currentSession = computed(
+  () =>
+    props.history.find((item) => item.session_id === props.sessionId) ?? null,
+)
 
 function selectProvider(event: Event): void {
   emit('selectProvider', (event.target as HTMLSelectElement).value)
+}
+
+function roleLabel(role: ChatMessage['role']): string {
+  if (role === 'user') return '你'
+  if (role === 'error') return '错误'
+  if (role === 'sql') return 'SQL'
+  return 'switchboard'
+}
+
+function historyLabel(item: HistorySessionSummary): string {
+  const stamp = new Date(item.updated_at)
+  const date = Number.isNaN(stamp.getTime())
+    ? ''
+    : stamp.toLocaleString('zh-CN', {
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      })
+  const title = item.title || '未命名会话'
+  return date ? `${title} · ${date}` : title
+}
+
+function selectHistory(event: Event): void {
+  const id = (event.target as HTMLSelectElement).value
+  if (id) emit('openHistory', id)
+}
+
+function renameHistory(): void {
+  if (!props.sessionId) return
+  const current = currentSession.value?.title || ''
+  const title = window.prompt('新的会话标题', current)
+  if (title === null) return
+  if (!title.trim()) return
+  emit('renameHistory', props.sessionId, title.trim())
+}
+
+function deleteHistory(): void {
+  if (!props.sessionId) return
+  if (!window.confirm('删除这段对话记录？删除后不可恢复。')) return
+  emit('deleteHistory', props.sessionId)
+}
+
+function cellText(value: unknown): string {
+  if (value === null || value === undefined) return 'NULL'
+  return typeof value === 'string' ? value : String(value)
+}
+
+const numericCache = new WeakMap<SqlStatementResult, boolean[]>()
+
+/** 整列都是数值（或空）时右对齐并使用等宽数字；按结果块缓存。 */
+function numericColumns(block: SqlStatementResult): boolean[] {
+  const cached = numericCache.get(block)
+  if (cached) return cached
+  const flags = block.columns.map((_, index) => {
+    let seen = false
+    for (const row of block.rows) {
+      const value = row[index]
+      if (value === null || value === undefined) continue
+      if (typeof value !== 'number') return false
+      seen = true
+    }
+    return seen
+  })
+  numericCache.set(block, flags)
+  return flags
+}
+
+function blockNote(block: SqlStatementResult): string {
+  if (block.kind === 'changes') return `OK · ${block.row_count} 行受影响`
+  return `${block.row_count} 行${block.truncated ? '，已截断' : ''}`
 }
 
 const draft = ref('')
@@ -45,25 +133,111 @@ function submit(): void {
     <div class="panel-head">
       <h2>对话</h2>
       <div class="chat-head-controls">
-        <label class="field">
-          <span>模型</span>
-          <select id="provider" :value="provider" @change="selectProvider">
-            <option v-for="item in providers" :key="item.name" :value="item.name">
-              {{ item.name }}
-            </option>
-          </select>
-        </label>
-        <span id="model-name" class="muted">{{ modelLabel }}</span>
-        <button id="new-session" class="ghost" @click="emit('newSession')">新会话</button>
+        <div v-if="history.length || sessionId" class="chat-control-group">
+          <label v-if="history.length" class="field history-field">
+            <span>历史</span>
+            <select
+              id="history"
+              :value="sessionId ?? ''"
+              :title="currentSession ? historyLabel(currentSession) : '选择历史会话'"
+              @change="selectHistory"
+            >
+              <option value="">选择历史会话</option>
+              <option
+                v-for="item in history"
+                :key="item.session_id"
+                :value="item.session_id"
+              >
+                {{ historyLabel(item) }}
+              </option>
+            </select>
+          </label>
+          <div v-if="sessionId" class="chat-session-actions">
+            <button
+              id="rename-session"
+              class="ghost"
+              title="重命名当前会话"
+              @click="renameHistory"
+            >
+              重命名
+            </button>
+            <button
+              id="delete-session"
+              class="ghost danger"
+              title="删除当前会话记录（不可恢复）"
+              @click="deleteHistory"
+            >
+              删除
+            </button>
+          </div>
+        </div>
+        <div class="chat-control-group">
+          <label class="field">
+            <span>模型</span>
+            <select id="provider" :value="provider" @change="selectProvider">
+              <option v-for="item in providers" :key="item.name" :value="item.name">
+                {{ item.name }}
+              </option>
+            </select>
+          </label>
+          <span id="model-name" class="muted">{{ modelLabel }}</span>
+          <button id="new-session" class="ghost" @click="emit('newSession')">
+            新会话
+          </button>
+        </div>
       </div>
     </div>
     <div id="messages" ref="messageBox" class="messages">
       <div v-if="!messages.length" class="empty">{{ emptyMessage }}</div>
       <div v-for="message in messages" :key="message.id" class="msg" :class="message.role">
-        <div class="who">
-          {{ message.role === 'user' ? '你' : message.role === 'error' ? '错误' : 'switchboard' }}
+        <div class="who">{{ roleLabel(message.role) }}</div>
+        <div v-if="message.role === 'sql'" class="sql-result">
+          <div class="sql-head">
+            <span class="sql-statement">{{ message.text }}</span>
+            <span v-if="message.sql" class="sql-elapsed">
+              {{ message.sql.elapsedMs }} ms
+            </span>
+          </div>
+          <div v-if="message.sql" class="sql-blocks">
+            <div
+              v-for="(block, index) in message.sql.blocks"
+              :key="index"
+              class="sql-block"
+            >
+              <div v-if="block.kind === 'rows'" class="sql-table-wrap">
+                <table class="sql-table">
+                  <thead>
+                    <tr>
+                      <th
+                        v-for="(column, c) in block.columns"
+                        :key="c"
+                        :class="{ numeric: numericColumns(block)[c] }"
+                      >
+                        {{ column }}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(row, r) in block.rows" :key="r">
+                      <td
+                        v-for="(cell, c) in row"
+                        :key="c"
+                        :class="{
+                          numeric: numericColumns(block)[c],
+                          null: cell === null,
+                        }"
+                      >
+                        {{ cellText(cell) }}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="sql-note">{{ blockNote(block) }}</div>
+            </div>
+          </div>
         </div>
-        <div class="text">{{ message.text }}</div>
+        <div v-else class="text">{{ message.text }}</div>
       </div>
     </div>
     <div id="scenes" class="scenes">
@@ -83,7 +257,7 @@ function submit(): void {
         id="chat-input"
         v-model="draft"
         autocomplete="off"
-        placeholder="例如：把客厅灯打开 / 主灯调到 60%"
+        placeholder="例如：把客厅灯打开 / 主灯调到 60% / /sql SELECT * FROM chat_sessions"
       />
       <button type="submit">发送</button>
     </form>

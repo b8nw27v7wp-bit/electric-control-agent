@@ -96,6 +96,7 @@ def make_context(
     *,
     scenes: SceneConfig | None = None,
     session_id: str = "test",
+    history=None,
 ) -> SkillContext:
     return SkillContext(
         gateway,
@@ -104,6 +105,7 @@ def make_context(
         make_resolver(registry),
         scenes=scenes,
         session_id=session_id,
+        history=history,
     )
 
 

@@ -20,6 +20,7 @@ from switchboard.devices.registry import DeviceRegistry
 from switchboard.devices.resolver import DeviceResolver, SignalConfig, empty_resolver
 from switchboard.errors import PolicyConfigError, ProfileError, SettingsError, SignalError
 from switchboard.gateway import CommandGateway
+from switchboard.history import HistoryError, HistoryStore
 from switchboard.models import SceneConfig, TransportKind
 from switchboard.policy.audit import AuditLog, JsonlSink
 from switchboard.policy.engine import (
@@ -32,6 +33,7 @@ from switchboard.policy.engine import (
 from switchboard.settings import RuntimeSettings, load_runtime_settings
 from switchboard.skills.base import Skill
 from switchboard.skills.builtin.emergency import EmergencyStopSkill
+from switchboard.skills.builtin.history_data import QueryHistorySkill, UpdateHistorySkill
 from switchboard.skills.builtin.meter import ListDevicesSkill, ReadMeterSkill
 from switchboard.skills.builtin.scene import SetSceneSkill
 from switchboard.skills.builtin.switch import SetLevelSkill, SetSwitchSkill
@@ -74,6 +76,8 @@ class Runtime:
     config_dir: Path
     settings: RuntimeSettings
     poller: StatePoller | None = None
+    #: 对话记录与用电历史。未启用时为 None，Web 接口返回 `enabled=false`。
+    history: HistoryStore | None = None
     _started: bool = field(default=False, repr=False)
     _start_results: dict[str, str | None] = field(default_factory=dict, repr=False)
     _start_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
@@ -362,6 +366,8 @@ def default_skills() -> list[Skill[Any]]:
         SetSwitchSkill(),
         SetLevelSkill(),
         SetSceneSkill(),
+        QueryHistorySkill(),
+        UpdateHistorySkill(),
         EmergencyStopSkill(),
     ]
 
@@ -407,6 +413,25 @@ def build_runtime(
     )
     skill_registry = SkillRegistry(skills if skills is not None else default_skills())
 
+    history: HistoryStore | None = None
+    history_settings = runtime_settings.history
+    if history_settings.enabled:
+        history_root = Path(history_settings.dir)
+        if not history_root.is_absolute():
+            # 与审计一致：相对路径以项目根（配置目录的上一级）为基准。
+            history_root = root.resolve().parent / history_root
+        try:
+            history = HistoryStore(
+                history_root,
+                chat_keep=history_settings.chat_keep,
+                sample_interval_s=history_settings.sample_interval_s,
+                retention_days=history_settings.retention_days,
+            )
+        except HistoryError as exc:
+            # 历史库打不开不能拖垮 Runtime：`switchboard stop` 也必须能启动。
+            logger.warning("使用历史不可用，已降级为关闭：%s", exc)
+            history = None
+
     poller: StatePoller | None = None
     refresh = runtime_settings.state_refresh
     if refresh.mode == "poll":
@@ -440,4 +465,5 @@ def build_runtime(
         config_dir=root,
         settings=runtime_settings,
         poller=poller,
+        history=history,
     )

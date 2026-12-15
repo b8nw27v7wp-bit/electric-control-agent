@@ -22,6 +22,8 @@ const {
   auditInfo,
   messages,
   emptyMessage,
+  historySessions,
+  sessionId,
   pending,
   confirmVisible,
   mockDevice,
@@ -39,6 +41,9 @@ const {
   openMock,
   sendChat,
   newSession,
+  openHistorySession,
+  renameHistorySession,
+  deleteHistorySession,
   dropSession,
   emergencyStop,
   resume,
@@ -57,7 +62,7 @@ const {
   peak: peakPower,
   energyKwh,
   hasPower,
-} = useTelemetry(devices)
+} = useTelemetry(devices, { restore: true })
 
 const settingsOpen = ref(false)
 
@@ -94,10 +99,15 @@ onBeforeUnmount(stop)
         :providers="providers"
         :provider="provider"
         :model-label="modelLabel"
+        :history="historySessions"
+        :session-id="sessionId"
         @send="sendChat"
         @new-session="newSession"
         @run-scene="runScene"
         @select-provider="selectProvider"
+        @open-history="openHistorySession"
+        @rename-history="renameHistorySession"
+        @delete-history="deleteHistorySession"
       />
       <AuditPanel :records="auditRecords" :empty="auditEmpty" :info="auditInfo" />
     </div>

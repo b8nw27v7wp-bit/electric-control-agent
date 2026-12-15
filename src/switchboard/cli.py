@@ -524,6 +524,7 @@ async def _chat(args: argparse.Namespace) -> int:
         gateway=rt.gateway,
         shadow=rt.shadow,
         scenes=rt.scenes,
+        history=rt.history.catalog if rt.history is not None else None,
     )
 
     print(f"switchboard chat（{mode}，会话 {session.session_id}）。输入 exit 退出。")

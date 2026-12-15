@@ -197,6 +197,249 @@ describe('useSwitchboard', () => {
     board.stop()
   })
 
+  it('启动时接上最近一段历史对话，下一条消息沿用原 session', async () => {
+    const board = useSwitchboard()
+    fetchMock.mockImplementation((path: string) => {
+      if (path === '/api/models') {
+        return Promise.resolve(
+          response({
+            default: 'deepseek',
+            providers: [
+              {
+                name: 'deepseek',
+                kind: 'openai_compat',
+                model: 'deepseek-chat',
+                key_set: true,
+              },
+            ],
+          }),
+        )
+      }
+      if (path === '/api/scenes') return Promise.resolve(response({}))
+      if (path === '/api/history/sessions?limit=100') {
+        return Promise.resolve(
+          response({
+            enabled: true,
+            sessions: [
+              {
+                session_id: 'session-old',
+                title: '上次的灯',
+                created_at: '2026-12-14T08:00:00Z',
+                updated_at: '2026-12-14T08:05:00Z',
+                provider: 'deepseek',
+                model: 'deepseek-chat',
+                message_count: 2,
+              },
+            ],
+          }),
+        )
+      }
+      if (path === '/api/history/sessions/session-old') {
+        return Promise.resolve(
+          response({
+            session_id: 'session-old',
+            title: '上次的灯',
+            created_at: '2026-12-14T08:00:00Z',
+            updated_at: '2026-12-14T08:05:00Z',
+            provider: 'deepseek',
+            model: 'deepseek-chat',
+            messages: [
+              { role: 'user', text: '把灯打开', ts: '2026-12-14T08:00:00Z' },
+              { role: 'assistant', text: '已打开', ts: '2026-12-14T08:01:00Z' },
+            ],
+          }),
+        )
+      }
+      if (path === '/api/state') return Promise.resolve(response(emptyState))
+      if (path.startsWith('/api/audit')) return Promise.resolve(response({ records: [] }))
+      return Promise.resolve(response({}, 500))
+    })
+
+    await board.start()
+
+    expect(board.sessionId.value).toBe('session-old')
+    expect(board.messages.value.map((item) => [item.role, item.text])).toEqual([
+      ['user', '把灯打开'],
+      ['assistant', '已打开'],
+    ])
+    board.stop()
+  })
+
+  it('重命名与删除历史会话调用对应接口，删除当前会话后清空面板', async () => {
+    const board = useSwitchboard()
+    const calls: string[] = []
+    fetchMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/history/sessions?limit=100') {
+        return Promise.resolve(response({ enabled: true, sessions: [] }))
+      }
+      if (path === '/api/history/sessions/session-1') {
+        calls.push(`${init?.method} ${String(init?.body ?? '')}`)
+        return Promise.resolve(response({ ok: true }))
+      }
+      return Promise.resolve(response({}, 500))
+    })
+    board.sessionId.value = 'session-1'
+    board.messages.value = [{ id: 1, role: 'user', text: '旧消息' }]
+
+    await board.renameHistorySession('session-1', '新标题')
+    await board.deleteHistorySession('session-1')
+
+    expect(calls[0]).toBe('PATCH {"title":"新标题"}')
+    expect(calls[1]).toBe('DELETE ')
+    expect(board.sessionId.value).toBeNull()
+    expect(board.messages.value).toEqual([])
+    expect(board.toast.value.text).toBe('已删除会话记录')
+    board.stop()
+  })
+
+  it('/sql 在输入框直接执行查询并以 SQL 消息展示结果', async () => {
+    const board = useSwitchboard()
+    fetchMock.mockImplementation((path: string) => {
+      if (path === '/api/history/sql') {
+        return Promise.resolve(
+          response({
+            ok: true,
+            statements: [
+              {
+                sql: 'SELECT 1 AS n',
+                kind: 'rows',
+                columns: ['n'],
+                rows: [[1]],
+                row_count: 1,
+                truncated: false,
+              },
+            ],
+            elapsed_ms: 1,
+          }),
+        )
+      }
+      if (path === '/api/history/sessions?limit=100') {
+        return Promise.resolve(response({ enabled: true, sessions: [] }))
+      }
+      return Promise.resolve(response({}, 500))
+    })
+
+    await board.sendChat('/sql SELECT 1 AS n')
+
+    expect(board.messages.value.map((item) => [item.role, item.text])).toEqual([
+      ['user', '/sql SELECT 1 AS n'],
+      ['sql', 'SELECT 1 AS n'],
+    ])
+    expect(board.messages.value[1].sql?.blocks[0]).toMatchObject({
+      kind: 'rows',
+      columns: ['n'],
+      rows: [[1]],
+      row_count: 1,
+    })
+    const call = fetchMock.mock.calls.find((entry) => entry[0] === '/api/history/sql')!
+    expect(JSON.parse(String((call[1] as RequestInit).body))).toEqual({
+      sql: 'SELECT 1 AS n',
+      confirm_write: false,
+    })
+    board.stop()
+  })
+
+  it('/sql 写语句经确认后才执行，取消则保持原状', async () => {
+    const board = useSwitchboard()
+    const submitted: boolean[] = []
+    fetchMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/history/sql') {
+        const body = JSON.parse(String(init?.body)) as {
+          sql: string
+          confirm_write: boolean
+        }
+        submitted.push(body.confirm_write)
+        if (!body.confirm_write) {
+          return Promise.resolve(
+            response({
+              ok: false,
+              requires_confirmation: true,
+              kind: 'write',
+              message: '需要确认',
+            }),
+          )
+        }
+        return Promise.resolve(
+          response({
+            ok: true,
+            statements: [
+              {
+                sql: body.sql,
+                kind: 'changes',
+                columns: [],
+                rows: [],
+                row_count: 1,
+                truncated: false,
+              },
+            ],
+          }),
+        )
+      }
+      if (path === '/api/history/sessions?limit=100') {
+        return Promise.resolve(response({ enabled: true, sessions: [] }))
+      }
+      return Promise.resolve(response({}, 500))
+    })
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true)
+
+    await board.sendChat('/sql DELETE FROM chat_sessions')
+    expect(submitted).toEqual([false])
+    expect(board.messages.value.at(-1)?.text).toBe('已取消 SQL 执行。')
+
+    await board.sendChat('/sql DELETE FROM chat_sessions')
+    expect(submitted).toEqual([false, false, true])
+    expect(board.messages.value.at(-1)?.text).toBe('DELETE FROM chat_sessions')
+    expect(board.messages.value.at(-1)?.sql?.blocks[0]).toMatchObject({
+      kind: 'changes',
+      row_count: 1,
+    })
+
+    confirm.mockRestore()
+    board.stop()
+  })
+
+  it('对话请求在途时拒绝切换历史，避免展示与会话错位', async () => {
+    const board = useSwitchboard()
+    let finish: ((value: Response) => void) | undefined
+    fetchMock.mockImplementation((path: string) => {
+      if (path === '/api/chat') {
+        return new Promise<Response>((resolve) => {
+          finish = resolve
+        })
+      }
+      if (path === '/api/state') return Promise.resolve(response(emptyState))
+      if (path.startsWith('/api/audit')) return Promise.resolve(response({ records: [] }))
+      if (path.startsWith('/api/history/sessions')) {
+        return Promise.resolve(response({ enabled: true, sessions: [] }))
+      }
+      return Promise.resolve(response({}, 500))
+    })
+
+    const pending = board.sendChat('你好')
+    await board.openHistorySession('session-old')
+
+    expect(board.toast.value.text).toContain('正在等待模型回复')
+    expect(
+      fetchMock.mock.calls.some((call) => String(call[0]).includes('session-old')),
+    ).toBe(false)
+
+    finish!(
+      response({
+        session_id: 'session-1',
+        provider: 'p',
+        model: 'm',
+        reset: false,
+        reply: '收到',
+        pending: [],
+      }),
+    )
+    await pending
+    board.stop()
+  })
+
   it('Token 输入同步到 localStorage，清空时移除', () => {
     const board = useSwitchboard()
 

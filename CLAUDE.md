@@ -70,6 +70,16 @@
   默认 `policy.yaml` 用水泵回路的 scoped `require_confirm` 让确认通道在
   agent 路径上可达。
 - Mock 初值预置与 `/api/mock/seed` 都按档案 `word_order` 编码。
+- 使用历史持久化（2026-12-14，SQLite）：`history/history.db` 保存对话记录
+  （展示消息 + 模型 `transcript`）、用电/回路功率采样与累计量；Web 启动自动接上
+  最近会话，下一条消息按存档 `transcript` 恢复上下文。对话里可用
+  `query_history` 查历史会话/用电，`update_history` 重命名或删除会话（删除需
+  `confirm=true`，当前会话不可删）；技能只拿到收窄的 `HistoryCatalog`，没有
+  原始连接或任意 SQL 入口。页面「历史」下拉也支持重命名/删除。对话输入框的
+  `/sql <语句>` 是人工 SQL 控制台：读语句直接执行，写语句需页面确认；
+  ATTACH/DETACH/VACUUM INTO 等跳出历史库的语句被拒绝，只作用于历史库。
+  历史库打不开时整体降级为关闭，不影响 `switchboard stop`。默认关闭，
+  `runtime.yaml` 的 `history.enabled` 打开；详见 `docs/history-persistence.md`。
 
 仍需现场或真实 key，不得写成已完成：
 
