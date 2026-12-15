@@ -18,7 +18,7 @@ import json
 import math
 import os
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from switchboard.agent.factory import build_llm, describe_llm
@@ -57,6 +57,7 @@ from switchboard.policy.audit import (
     read_audit_log,
     read_jsonl,
 )
+from switchboard.scheduling.models import ScheduledTask
 from switchboard.settings import key_source, load_llm_config, load_runtime_settings
 from switchboard.skills.base import SkillContext
 from switchboard.skills.builtin.scene import SetSceneArgs, SetSceneSkill
@@ -156,6 +157,24 @@ def _build_parser() -> argparse.ArgumentParser:
         help="校验设备档案与策略规则引用，不连设备",
     )
 
+    p_schedule = sub.add_parser(
+        "schedule", help="定时任务：查看列表、人工批准、取消（不连接设备）"
+    )
+    schedule_sub = p_schedule.add_subparsers(dest="schedule_action")
+    p_schedule_list = schedule_sub.add_parser(
+        "list", parents=[common], help="列出定时任务与批准状态"
+    )
+    p_schedule_list.add_argument("--json", action="store_true", help="输出 JSON")
+    schedule_actions = (
+        ("approve", "人工批准任务并授予无人值守执行权限"),
+        ("cancel", "取消任务"),
+    )
+    for action, help_text in schedule_actions:
+        p_action = schedule_sub.add_parser(action, parents=[common], help=help_text)
+        p_action.add_argument("task_id", help="任务 id，可用 schedule list 查看")
+        if action == "approve":
+            p_action.add_argument("--by", default="cli", help="批准人标识（进审计）")
+
     sub.add_parser("selftest", parents=[common], help="用 mock 跑一遍完整链路")
 
     p_chat = sub.add_parser("chat", parents=[common], help="进入对话")
@@ -205,6 +224,8 @@ async def _dispatch(args: argparse.Namespace) -> int:
             return await _audit(args)
         case "policy":
             return await _policy(args)
+        case "schedule":
+            return await _schedule(args)
         case "selftest":
             return await _selftest(args)
         case "chat":
@@ -310,6 +331,11 @@ async def _stop(args: argparse.Namespace) -> int:
         if error:
             print(f"[warn] {device_id} 连接失败：{error}", file=sys.stderr)
     receipts = await rt.gateway.emergency_stop(device_id=args.device, actor="cli-estop")
+    if rt.scheduler_store is not None:
+        # 共享任务库：推进急停代次并作废旧授权，复位后需人工重新批准。
+        rt.scheduler_store.register_estop(
+            actor="cli-estop", reason="急停触发，任务授权已失效"
+        )
     if not receipts:
         print("没有可断开的开关点。")
         await rt.stop()
@@ -429,6 +455,92 @@ async def _policy(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# schedule
+# --------------------------------------------------------------------------- #
+
+
+async def _schedule(args: argparse.Namespace) -> int:
+    """`schedule list|approve|cancel`：管理定时任务，不连接设备。"""
+    action = getattr(args, "schedule_action", None)
+    if action not in {"list", "approve", "cancel"}:
+        print(
+            "用法：switchboard schedule list|approve|cancel --config DIR",
+            file=sys.stderr,
+        )
+        return 2
+    rt = build_runtime(args.config)
+    store = rt.scheduler_store
+    if store is None:
+        print("定时任务未启用或存储不可用（检查 runtime.yaml 的 scheduler）。", file=sys.stderr)
+        return 2
+    if action == "list":
+        tasks = store.list_tasks()
+        if getattr(args, "json", False):
+            payload = {
+                "timezone": store.timezone,
+                "tasks": [item.model_dump(mode="json") for item in tasks],
+                "runs": [run.model_dump(mode="json") for run in store.list_runs(limit=30)],
+            }
+            print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
+            return 0
+        if not tasks:
+            print("还没有定时任务。")
+            return 0
+        for item in tasks:
+            when = f"cron {item.cron}" if item.cron else f"单次 {item.run_at}"
+            print(
+                f"{item.id}  [{item.approval_status.value}]  {item.name}\n"
+                f"  动作 {item.action_skill} {item.action_args}\n"
+                f"  计划 {when}（{item.timezone}）；下次 {item.next_run_at or '无'}\n"
+                f"  上次 {item.last_status or '未执行'} {item.last_detail}".rstrip()
+            )
+        return 0
+
+    task_id = args.task_id
+    now = datetime.now(UTC)
+    selected: ScheduledTask | None
+    try:
+        if action == "approve":
+            if rt.gateway.halted:
+                print("急停闩锁生效中，不能批准定时任务。", file=sys.stderr)
+                return 1
+            selected = store.approve_task(
+                task_id,
+                approved_by=args.by,
+                policy_confirm_hash=rt.policy.confirm_policy_fingerprint(),
+                approval_expires_at=now + timedelta(days=store.approval_ttl_days),
+                now=now,
+            )
+            event = "schedule_approved"
+            detail = f"批准定时任务「{selected.name}」"
+            print(
+                f"已批准 {selected.id}「{selected.name}」；下次执行 {selected.next_run_at}；"
+                f"授权到期 {selected.approval_expires_at}。"
+                "任务只在 switchboard serve 运行时执行。"
+            )
+        else:
+            selected = store.cancel_task(task_id, actor="cli", now=now)
+            if selected is None:
+                print(f"没有找到定时任务 {task_id!r}。", file=sys.stderr)
+                return 1
+            event = "schedule_cancelled"
+            detail = f"取消定时任务「{selected.name}」"
+            print(f"已取消 {selected.id}「{selected.name}」，后续不会再执行。")
+    except SwitchboardError as exc:
+        print(f"操作失败：{exc}", file=sys.stderr)
+        return 1
+    await rt.audit.start()
+    rt.audit.record_event(
+        event,
+        actor=f"cli:{getattr(args, 'by', 'cli')}",
+        detail=detail,
+        data={"task_id": selected.id},
+    )
+    await rt.audit.stop()
+    return 0
+
+
+# --------------------------------------------------------------------------- #
 # selftest
 # --------------------------------------------------------------------------- #
 
@@ -488,7 +600,7 @@ async def _selftest(args: argparse.Namespace) -> int:
     power = await rt.gateway.read("power_distribution_room", "power_total")
     check(
         "配电房读数与缩放",
-        abs(float(voltage.value) - 220.0) < 1e-6 and abs(float(power.value) - 3.2) < 1e-4,
+        abs(float(voltage.value) - 220.0) < 1e-6 and abs(float(power.value) - 1267.25) < 1e-2,
         f"电压={voltage.value}V 功率={power.value}kW",
     )
 
@@ -592,6 +704,9 @@ async def _chat(args: argparse.Namespace) -> int:
         shadow=rt.shadow,
         scenes=rt.scenes,
         history=rt.history.catalog if rt.history is not None else None,
+        weather=rt.weather,
+        schedules=rt.scheduler_store,
+        schedule_timezone=rt.settings.scheduler.timezone,
     )
 
     print(f"switchboard chat（{mode}，会话 {session.session_id}）。输入 exit 退出。")

@@ -143,28 +143,27 @@ async def test_telemetry_accumulates_and_reloads(tmp_path) -> None:
         t0 = utcnow()
 
         first = store.record(runtime.shadow, runtime.registry, now=t0)
-        assert first.power_kw == pytest.approx(3.2)
+        assert first.power_kw == pytest.approx(1267.25)
         assert first.energy_kwh == 0.0
         assert "power_distribution_room.power_total" in first.circuits
 
         second = store.record(
             runtime.shadow, runtime.registry, now=t0 + timedelta(seconds=1)
         )
-        assert second.energy_kwh == pytest.approx(3.2 / 3600, rel=1e-3)
-        assert store.totals.circuits["power_distribution_room.power_total"].energy_kwh == pytest.approx(
-            second.energy_kwh
-        )
+        assert second.energy_kwh == pytest.approx(1267.25 / 3600, rel=1e-3)
+        circuit = store.totals.circuits["power_distribution_room.power_total"]
+        assert circuit.energy_kwh == pytest.approx(second.energy_kwh)
         assert len(store.recent(60)) >= 2
 
         # 重启：SQLite 里的累计行被重新装载，而不是从零开始。
         reloaded = HistoryStore(tmp_path / "history").telemetry
         assert reloaded.totals.energy_kwh == pytest.approx(second.energy_kwh)
-        assert reloaded.totals.peak_kw == pytest.approx(3.2)
+        assert reloaded.totals.peak_kw == pytest.approx(1267.25)
 
         window = reloaded.aggregate(since_ms=int((t0 - timedelta(minutes=1)).timestamp() * 1000))
         assert window["samples"] >= 2
         assert window["energy_kwh"] == pytest.approx(second.energy_kwh, rel=1e-3)
-        assert window["peak_kw"] == pytest.approx(3.2)
+        assert window["peak_kw"] == pytest.approx(1267.25)
         assert window["first_t"] is not None
 
         # 断档超过 max_gap_s：不补算，也不把旧值当成刚刚读到。
@@ -275,7 +274,7 @@ def test_telemetry_endpoint_reports_persisted_totals(tmp_path) -> None:
         assert body["enabled"] is True
         assert body["sample_interval_s"] == 60.0
         assert body["energy_kwh"] >= 0
-        assert body["peak_kw"] == pytest.approx(3.2)
+        assert body["peak_kw"] == pytest.approx(1267.25)
         assert body["samples"]
         assert isinstance(body["samples"][0]["t"], int)
         assert "power_distribution_room.power_total" in body["circuits"]

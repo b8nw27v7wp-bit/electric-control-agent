@@ -1,8 +1,8 @@
-# 医院机房监看档案（只读）：设备状态面板展示用。
+# 医院机房监看档案（只读）：设备状态面板展示与 agent 查询用。
 # 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
 #   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
 #   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
-#   - 不加入 config/signals.yaml 与 policy.yaml，不参与急停；需要远程控制时再补可写点与信号。
+#   - 全部点为只读并已加入 config/signals.yaml 供查询；不加入 policy.yaml、不参与急停，无软件写入口。
 # 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
 # 设备与部署范围：医用气体储存设备、输送泵组；压力/纯度/浓度；防爆型传感器与视频监控；防爆巡检机器人；网关；1:1 BIM + 摄像头。
 
@@ -19,6 +19,7 @@ transport:
     ex_zone_alarm: false
     delivery_pump_run_count: 1
     robot_status: 1
+    gas_concentration: 12
 points:
   oxygen_pressure:
     kind: input_register
@@ -78,10 +79,19 @@ points:
     writable: false
     unit: 台
     stale_after: 2s
+  # 0=待机，1=巡检，2=故障（演示枚举，以现场为准）
   robot_status:
     kind: input_register
     address: 5
     dtype: uint16
     label: 防爆巡检机器人状态
     writable: false
+    stale_after: 2s
+  gas_concentration:
+    kind: input_register
+    address: 6
+    dtype: uint16
+    label: 气体浓度
+    writable: false
+    unit: ppm
     stale_after: 2s

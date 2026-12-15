@@ -81,15 +81,15 @@ def test_probe_recommends_big_on_default_config(tmp_path) -> None:
         "--point",
         "power_distribution_room.power_total",
         "--expect",
-        "3.2",
+        "1267.25",
         "--json",
     )
     report = report_of(proc)
 
     assert proc.returncode == 0
     assert report["profile_word_order"] == "big"
-    assert report["raw"] == [0x404C, 0xCCCD]
-    assert report["decoded"]["big"] == 3.200000047683716
+    assert report["raw"] == [0x449E, 0x6800]
+    assert report["decoded"]["big"] == 1267.25
     assert report["matches"] == {"big": True, "little": False}
     assert report["recommended"] == "big"
 

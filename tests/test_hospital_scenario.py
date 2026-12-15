@@ -43,6 +43,11 @@ def test_room_signals_resolve_to_expected_points() -> None:
         "fresh_air_valve_setpoint": ("fresh_air_plant", "fresh_air_valve_setpoint"),
         "hx_valve_opening_setpoint": ("heat_exchanger_plant", "valve_opening_setpoint"),
         "dhw_pump_enable": ("dhw_plant", "dhw_pump_enable"),
+        "fresh_diffuser_direction_setpoint": (
+            "fresh_air_plant",
+            "diffuser_direction_setpoint",
+        ),
+        "power_room_main_breaker": ("power_distribution_room", "main_breaker"),
     }
     for signal, (device_id, point) in cases.items():
         device, spec = rt.resolver.resolve(signal)

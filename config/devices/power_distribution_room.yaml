@@ -1,8 +1,8 @@
-# 医院机房监看档案（只读）：设备状态面板展示用。
+# 医院机房监看档案（只读）：设备状态面板展示与 agent 查询用。
 # 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
 #   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
 #   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
-#   - 不加入 config/signals.yaml 与 policy.yaml，不参与急停；需要远程控制时再补可写点与信号。
+#   - 全部点为只读并已加入 config/signals.yaml 供查询；不加入 policy.yaml、不参与急停，无软件写入口。
 # 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
 # 设备与部署范围：高低压配电柜、变压器；电压/电流/功率/能耗；红外测温、电弧故障探测；与医院 EMS 能耗对接；防爆巡检机器人；网关；1:1 BIM + 摄像头。
 
@@ -12,17 +12,22 @@ transport:
   kind: mock
   initial:
     voltage_l_n: 220.0
-    current_a: 12.34
-    power_total: 3.2
-    energy_total: 12580.6
+    current_a: 1920.0
+    power_total: 1267.25
+    energy_total: 2865205.25
     transformer_temp: 45.0
     ir_hotspot_temp: 58.0
     arc_fault_alarm: false
     hv_cabinet_status: true
     lv_cabinet_status: true
     ems_link_status: true
-    main_breaker: false
+    main_breaker: true
     ups_running: true
+    voltage_b: 220.0
+    voltage_c: 220.0
+    current_b: 1920.0
+    current_c: 1920.0
+    robot_status: 1
 points:
   voltage_l_n:
     kind: input_register
@@ -39,7 +44,6 @@ points:
     dtype: uint16
     label: A相电流
     writable: false
-    scale: 0.01
     unit: A
     stale_after: 2s
   power_total:
@@ -105,16 +109,58 @@ points:
     writable: false
     stale_after: 10s
   main_breaker:
-    kind: coil
-    address: 0
+    kind: discrete_input
+    address: 4
     dtype: bool
     label: 进线总闸
     writable: false
     stale_after: 10s
   ups_running:
-    kind: coil
-    address: 1
+    kind: discrete_input
+    address: 5
     dtype: bool
     label: UPS 运行
     writable: false
     stale_after: 10s
+  voltage_b:
+    kind: input_register
+    address: 4
+    dtype: uint16
+    label: B相电压
+    writable: false
+    scale: 0.1
+    unit: V
+    stale_after: 2s
+  voltage_c:
+    kind: input_register
+    address: 5
+    dtype: uint16
+    label: C相电压
+    writable: false
+    scale: 0.1
+    unit: V
+    stale_after: 2s
+  current_b:
+    kind: input_register
+    address: 6
+    dtype: uint16
+    label: B相电流
+    writable: false
+    unit: A
+    stale_after: 2s
+  current_c:
+    kind: input_register
+    address: 7
+    dtype: uint16
+    label: C相电流
+    writable: false
+    unit: A
+    stale_after: 2s
+  # 0=待机，1=巡检，2=故障（演示枚举，以现场为准）
+  robot_status:
+    kind: input_register
+    address: 8
+    dtype: uint16
+    label: 防爆巡检机器人状态
+    writable: false
+    stale_after: 2s

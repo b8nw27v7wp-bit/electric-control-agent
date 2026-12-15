@@ -2,7 +2,7 @@
 # 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
 #   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
 #   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
-#   - 监测点只读；可写控制点（启停/阀位设定）已加入 config/signals.yaml 与 policy.yaml，纳入急停。
+#   - 全部点已加入 config/signals.yaml（监测点只读，可写控制点见 policy.yaml）；除保持型设定外纳入急停。
 # 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
 # 设备与部署范围：总控泵 2 台、板式换热器 6 台；板换进出口温压与换热效率；PID 参数（阀门开度）；流量计（管网流速）；漏水检测；网关；1:1 BIM + 摄像头。
 
@@ -23,6 +23,11 @@ transport:
     leak_alarm: false
     control_pump_enable: true
     valve_opening_setpoint: 60
+    pipe_flow: 38.5
+    primary_in_pressure: 0.65
+    primary_out_pressure: 0.50
+    secondary_in_pressure: 0.45
+    secondary_out_pressure: 0.40
 points:
   control_pump_run_count:
     kind: input_register
@@ -116,6 +121,7 @@ points:
     label: 总控泵启停
     writable: true
     min_interval: 1s
+    stale_after: 2s
   valve_opening_setpoint:
     kind: holding_register
     address: 10
@@ -126,3 +132,49 @@ points:
     min_value: 0
     max_value: 100
     min_interval: 1s
+    stale_after: 2s
+  pipe_flow:
+    kind: input_register
+    address: 9
+    dtype: uint16
+    label: 管网流量
+    writable: false
+    scale: 0.1
+    unit: m³/h
+    stale_after: 2s
+  primary_in_pressure:
+    kind: input_register
+    address: 10
+    dtype: uint16
+    label: 一次侧进口压力
+    writable: false
+    scale: 0.01
+    unit: MPa
+    stale_after: 2s
+  primary_out_pressure:
+    kind: input_register
+    address: 11
+    dtype: uint16
+    label: 一次侧出口压力
+    writable: false
+    scale: 0.01
+    unit: MPa
+    stale_after: 2s
+  secondary_in_pressure:
+    kind: input_register
+    address: 12
+    dtype: uint16
+    label: 二次侧进口压力
+    writable: false
+    scale: 0.01
+    unit: MPa
+    stale_after: 2s
+  secondary_out_pressure:
+    kind: input_register
+    address: 13
+    dtype: uint16
+    label: 二次侧出口压力
+    writable: false
+    scale: 0.01
+    unit: MPa
+    stale_after: 2s

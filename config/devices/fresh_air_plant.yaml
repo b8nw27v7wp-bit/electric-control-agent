@@ -2,7 +2,9 @@
 # 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
 #   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
 #   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
-#   - 监测点只读；可写控制点（启停/阀位设定）已加入 config/signals.yaml 与 policy.yaml，纳入急停。
+#   - 全部点已加入 config/signals.yaml（监测点只读，可写控制点见 policy.yaml）；除保持型设定外纳入急停。
+#   - 可调送风装置支持风量（diffuser_airflow_setpoint）与风向（diffuser_direction_setpoint）设定；
+#     AI 摄像头人流轨迹与 BIM 非 Modbus 内容不建点，仅建人流密度。
 # 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
 # 设备与部署范围：空调新风机组、空气处理机；送风量/风速/温湿度；气溶胶浓度；人流密度与轨迹（AI 摄像头）；可调式送风装置（风量/风向）；网关；1:1 BIM + 摄像头。
 
@@ -25,6 +27,9 @@ transport:
     diffuser_enable: true
     fresh_air_valve_setpoint: 60
     diffuser_airflow_setpoint: 70
+    supply_air_temp_setpoint: 24.0
+    waiting_aerosol_concentration: 6
+    diffuser_direction_setpoint: 30
 points:
   supply_air_volume:
     kind: input_register
@@ -115,6 +120,7 @@ points:
     label: 送风机启停
     writable: true
     min_interval: 1s
+    stale_after: 2s
   diffuser_enable:
     kind: coil
     address: 1
@@ -122,6 +128,7 @@ points:
     label: 可调送风装置启停
     writable: true
     min_interval: 1s
+    stale_after: 2s
   fresh_air_valve_setpoint:
     kind: holding_register
     address: 10
@@ -132,6 +139,7 @@ points:
     min_value: 0
     max_value: 100
     min_interval: 1s
+    stale_after: 2s
   diffuser_airflow_setpoint:
     kind: holding_register
     address: 11
@@ -142,3 +150,38 @@ points:
     min_value: 0
     max_value: 100
     min_interval: 1s
+    stale_after: 2s
+  supply_air_temp_setpoint:
+    kind: holding_register
+    address: 12
+    dtype: uint16
+    scale: 0.1
+    label: 送风温度设定
+    writable: true
+    unit: °C
+    min_value: 18
+    max_value: 28
+    min_interval: 5s
+    # 温度设定是调节量，不是执行机构输出；急停由设备启停点负责，避免把设定值误写成 0℃。
+    emergency_stop: false
+    stale_after: 2s
+  waiting_aerosol_concentration:
+    kind: input_register
+    address: 8
+    dtype: uint16
+    label: 候诊区气溶胶浓度
+    writable: false
+    unit: pcs/L
+    stale_after: 2s
+  diffuser_direction_setpoint:
+    kind: holding_register
+    address: 13
+    dtype: uint16
+    label: 可调送风风向设定
+    writable: true
+    unit: °
+    min_value: 0
+    max_value: 360
+    min_interval: 5s
+    stale_after: 2s
+    emergency_stop: false

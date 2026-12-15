@@ -118,8 +118,8 @@ def test_sim_serves_profile_points_and_round_trips_writes(tmp_path: Path) -> Non
 
         power = cli(config_dir, "read", "power_distribution_room", "power_total", "--raw")
         assert power.returncode == 0, power.stderr
-        assert "3.2" in power.stdout
-        assert "0x404C 0xCCCD" in power.stdout
+        assert "1267.25" in power.stdout
+        assert "0x449E 0x6800" in power.stdout
         assert "word_order=big" in power.stdout
 
         written = cli(config_dir, "set", "fresh_air_plant", "supply_fan_enable", "off")

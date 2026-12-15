@@ -78,7 +78,7 @@
 |---|---|---|
 | 开关 | `light-on` / `hall-light-off` / `alias-main-light` | 信号名与别名（客厅灯、主灯 → `living_light`）落到正确点位，回读一致 |
 | 调光 | `dim-30` / `dim-full` | 百分比 → 工程值（0–100 寄存器）正确 |
-| 抄表 | `read-voltage` / `read-power` / `read-multi` | 读数来自 `read_meter`，数值进入答复（220 V / 3.2 kW / 12.34 A） |
+| 抄表 | `read-voltage` / `read-power` / `read-multi` | 读数来自 `read_meter`，数值进入答复（220 V / 1267.25 kW / 1920 A） |
 | 查询 | `list-signals` / `ask-status` | 先查清单；状态问题不产生写入 |
 | 场景 | `scene-outpatient` / `scene-night` | 预置相反状态后执行场景，逐点回读目标值（避免"目标值恰好等于初始值"的假绿） |
 | 医院机房 | `hospital-read-chilled` / `hospital-read-boiler-pressure` / `hospital-read-water-pressure` / `hospital-read-gas-pressure` / `hospital-read-power-room` / `hospital-valve-level` / `hospital-pump-confirm` | 机房读数路由到正确信号；板换调节阀百分比设定；生活热水循环泵启停进入待确认 |

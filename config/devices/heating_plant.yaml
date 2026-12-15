@@ -2,7 +2,7 @@
 # 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
 #   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
 #   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
-#   - 监测点只读；可写控制点（启停/阀位设定）已加入 config/signals.yaml 与 policy.yaml，纳入急停。
+#   - 全部点已加入 config/signals.yaml（监测点只读，可写控制点见 policy.yaml）；除保持型设定外纳入急停。
 # 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
 # 设备与部署范围：空调热水机组（锅炉）4 台、空调热水循环泵 3 台、克雷登蒸汽发生器 3 台；每台设备进出口温度/压力、电流电压功率、振动与声像；漏水检测；网关；1:1 BIM + 摄像头。
 
@@ -24,6 +24,12 @@ transport:
     boiler_enable: true
     circulator_enable: true
     steam_gen_enable: true
+    boiler_inlet_temp: 55.0
+    boiler_inlet_pressure: 0.35
+    boiler_current_a: 45.0
+    boiler_voltage_v: 380.0
+    boiler_power_kw: 28.5
+    boiler_vibration_mm_s: 2.4
 points:
   boiler_run_count:
     kind: input_register
@@ -114,6 +120,7 @@ points:
     label: 锅炉机组启停
     writable: true
     min_interval: 1s
+    stale_after: 2s
   circulator_enable:
     kind: coil
     address: 1
@@ -121,6 +128,7 @@ points:
     label: 热水循环泵启停
     writable: true
     min_interval: 1s
+    stale_after: 2s
   steam_gen_enable:
     kind: coil
     address: 2
@@ -128,3 +136,58 @@ points:
     label: 蒸汽发生器启停
     writable: true
     min_interval: 1s
+    stale_after: 2s
+  boiler_inlet_temp:
+    kind: input_register
+    address: 8
+    dtype: uint16
+    label: 锅炉进口温度（平均）
+    writable: false
+    scale: 0.1
+    unit: °C
+    stale_after: 2s
+  boiler_inlet_pressure:
+    kind: input_register
+    address: 9
+    dtype: uint16
+    label: 锅炉进口压力（平均）
+    writable: false
+    scale: 0.01
+    unit: MPa
+    stale_after: 2s
+  boiler_current_a:
+    kind: input_register
+    address: 10
+    dtype: uint16
+    label: 锅炉运行电流（平均）
+    writable: false
+    scale: 0.1
+    unit: A
+    stale_after: 2s
+  boiler_voltage_v:
+    kind: input_register
+    address: 11
+    dtype: uint16
+    label: 锅炉运行电压（平均）
+    writable: false
+    scale: 0.1
+    unit: V
+    stale_after: 2s
+  boiler_power_kw:
+    kind: input_register
+    address: 12
+    dtype: uint16
+    label: 锅炉运行功率（平均）
+    writable: false
+    scale: 0.1
+    unit: kW
+    stale_after: 2s
+  boiler_vibration_mm_s:
+    kind: input_register
+    address: 13
+    dtype: uint16
+    label: 锅炉轴承振动烈度
+    writable: false
+    scale: 0.1
+    unit: mm/s
+    stale_after: 2s

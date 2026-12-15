@@ -5,9 +5,9 @@
 
 用法::
 
-    # 已知这台表的总功率应该是 3.2 kW
+    # 已知配电房总功率应该是 1267.25 kW
     python scripts/word_order_probe.py --config config \
-        --point power_distribution_room.power_total --expect 3.2
+        --point power_distribution_room.power_total --expect 1267.25
 
     # 只看两种字序各自解出什么
     python scripts/word_order_probe.py --config config \

@@ -7,6 +7,7 @@
 # Skill、提示词、审计口径都不用动。
 
 signals:
+
   # === 医院机房（只读监看 + 可写控制点） ===
 
   # --- 中央空调热水机房 ---
@@ -62,6 +63,30 @@ signals:
     device: heating_plant
     point: steam_gen_enable
     label: 蒸汽发生器启停
+  heating_boiler_inlet_temp:
+    device: heating_plant
+    point: boiler_inlet_temp
+    label: 锅炉进口温度（平均）
+  heating_boiler_inlet_pressure:
+    device: heating_plant
+    point: boiler_inlet_pressure
+    label: 锅炉进口压力（平均）
+  heating_boiler_current_a:
+    device: heating_plant
+    point: boiler_current_a
+    label: 锅炉运行电流（平均）
+  heating_boiler_voltage_v:
+    device: heating_plant
+    point: boiler_voltage_v
+    label: 锅炉运行电压（平均）
+  heating_boiler_power_kw:
+    device: heating_plant
+    point: boiler_power_kw
+    label: 锅炉运行功率（平均）
+  heating_boiler_vibration_mm_s:
+    device: heating_plant
+    point: boiler_vibration_mm_s
+    label: 锅炉轴承振动烈度
 
   # --- 中央空调冷冻机房 ---
   chiller_run_count:
@@ -124,20 +149,32 @@ signals:
     device: chiller_plant
     point: cooling_pump_enable
     label: 冷却泵启停
+  chiller_chilled_water_flow:
+    device: chiller_plant
+    point: chilled_water_flow
+    label: 冷冻水流量
+  chiller_cumulative_load:
+    device: chiller_plant
+    point: cumulative_load
+    label: 累计冷负荷
+  chiller_acceleration:
+    device: chiller_plant
+    point: acceleration
+    label: 机组振动加速度
+  chiller_angular_velocity:
+    device: chiller_plant
+    point: angular_velocity
+    label: 机组角速度
+  chiller_ir_hotspot_temp:
+    device: chiller_plant
+    point: ir_hotspot_temp
+    label: 红外热成像最高点
 
   # --- 生活热水机房 ---
-  dhw_low_zone_pump_run:
-    device: dhw_plant
-    point: low_zone_pump_run
-    label: 低区热水泵运行
   dhw_mid_zone_pump_run_count:
     device: dhw_plant
     point: mid_zone_pump_run_count
     label: 中区热水泵运行台数
-  dhw_high_zone_pump_run:
-    device: dhw_plant
-    point: high_zone_pump_run
-    label: 高区热水泵运行
   dhw_bldg6_pump_run_count:
     device: dhw_plant
     point: bldg6_pump_run_count
@@ -170,6 +207,42 @@ signals:
     device: dhw_plant
     point: dhw_pump_enable
     label: 热水循环泵启停
+  dhw_low_zone_pump_run_count:
+    device: dhw_plant
+    point: low_zone_pump_run_count
+    label: 低区热水泵运行台数
+  dhw_high_zone_pump_run_count:
+    device: dhw_plant
+    point: high_zone_pump_run_count
+    label: 高区热水泵运行台数
+  dhw_low_zone_pressure:
+    device: dhw_plant
+    point: low_zone_pressure
+    label: 低区热水泵出口压力
+  dhw_mid_zone_pressure:
+    device: dhw_plant
+    point: mid_zone_pressure
+    label: 中区热水泵出口压力
+  dhw_high_zone_pressure:
+    device: dhw_plant
+    point: high_zone_pressure
+    label: 高区热水泵出口压力
+  dhw_low_zone_flow:
+    device: dhw_plant
+    point: low_zone_flow
+    label: 低区热水流量
+  dhw_mid_zone_flow:
+    device: dhw_plant
+    point: mid_zone_flow
+    label: 中区热水流量
+  dhw_high_zone_flow:
+    device: dhw_plant
+    point: high_zone_flow
+    label: 高区热水流量
+  dhw_pipe_vibration_mm_s:
+    device: dhw_plant
+    point: pipe_vibration_mm_s
+    label: 管道振动烈度
 
   # --- 热水板换机房 ---
   hx_control_pump_run_count:
@@ -220,6 +293,26 @@ signals:
     device: heat_exchanger_plant
     point: valve_opening_setpoint
     label: 二次侧调节阀开度设定
+  hx_pipe_flow:
+    device: heat_exchanger_plant
+    point: pipe_flow
+    label: 管网流量
+  hx_primary_in_pressure:
+    device: heat_exchanger_plant
+    point: primary_in_pressure
+    label: 一次侧进口压力
+  hx_primary_out_pressure:
+    device: heat_exchanger_plant
+    point: primary_out_pressure
+    label: 一次侧出口压力
+  hx_secondary_in_pressure:
+    device: heat_exchanger_plant
+    point: secondary_in_pressure
+    label: 二次侧进口压力
+  hx_secondary_out_pressure:
+    device: heat_exchanger_plant
+    point: secondary_out_pressure
+    label: 二次侧出口压力
 
   # --- 生活水泵房 ---
   water_low_zone_run_count:
@@ -274,6 +367,10 @@ signals:
     device: water_pump_room
     point: high_zone_pump_enable
     label: 高区水泵启停
+  water_pump_current_a:
+    device: water_pump_room
+    point: pump_current_a
+    label: 水泵运行电流
 
   # --- 医用气体机房 ---
   gas_oxygen_pressure:
@@ -308,6 +405,10 @@ signals:
     device: medical_gas_plant
     point: robot_status
     label: 防爆巡检机器人状态
+  gas_concentration:
+    device: medical_gas_plant
+    point: gas_concentration
+    label: 气体浓度
 
   # --- 配电房 ---
   power_room_voltage_l_n:
@@ -358,6 +459,26 @@ signals:
     device: power_distribution_room
     point: ups_running
     label: UPS 运行
+  power_room_voltage_b:
+    device: power_distribution_room
+    point: voltage_b
+    label: B相电压
+  power_room_voltage_c:
+    device: power_distribution_room
+    point: voltage_c
+    label: C相电压
+  power_room_current_b:
+    device: power_distribution_room
+    point: current_b
+    label: B相电流
+  power_room_current_c:
+    device: power_distribution_room
+    point: current_c
+    label: C相电流
+  power_room_robot_status:
+    device: power_distribution_room
+    point: robot_status
+    label: 防爆巡检机器人状态
 
   # --- 空调新风机房 ---
   fresh_supply_air_volume:
@@ -416,3 +537,15 @@ signals:
     device: fresh_air_plant
     point: diffuser_airflow_setpoint
     label: 可调送风风量设定
+  fresh_supply_air_temp_setpoint:
+    device: fresh_air_plant
+    point: supply_air_temp_setpoint
+    label: 送风温度设定
+  fresh_waiting_aerosol_concentration:
+    device: fresh_air_plant
+    point: waiting_aerosol_concentration
+    label: 候诊区气溶胶浓度
+  fresh_diffuser_direction_setpoint:
+    device: fresh_air_plant
+    point: diffuser_direction_setpoint
+    label: 可调送风风向设定

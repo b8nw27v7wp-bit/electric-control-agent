@@ -34,6 +34,23 @@ rules:
     min: 0
     max: 100
 
+  - id: R-fresh-dir
+    type: range
+    device: fresh_air_plant
+    points: [diffuser_direction_setpoint]
+    min: 0
+    max: 360
+    reason: 可调送风风向设定超出 0..360°
+
+  # 送风温度设定：现场允许 18..28℃。定时/天气调温只改这个设定点，不直接启停设备。
+  - id: R-fresh-temp
+    type: range
+    device: fresh_air_plant
+    points: [supply_air_temp_setpoint]
+    min: 18
+    max: 28
+    reason: 送风温度设定超出舒适与设备允许范围
+
   # 锅炉、机组、水泵类设备启停：任何来源的操作都要人工确认。
   - id: CF-heating
     type: require_confirm

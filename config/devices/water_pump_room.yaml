@@ -2,7 +2,7 @@
 # 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
 #   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
 #   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
-#   - 监测点只读；可写控制点（启停/阀位设定）已加入 config/signals.yaml 与 policy.yaml，纳入急停。
+#   - 全部点已加入 config/signals.yaml（监测点只读，可写控制点见 policy.yaml）；除保持型设定外纳入急停。
 # 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
 # 设备与部署范围：低区水泵 3 台、中区 4 台、高区 3 台；电流/出口压力/供水量；振动与声纹；漏水检测；网关；1:1 BIM + 摄像头。
 
@@ -14,9 +14,9 @@ transport:
     low_zone_run_count: 2
     mid_zone_run_count: 3
     high_zone_run_count: 2
-    low_zone_pressure: 350.0
-    mid_zone_pressure: 450.0
-    high_zone_pressure: 620.0
+    low_zone_pressure: 0.35
+    mid_zone_pressure: 0.45
+    high_zone_pressure: 0.62
     supply_flow: 42.0
     pump_vibration: 2.8
     voice_anomaly: false
@@ -24,6 +24,7 @@ transport:
     low_zone_pump_enable: true
     mid_zone_pump_enable: true
     high_zone_pump_enable: true
+    pump_current_a: 18.6
 points:
   low_zone_run_count:
     kind: input_register
@@ -55,8 +56,8 @@ points:
     dtype: uint16
     label: 低区出口压力
     writable: false
-    scale: 0.1
-    unit: kPa
+    scale: 0.01
+    unit: MPa
     stale_after: 2s
   mid_zone_pressure:
     kind: input_register
@@ -64,8 +65,8 @@ points:
     dtype: uint16
     label: 中区出口压力
     writable: false
-    scale: 0.1
-    unit: kPa
+    scale: 0.01
+    unit: MPa
     stale_after: 2s
   high_zone_pressure:
     kind: input_register
@@ -73,8 +74,8 @@ points:
     dtype: uint16
     label: 高区出口压力
     writable: false
-    scale: 0.1
-    unit: kPa
+    scale: 0.01
+    unit: MPa
     stale_after: 2s
   supply_flow:
     kind: input_register
@@ -115,6 +116,7 @@ points:
     label: 低区水泵启停
     writable: true
     min_interval: 1s
+    stale_after: 2s
   mid_zone_pump_enable:
     kind: coil
     address: 1
@@ -122,6 +124,7 @@ points:
     label: 中区水泵启停
     writable: true
     min_interval: 1s
+    stale_after: 2s
   high_zone_pump_enable:
     kind: coil
     address: 2
@@ -129,3 +132,13 @@ points:
     label: 高区水泵启停
     writable: true
     min_interval: 1s
+    stale_after: 2s
+  pump_current_a:
+    kind: input_register
+    address: 8
+    dtype: uint16
+    label: 水泵运行电流
+    writable: false
+    scale: 0.01
+    unit: A
+    stale_after: 2s

@@ -10,7 +10,7 @@
 
     # 地址基准核对：确认某个点读到的原始字与设备手册一致
     .venv/Scripts/python scripts/hardware_check.py --config config \
-        --expect-raw power_distribution_room.power_total=0x0000,0x404C
+        --expect-raw power_distribution_room.power_total=0x449E,0x6800
 
     # 量程/缩放核对：确认解码后的工程值
     .venv/Scripts/python scripts/hardware_check.py --config config \

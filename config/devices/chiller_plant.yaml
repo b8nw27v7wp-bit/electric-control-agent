@@ -2,7 +2,7 @@
 # 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
 #   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
 #   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
-#   - 监测点只读；可写控制点（启停/阀位设定）已加入 config/signals.yaml 与 policy.yaml，纳入急停。
+#   - 全部点已加入 config/signals.yaml（监测点只读，可写控制点见 policy.yaml）；除保持型设定外纳入急停。
 # 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
 # 设备与部署范围：中央空调机 5 台、冷冻泵 1 台、冷却泵 5 台；流量计与进出口温度、瞬时/累计负荷；惯性/红外热成像；室外温湿度与辐照；漏水检测；网关；1:1 BIM + 摄像头。
 
@@ -26,6 +26,11 @@ transport:
     chiller_enable: true
     chilled_pump_enable: true
     cooling_pump_enable: true
+    chilled_water_flow: 145.0
+    cumulative_load: 185620.5
+    acceleration: 0.35
+    angular_velocity: 0.12
+    ir_hotspot_temp: 41.5
 points:
   chiller_run_count:
     kind: input_register
@@ -134,6 +139,7 @@ points:
     label: 冷水机组启停
     writable: true
     min_interval: 1s
+    stale_after: 2s
   chilled_pump_enable:
     kind: coil
     address: 1
@@ -141,6 +147,7 @@ points:
     label: 冷冻泵启停
     writable: true
     min_interval: 1s
+    stale_after: 2s
   cooling_pump_enable:
     kind: coil
     address: 2
@@ -148,3 +155,48 @@ points:
     label: 冷却泵启停
     writable: true
     min_interval: 1s
+    stale_after: 2s
+  chilled_water_flow:
+    kind: input_register
+    address: 10
+    dtype: uint16
+    label: 冷冻水流量
+    writable: false
+    scale: 0.1
+    unit: m³/h
+    stale_after: 2s
+  cumulative_load:
+    kind: holding_register
+    address: 102
+    dtype: float32
+    label: 累计冷负荷
+    writable: false
+    unit: kWh
+    stale_after: 2s
+  acceleration:
+    kind: input_register
+    address: 11
+    dtype: uint16
+    label: 机组振动加速度
+    writable: false
+    scale: 0.01
+    unit: m/s²
+    stale_after: 2s
+  angular_velocity:
+    kind: input_register
+    address: 12
+    dtype: uint16
+    label: 机组角速度
+    writable: false
+    scale: 0.01
+    unit: rad/s
+    stale_after: 2s
+  ir_hotspot_temp:
+    kind: input_register
+    address: 13
+    dtype: uint16
+    label: 红外热成像最高点
+    writable: false
+    scale: 0.1
+    unit: °C
+    stale_after: 2s
