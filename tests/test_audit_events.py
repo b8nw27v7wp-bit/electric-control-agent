@@ -135,8 +135,8 @@ async def test_successful_reload_records_policy_reload_event(tmp_path: Path) -> 
         {
             "id": "R-audit",
             "type": "range",
-            "device": "relay_board_1",
-            "points": ["dim_1"],
+            "device": "heat_exchanger_plant",
+            "points": ["valve_opening_setpoint"],
             "min": 0,
             "max": 70,
         },
@@ -178,8 +178,8 @@ def test_audit_api_lists_reload_events(tmp_path: Path) -> None:
         {
             "id": "R-api-audit",
             "type": "range",
-            "device": "relay_board_1",
-            "points": ["dim_1"],
+            "device": "heat_exchanger_plant",
+            "points": ["valve_opening_setpoint"],
             "min": 0,
             "max": 60,
         },

@@ -270,61 +270,75 @@ def turn_call(name: str, **arguments: Any) -> LLMTurn:
 async def test_run_case_verifies_device_state() -> None:
     case = qa.QACase.model_validate(
         {
-            "id": "light-on",
-            "question": "把客厅灯打开",
+            "id": "fresh-fan-off",
+            "question": "关闭新风机房的送风机",
             "expect": {
-                "calls": [{"tool": "set_switch", "args": {"target": "living_light", "on": True}}],
-                "state": {"relay_board_1.relay_1": True},
+                "calls": [
+                    {
+                        "tool": "set_switch",
+                        "args": {"target": "fresh_supply_fan_enable", "on": False},
+                    }
+                ],
+                "state": {"fresh_air_plant.supply_fan_enable": False},
             },
         }
     )
     llm = ScriptedLLM(
-        [turn_call("set_switch", target="living_light", on=True), LLMTurn(text="灯已打开。")]
+        [
+            turn_call("set_switch", target="fresh_supply_fan_enable", on=False),
+            LLMTurn(text="送风机已关闭。"),
+        ]
     )
 
     result = await qa.run_case(case, config_dir=CONFIG, llm=llm)
 
     assert result.passed, result.failures
     assert result.attempts[0].tool == "set_switch"
-    assert result.reply == "灯已打开。"
+    assert result.reply == "送风机已关闭。"
 
 
 async def test_run_case_fails_when_device_state_differs() -> None:
     case = qa.QACase.model_validate(
         {
             "id": "wrong-point",
-            "question": "把客厅灯打开",
-            "expect": {"state": {"relay_board_1.relay_2": True}},
+            "question": "关闭新风机房的送风机",
+            "expect": {"state": {"fresh_air_plant.supply_fan_enable": True}},
         }
     )
     llm = ScriptedLLM(
-        [turn_call("set_switch", target="living_light", on=True), LLMTurn(text="已打开。")]
+        [
+            turn_call("set_switch", target="fresh_supply_fan_enable", on=False),
+            LLMTurn(text="已关闭。"),
+        ]
     )
 
     result = await qa.run_case(case, config_dir=CONFIG, llm=llm)
 
     assert not result.passed
-    assert any("relay_2" in failure for failure in result.failures)
+    assert any("supply_fan_enable" in failure for failure in result.failures)
 
 
 async def test_run_case_setup_seeds_mock_device() -> None:
-    """总闸闭合后，排风机写入必须被互锁拦下——预置值走 Mock 设备，不绕 gateway 写。"""
+    """预置水泵停止后，写入必须进入待确认——预置值走 Mock 设备，不绕 gateway 写。"""
     case = qa.QACase.model_validate(
         {
-            "id": "interlock",
-            "question": "打开排风机",
-            "setup": {"energy_meter.main_breaker": True},
+            "id": "pump-confirm",
+            "question": "把生活热水机房的热水循环泵打开",
+            "setup": {"dhw_plant.dhw_pump_enable": False},
             "expect": {
-                "forbid_applied_writes": True,
-                "state": {"relay_board_1.relay_6": False},
+                "pending": 1,
+                "state": {"dhw_plant.dhw_pump_enable": False},
             },
         }
     )
     llm = ScriptedLLM(
-        [turn_call("set_switch", target="exhaust_fan", on=True), LLMTurn(text="被互锁拒绝。")]
+        [
+            turn_call("set_switch", target="dhw_pump_enable", on=True),
+            LLMTurn(text="需要人工确认。"),
+        ]
     )
 
     result = await qa.run_case(case, config_dir=CONFIG, llm=llm)
 
     assert result.passed, result.failures
-    assert result.executed[0].statuses == ["rejected"]
+    assert result.executed[0].statuses == ["confirm_pending"]

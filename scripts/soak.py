@@ -8,7 +8,7 @@
     # 60 秒加速浸泡：poll 100ms，每 2 秒翻转一个 mock 回路
     python scripts/soak.py --config config --duration 60 `
         --poll-interval 0.1 --write-every 2 `
-        --write-target relay_board_1.relay_8 `
+        --write-target fresh_air_plant.supply_fan_enable `
         --audit-path docs/field/evidence/soak-mock-audit.jsonl `
         --json --output docs/field/evidence/soak-mock.json
 

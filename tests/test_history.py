@@ -145,13 +145,13 @@ async def test_telemetry_accumulates_and_reloads(tmp_path) -> None:
         first = store.record(runtime.shadow, runtime.registry, now=t0)
         assert first.power_kw == pytest.approx(3.2)
         assert first.energy_kwh == 0.0
-        assert "energy_meter.power_total" in first.circuits
+        assert "power_distribution_room.power_total" in first.circuits
 
         second = store.record(
             runtime.shadow, runtime.registry, now=t0 + timedelta(seconds=1)
         )
         assert second.energy_kwh == pytest.approx(3.2 / 3600, rel=1e-3)
-        assert store.totals.circuits["energy_meter.power_total"].energy_kwh == pytest.approx(
+        assert store.totals.circuits["power_distribution_room.power_total"].energy_kwh == pytest.approx(
             second.energy_kwh
         )
         assert len(store.recent(60)) >= 2
@@ -278,7 +278,7 @@ def test_telemetry_endpoint_reports_persisted_totals(tmp_path) -> None:
         assert body["peak_kw"] == pytest.approx(3.2)
         assert body["samples"]
         assert isinstance(body["samples"][0]["t"], int)
-        assert "energy_meter.power_total" in body["circuits"]
+        assert "power_distribution_room.power_total" in body["circuits"]
 
 
 def test_history_rename_and_delete_endpoints(tmp_path, monkeypatch) -> None:

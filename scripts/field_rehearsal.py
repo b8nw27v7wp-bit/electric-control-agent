@@ -314,20 +314,20 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--word-point",
-        default="energy_meter.power_total",
+        default="power_distribution_room.power_total",
         metavar="DEVICE.POINT",
         help="用于字序/原始字核对的 32 位点",
     )
     parser.add_argument(
         "--write",
-        default="relay_board_1.relay_8=on",
+        default="fresh_air_plant.fresh_air_valve_setpoint=50",
         metavar="DEVICE.POINT=VALUE",
         help="hardware_check 的安全点写入",
     )
     parser.add_argument(
         "--expect",
         action="append",
-        default=["energy_meter.voltage_l_n=220.0"],
+        default=["power_distribution_room.voltage_l_n=220.0"],
         metavar="DEVICE.POINT=VALUE",
         help="额外的工程值核对（可重复）",
     )
@@ -336,7 +336,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--soak-duration", type=float, default=20.0)
     parser.add_argument("--poll-interval", type=float, default=0.2)
     parser.add_argument("--write-every", type=float, default=2.0)
-    parser.add_argument("--soak-target", default="relay_board_1.relay_8")
+    parser.add_argument("--soak-target", default="fresh_air_plant.supply_fan_enable")
     parser.add_argument(
         "--output", default=None, help="JSON 报告路径（默认 <out-dir>/tcp-rehearsal.json）"
     )

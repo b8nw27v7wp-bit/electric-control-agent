@@ -7,11 +7,11 @@
 
     # 已知这台表的总功率应该是 3.2 kW
     python scripts/word_order_probe.py --config config \
-        --point energy_meter.power_total --expect 3.2
+        --point power_distribution_room.power_total --expect 3.2
 
     # 只看两种字序各自解出什么
     python scripts/word_order_probe.py --config config \
-        --point energy_meter.power_total --json
+        --point power_distribution_room.power_total --json
 
 判定规则：
 
@@ -203,7 +203,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--point",
         required=True,
         metavar="DEVICE.POINT",
-        help="要核对的 32 位点，如 energy_meter.power_total",
+        help="要核对的 32 位点，如 power_distribution_room.power_total",
     )
     parser.add_argument(
         "--expect",

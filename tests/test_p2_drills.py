@@ -62,17 +62,17 @@ def test_soak_reports_no_task_leak_and_rotates_audit(tmp_path) -> None:
             "--config",
             str(config_dir),
             "--duration",
-            "3",
+            "5",
             "--poll-interval",
             "0.1",
             "--sample-every",
             "0.5",
-            # 必须慢于档案 min_interval(500ms)：REJECTED 现在也算失败。
-            # 3 秒内约 4 次写入，足以跨过 1 KiB 的轮转阈值。
+            # 必须慢于档案 min_interval(1s)：REJECTED 现在也算失败。
+            # 5 秒内约 4 次写入，足以跨过 1 KiB 的轮转阈值。
             "--write-every",
-            "0.6",
+            "1.2",
             "--write-target",
-            "relay_board_1.relay_8",
+            "fresh_air_plant.supply_fan_enable",
             "--audit-path",
             str(audit_path),
             "--rotate-kb",
@@ -109,15 +109,15 @@ def test_audit_export_matches_current_file(tmp_path) -> None:
             "--config",
             str(config_dir),
             "--duration",
-            "1.5",
+            "2.5",
             "--poll-interval",
             "0.1",
             "--sample-every",
             "0.5",
             "--write-every",
-            "0.75",
+            "1.2",
             "--write-target",
-            "relay_board_1.relay_8",
+            "fresh_air_plant.supply_fan_enable",
             "--audit-path",
             str(audit_path),
             "--json",
@@ -191,5 +191,5 @@ def test_cli_estop_opens_every_writable_output(tmp_path) -> None:
     proc = run(["-m", "switchboard.cli", "stop", "--config", str(config_dir)])
 
     assert proc.returncode == 0, proc.stderr
-    assert "共 25 个回路，成功 25 个" in proc.stdout
-    assert proc.stdout.count("已执行") == 25
+    assert "共 16 个回路，成功 16 个" in proc.stdout
+    assert proc.stdout.count("已执行") == 16

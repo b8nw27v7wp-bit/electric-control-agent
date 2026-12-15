@@ -45,7 +45,6 @@ from switchboard.errors import (
 from switchboard.models import (
     CommandReceipt,
     DeviceCommand,
-    PointKind,
     PointValue,
     PolicyVerdict,
     Quality,
@@ -435,8 +434,8 @@ async def _policy(args: argparse.Namespace) -> int:
 
 
 async def _selftest(args: argparse.Namespace) -> int:
-    """用 mock 跑一遍完整链路，覆盖：读取、合闸、越界拒绝、跨设备读数、
-    互锁拦截、急停。不连硬件、不调模型。"""
+    """用 mock 跑一遍完整链路，覆盖：读取、写入回读、越界拒绝、机房读数、
+    确认拦截、场景、急停。不连硬件、不调模型。"""
     rt = build_runtime(args.config)
     await rt.start()
     checks: list[tuple[str, bool, str]] = []
@@ -445,21 +444,21 @@ async def _selftest(args: argparse.Namespace) -> int:
         checks.append((name, bool(condition), detail))
 
     # 1. 初始状态
-    initial = await rt.gateway.read("relay_board_1", "relay_3")
+    initial = await rt.gateway.read("chiller_plant", "chilled_supply_temp")
     check(
         "读取初始状态",
-        initial.value is False and initial.quality.value == "good",
-        f"relay_3={initial.value} [{initial.quality.value}]",
+        abs(float(initial.value) - 7.0) < 1e-6 and initial.quality.value == "good",
+        f"冷冻水供水温度={initial.value}°C [{initial.quality.value}]",
     )
 
-    # 2. 合闸并回读
+    # 2. 写入并回读（板换二次侧调节阀设定）
     switched = await rt.gateway.write(
         DeviceCommand(
-            device_id="relay_board_1",
-            point="relay_3",
-            value=True,
+            device_id="heat_exchanger_plant",
+            point="valve_opening_setpoint",
+            value=50,
             actor="selftest",
-            reason="selftest 合闸",
+            reason="selftest 阀位设定",
         )
     )
     check(
@@ -471,8 +470,8 @@ async def _selftest(args: argparse.Namespace) -> int:
     # 3. 越界拒绝
     over_range = await rt.gateway.write(
         DeviceCommand(
-            device_id="relay_board_1",
-            point="dim_1",
+            device_id="heat_exchanger_plant",
+            point="valve_opening_setpoint",
             value=150,
             actor="selftest",
             reason="selftest 故意越界",
@@ -484,35 +483,31 @@ async def _selftest(args: argparse.Namespace) -> int:
         f"rule={over_range.decision.rule_id if over_range.decision else None}",
     )
 
-    # 4. 跨设备读数（float32 + 缩放）
-    voltage = await rt.gateway.read("energy_meter", "voltage_l_n")
-    power = await rt.gateway.read("energy_meter", "power_total")
+    # 4. 机房读数与缩放（配电房电压 + float32 功率）
+    voltage = await rt.gateway.read("power_distribution_room", "voltage_l_n")
+    power = await rt.gateway.read("power_distribution_room", "power_total")
     check(
-        "电表读数与缩放",
+        "配电房读数与缩放",
         abs(float(voltage.value) - 220.0) < 1e-6 and abs(float(power.value) - 3.2) < 1e-4,
         f"电压={voltage.value}V 功率={power.value}kW",
     )
 
-    # 5. 互锁：模拟外部闭合总闸，随后 3-8 号回路应被拦下
-    meter_transport = rt.registry.get("energy_meter").transport
-    seed = getattr(meter_transport, "seed_words", None)
-    if seed is not None:
-        seed(PointKind.COIL, 0, [1])
-    await rt.gateway.read("energy_meter", "main_breaker")
-    blocked = await rt.gateway.write(
+    # 5. 设备启停需人工确认：生活热水循环泵写入应停在待确认，不碰设备
+    pending = await rt.gateway.write(
         DeviceCommand(
-            device_id="relay_board_1",
-            point="relay_4",
-            value=True,
+            device_id="dhw_plant",
+            point="dhw_pump_enable",
+            value=False,
             actor="selftest",
-            reason="selftest 互锁验证",
+            reason="selftest 确认拦截",
         )
     )
     check(
-        "互锁拦截",
-        blocked.status is ReceiptStatus.REJECTED
-        and (blocked.decision.rule_id == "IL-2" if blocked.decision else False),
-        f"rule={blocked.decision.rule_id if blocked.decision else None}",
+        "设备启停需确认",
+        pending.status is ReceiptStatus.CONFIRM_PENDING
+        and (pending.decision.rule_id == "CF-dhw" if pending.decision else False),
+        f"status={pending.status.value} "
+        f"rule={pending.decision.rule_id if pending.decision else None}",
     )
 
     # 6. 场景：一次意图 → 多条命令 → 整批判定 → 回读
@@ -541,15 +536,15 @@ async def _selftest(args: argparse.Namespace) -> int:
 
     # 7. 急停：跳过互锁与设备状态，断开全部可写输出（模拟量回到安全值）
     stops = await rt.gateway.emergency_stop(actor="selftest-estop")
-    after = await rt.gateway.read("relay_board_1", "relay_3")
+    pump_after = await rt.gateway.read("dhw_plant", "dhw_pump_enable")
     valve_after = await rt.gateway.read("fresh_air_plant", "fresh_air_valve_setpoint")
     check(
         "急停断开全部可写输出",
         bool(stops)
         and all(r.ok for r in stops)
-        and after.value is False
+        and pump_after.value is False
         and float(valve_after.value) == 0.0,
-        f"{len(stops)} 个输出，relay_3={after.value} fresh_valve={valve_after.value}",
+        f"{len(stops)} 个输出，dhw_pump={pump_after.value} fresh_valve={valve_after.value}",
     )
 
     # 8. 审计完整性（含场景的 4 条）与落盘健康

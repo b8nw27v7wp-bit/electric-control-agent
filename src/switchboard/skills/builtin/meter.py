@@ -1,6 +1,6 @@
 """设备清单与抄表类 Skill（只读）。
 
-抄表同样走信号名：模型读 `total_power`，不读 `energy_meter.power_total`。
+读表同样走信号名：模型读 `chiller_supply_temp`，不读 `chiller_plant.chilled_supply_temp`。
 """
 
 from __future__ import annotations
@@ -61,8 +61,8 @@ class ReadMeterArgs(BaseModel):
 class ReadMeterSkill(Skill[ReadMeterArgs]):
     name = "read_meter"
     description = (
-        "读取电表、传感器等设备的实时数值。用户询问电压、电流、功率、温度、"
-        "或某个读数的当前值时使用。targets 用 list_devices 里列出的信号名。"
+        "读取机房与设备传感器的实时数值（温度、压力、流量、液位、电压、电流、"
+        "功率等）。用户询问某个测点的当前值时使用。targets 用 list_devices 里列出的信号名。"
     )
     risk = RiskLevel.READ
     args_model = ReadMeterArgs

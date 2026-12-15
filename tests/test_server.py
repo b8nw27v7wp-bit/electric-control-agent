@@ -93,12 +93,12 @@ def test_state_lists_devices_with_quality(client: TestClient) -> None:
     body = client.get("/api/state").json()
 
     devices = {device["id"]: device for device in body["devices"]}
-    assert "relay_board_1" in devices, "启动时应当连接并预热所有设备"
+    assert "fresh_air_plant" in devices, "启动时应当连接并预热所有设备"
 
-    point = devices["relay_board_1"]["points"][0]
+    point = devices["fresh_air_plant"]["points"][0]
     assert {"name", "label", "writable", "quality", "read_at", "seconds_ago"} <= set(point)
     assert point["quality"] in {"good", "stale", "error"}, "状态必须带 quality"
-    assert devices["relay_board_1"]["mock"] is True
+    assert devices["fresh_air_plant"]["mock"] is True
 
 
 def test_chat_uses_session_and_provider(client: TestClient) -> None:
@@ -158,21 +158,25 @@ def test_devices_lists_profile_and_point_table(client: TestClient) -> None:
     body = client.get("/api/devices").json()
 
     devices = {device["id"]: device for device in body["devices"]}
-    relay = devices["relay_board_1"]
-    assert relay["word_order"] == "big"
-    assert relay["exclusive_write"] is True
-    assert relay["mock"] is True
+    plant = devices["fresh_air_plant"]
+    assert plant["word_order"] == "big"
+    assert plant["exclusive_write"] is True
+    assert plant["mock"] is True
 
-    points = {point["name"]: point for point in relay["points"]}
-    relay_3 = points["relay_3"]
-    assert relay_3["address"] == 2
-    assert relay_3["dtype"] == "bool"
-    assert relay_3["kind"] == "coil"
-    assert relay_3["min_interval_s"] == 0.5
-    assert relay_3["writable"] is True
-    assert relay_3["register_count"] == 1
-    assert relay_3["emergency_stop"] is True
-    assert relay_3["emergency_value"] is None
+    points = {point["name"]: point for point in plant["points"]}
+    fan = points["supply_fan_enable"]
+    assert fan["address"] == 0
+    assert fan["dtype"] == "bool"
+    assert fan["kind"] == "coil"
+    assert fan["min_interval_s"] == 1.0
+    assert fan["writable"] is True
+    assert fan["register_count"] == 1
+    assert fan["emergency_stop"] is True
+    assert fan["emergency_value"] is None
+    valve = points["fresh_air_valve_setpoint"]
+    assert valve["min"] == 0
+    assert valve["max"] == 100
+    assert valve["unit"] == "%"
 
     after = client.get("/api/state").json()
     assert _state_values(after) == _state_values(before), "点表接口必须只读"
@@ -190,8 +194,8 @@ def test_policy_reload_applies_new_rule(tmp_path: Path) -> None:
             + """
   - id: R-test
     type: range
-    device: relay_board_1
-    points: [dim_1]
+    device: heat_exchanger_plant
+    points: [valve_opening_setpoint]
     min: 0
     max: 50
 """,
@@ -242,11 +246,11 @@ def test_estop_works_without_any_model(client: TestClient) -> None:
 
     assert body["count"] > 0
     assert all(receipt["verified"] for receipt in body["receipts"])
+    assert body["count"] == 16, "6 个机房共 16 个可写输出"
     finals = {receipt["point"]: receipt["final"] for receipt in body["receipts"]}
-    assert all(
-        finals[point] is False for point in finals if point.startswith("relay_")
-    ), "开关位点在急停后必须断开"
-    assert finals["dim_1"] == 0, "可写模拟量在急停后回到安全值"
+    assert finals["supply_fan_enable"] is False, "开关位点在急停后必须断开"
+    assert finals["dhw_pump_enable"] is False
+    assert finals["fresh_air_valve_setpoint"] == 0, "可写模拟量在急停后回到安全值"
 
     records = client.get("/api/audit").json()["records"]
     assert len(records) > before
@@ -320,27 +324,27 @@ def test_token_is_enforced_on_loopback_when_configured(monkeypatch) -> None:
 def test_mock_fault_injection_roundtrip(client: TestClient) -> None:
     set_body = client.post(
         "/api/mock/fault",
-        json={"device": "relay_board_1", "mode": "fail_next_write", "enabled": True},
+        json={"device": "fresh_air_plant", "mode": "fail_next_write", "enabled": True},
     ).json()
-    state_body = client.get("/api/mock/relay_board_1").json()
+    state_body = client.get("/api/mock/fresh_air_plant").json()
 
     assert set_body["fail_next_write"] is True
     assert state_body["fail_next_write"] is True
 
     client.post(
         "/api/mock/fault",
-        json={"device": "relay_board_1", "mode": "fail_next_write", "enabled": False},
+        json={"device": "fresh_air_plant", "mode": "fail_next_write", "enabled": False},
     )
-    assert client.get("/api/mock/relay_board_1").json()["fail_next_write"] is False
+    assert client.get("/api/mock/fresh_air_plant").json()["fail_next_write"] is False
 
 
 def test_mock_seed_updates_shadow_state(client: TestClient) -> None:
     body = client.post(
         "/api/mock/seed",
-        json={"device": "relay_board_1", "point": "relay_1", "value": True},
+        json={"device": "fresh_air_plant", "point": "fresh_air_valve_setpoint", "value": 75},
     ).json()
 
-    assert body["reading"]["value"] is True
+    assert body["reading"]["value"] == 75
     assert body["reading"]["quality"] == "good"
 
 

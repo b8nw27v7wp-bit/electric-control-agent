@@ -106,29 +106,29 @@ def cli(config_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def test_sim_serves_profile_points_and_round_trips_writes(tmp_path: Path) -> None:
     proc, ready, config_dir = start_sim(tmp_path)
     try:
-        # 设备按 id 排序分配 unit；8 个机房排在前面，原有两台殿后
-        assert len(ready["units"]) == 10
-        assert ready["units"]["energy_meter"] == 3
-        assert ready["units"]["relay_board_1"] == 9
-        emitted = (config_dir / "devices" / "energy_meter.yaml").read_text(
+        # 设备按 id 排序分配 unit：8 个机房档案
+        assert len(ready["units"]) == 8
+        assert ready["units"]["fresh_air_plant"] == 3
+        assert ready["units"]["power_distribution_room"] == 7
+        emitted = (config_dir / "devices" / "power_distribution_room.yaml").read_text(
             encoding="utf-8"
         )
         assert "kind: modbus_tcp" in emitted
         assert f"port: {ready['port']}" in emitted
 
-        power = cli(config_dir, "read", "energy_meter", "power_total", "--raw")
+        power = cli(config_dir, "read", "power_distribution_room", "power_total", "--raw")
         assert power.returncode == 0, power.stderr
         assert "3.2" in power.stdout
         assert "0x404C 0xCCCD" in power.stdout
         assert "word_order=big" in power.stdout
 
-        written = cli(config_dir, "set", "relay_board_1", "relay_8", "on")
+        written = cli(config_dir, "set", "fresh_air_plant", "supply_fan_enable", "off")
         assert written.returncode == 0, written.stderr
         assert "已执行" in written.stdout
 
-        readback = cli(config_dir, "read", "relay_board_1", "relay_8")
+        readback = cli(config_dir, "read", "fresh_air_plant", "supply_fan_enable")
         assert readback.returncode == 0, readback.stderr
-        assert "relay_8 = True" in readback.stdout
+        assert "supply_fan_enable = False" in readback.stdout
     finally:
         stop_sim(proc)
 
@@ -143,7 +143,7 @@ def test_sim_fail_writes_is_visible_as_verify_mismatch(tmp_path: Path) -> None:
                 "--config",
                 str(config_dir),
                 "--write",
-                "relay_board_1.relay_8=on",
+                "fresh_air_plant.fresh_air_valve_setpoint=50",
                 "--json",
             ]
         )
@@ -161,7 +161,7 @@ def test_sim_exception_code_marks_reading_error(tmp_path: Path) -> None:
     try:
         # pymodbus 会把异常码转成 ProtocolError；CLI 读失败退出码 1。
         for _ in range(3):
-            result = cli(config_dir, "read", "energy_meter", "power_total")
+            result = cli(config_dir, "read", "power_distribution_room", "power_total")
             if result.returncode == 1:
                 break
         assert result.returncode == 1

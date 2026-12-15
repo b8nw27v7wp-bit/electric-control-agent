@@ -15,11 +15,11 @@
         "--emit-config .tmp/field-sim
 
     # 另一个终端
-    switchboard --config .tmp/field-sim read energy_meter power_total --raw
+    switchboard --config .tmp/field-sim read power_distribution_room power_total --raw
     python scripts/hardware_check.py --config .tmp/field-sim "
-        "--write relay_board_1.relay_8=on --estop
+        "--write fresh_air_plant.fresh_air_valve_setpoint=50 --estop
 
-    # 故障注入：写入被接受但值不变（继电器没吸合）
+    # 故障注入：写入被接受但值不变（执行机构没动作）
     python scripts/sim_device.py --port 15020 --fail-writes
 
     # 故障注入：从站返回异常码

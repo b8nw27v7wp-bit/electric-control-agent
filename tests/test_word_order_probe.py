@@ -79,7 +79,7 @@ def test_probe_recommends_big_on_default_config(tmp_path) -> None:
     proc = run_probe(
         make_config(tmp_path),
         "--point",
-        "energy_meter.power_total",
+        "power_distribution_room.power_total",
         "--expect",
         "3.2",
         "--json",
@@ -116,7 +116,7 @@ def test_probe_reports_none_when_expectation_matches_neither(tmp_path) -> None:
     proc = run_probe(
         make_config(tmp_path),
         "--point",
-        "energy_meter.power_total",
+        "power_distribution_room.power_total",
         "--expect",
         "1.0",
         "--json",
@@ -132,7 +132,7 @@ def test_probe_rejects_16_bit_point(tmp_path) -> None:
     proc = run_probe(
         make_config(tmp_path),
         "--point",
-        "energy_meter.voltage_l_n",
+        "power_distribution_room.voltage_l_n",
         "--expect",
         "220",
     )
@@ -152,7 +152,7 @@ def test_probe_without_expect_prints_both_decodes(tmp_path) -> None:
     proc = run_probe(
         make_config(tmp_path),
         "--point",
-        "energy_meter.power_total",
+        "power_distribution_room.power_total",
         "--json",
     )
     report = report_of(proc)

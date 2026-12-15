@@ -67,10 +67,17 @@ def test_read_only_check_passes_without_any_write(tmp_path) -> None:
     assert report["ok"] is True
     assert report["writes"] == []
     assert report["estop"] == [], "没有 --estop 就绝不能断开输出"
-    # 8 个医院机房是只读监看档案，同在原配置里；原有两台设备必须都在
-    assert {"energy_meter", "relay_board_1"} <= {
-        row["device"] for row in report["reads"]
-    }
+    # 配置里只有 8 个医院机房档案，只读检查必须全部覆盖
+    assert {
+        "chiller_plant",
+        "dhw_plant",
+        "fresh_air_plant",
+        "heat_exchanger_plant",
+        "heating_plant",
+        "medical_gas_plant",
+        "power_distribution_room",
+        "water_pump_room",
+    } <= {row["device"] for row in report["reads"]}
     assert all(row["quality"] == "good" for row in report["reads"])
 
 
@@ -78,7 +85,7 @@ def test_expect_raw_mismatch_fails_with_nonzero_exit(tmp_path) -> None:
     proc = run_check(
         make_config(tmp_path),
         "--expect-raw",
-        "energy_meter.power_total=0x0000,0x0001",
+        "power_distribution_room.power_total=0x0000,0x0001",
     )
     report = report_of(proc)
 
@@ -86,14 +93,14 @@ def test_expect_raw_mismatch_fails_with_nonzero_exit(tmp_path) -> None:
     assert report["ok"] is False
     failed = [item for item in report["checks"] if not item["ok"]]
     assert len(failed) == 1
-    assert failed[0]["name"].startswith("原始字 energy_meter.power_total")
+    assert failed[0]["name"].startswith("原始字 power_distribution_room.power_total")
 
 
 def test_expect_value_passes(tmp_path) -> None:
     proc = run_check(
         make_config(tmp_path),
         "--expect",
-        "energy_meter.voltage_l_n=220.0",
+        "power_distribution_room.voltage_l_n=220.0",
     )
     report = report_of(proc)
 
@@ -105,7 +112,7 @@ def test_write_and_estop_are_explicit_and_applied(tmp_path) -> None:
     proc = run_check(
         make_config(tmp_path),
         "--write",
-        "relay_board_1.relay_8=on",
+        "fresh_air_plant.fresh_air_valve_setpoint=50",
         "--estop",
     )
     report = report_of(proc)
@@ -115,25 +122,27 @@ def test_write_and_estop_are_explicit_and_applied(tmp_path) -> None:
     write = report["writes"][0]
     assert write["status"] == "applied"
     assert write["verified"] is True
-    assert write["final"] is True
+    assert write["final"] == 50
 
-    assert len(report["estop"]) == 25, "急停覆盖全部可写输出（继电器板 + 电表 + 机房控制点）"
+    assert len(report["estop"]) == 16, "急停覆盖 6 个机房全部可写输出"
     assert all(receipt["status"] == "applied" for receipt in report["estop"])
-    finals = {receipt["point"]: receipt["final"] for receipt in report["estop"]}
-    assert all(
-        finals[f"relay_{index}"] is False for index in range(1, 9)
-    ), "开关位点在急停后必须断开"
-    assert finals["dim_1"] == 0, "调光输出在急停后归零"
+    by_target = {
+        (receipt["device_id"], receipt["point"]): receipt["final"]
+        for receipt in report["estop"]
+    }
+    assert by_target[("fresh_air_plant", "fresh_air_valve_setpoint")] == 0, "阀门归零"
+    assert by_target[("fresh_air_plant", "supply_fan_enable")] is False
+    assert by_target[("dhw_plant", "dhw_pump_enable")] is False
 
 
 def test_estop_honors_device_filter(tmp_path) -> None:
     """`--device` 之后的急停范围必须与读点范围一致（P2-20）。"""
-    proc = run_check(make_config(tmp_path), "--device", "energy_meter", "--estop")
+    proc = run_check(make_config(tmp_path), "--device", "medical_gas_plant", "--estop")
     report = report_of(proc)
 
-    # 电表没有可写输出：急停范围里没有继电器板，因此没有断开命令。
+    # 医用气体机房没有可写输出：急停范围里没有可写点，因此没有断开命令。
     assert report["estop"] == []
-    assert {row["device"] for row in report["reads"]} == {"energy_meter"}
+    assert {row["device"] for row in report["reads"]} == {"medical_gas_plant"}
     assert proc.returncode == 1
 
 

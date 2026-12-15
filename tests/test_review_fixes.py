@@ -530,13 +530,13 @@ async def test_state_endpoint_serializes_nan_without_500() -> None:
     app = create_app(runtime, LLMConfig())
 
     async with app.router.lifespan_context(app):
-        transport = runtime.registry.get("energy_meter").transport
+        transport = runtime.registry.get("power_distribution_room").transport
         assert isinstance(transport, MockTransport)
         # float32 的 NaN 编码：0x7FC00000
         transport.seed_words(
             PointKind.HOLDING_REGISTER, 100, [0x7FC0, 0x0000]
         )
-        await runtime.gateway.read("energy_meter", "power_total")
+        await runtime.gateway.read("power_distribution_room", "power_total")
 
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://testserver"
@@ -547,7 +547,7 @@ async def test_state_endpoint_serializes_nan_without_500() -> None:
         devices = {device["id"]: device for device in response.json()["devices"]}
         power = next(
             point
-            for point in devices["energy_meter"]["points"]
+            for point in devices["power_distribution_room"]["points"]
             if point["name"] == "power_total"
         )
         assert power["value"] is None
@@ -772,7 +772,7 @@ async def test_emergency_receipts_and_audit_are_marked() -> None:
 # --------------------------------------------------------------------------- #
 
 
-async def test_default_policy_requires_confirmation_for_water_pump() -> None:
+async def test_default_policy_requires_confirmation_for_pump() -> None:
     from switchboard.settings import (
         AuditSettings,
         RuntimeSettings,
@@ -788,22 +788,22 @@ async def test_default_policy_requires_confirmation_for_water_pump() -> None:
     try:
         pending = await runtime.gateway.write(
             DeviceCommand(
-                device_id="relay_board_1",
-                point="relay_7",
-                value=True,
+                device_id="dhw_plant",
+                point="dhw_pump_enable",
+                value=False,
                 actor="agent:test",
             )
         )
         assert pending.status is ReceiptStatus.CONFIRM_PENDING
-        assert pending.decision is not None and pending.decision.rule_id == "CF-pump"
+        assert pending.decision is not None and pending.decision.rule_id == "CF-dhw"
         assert pending.decision.confirm_token
 
-        # 默认场景/照明回路仍然直接执行：确认规则不能把整个系统变成"每步都点确认"。
+        # 默认场景/新风调节仍然直接执行：确认规则不能把整个系统变成"每步都点确认"。
         allowed = await runtime.gateway.write(
             DeviceCommand(
-                device_id="relay_board_1",
-                point="relay_1",
-                value=True,
+                device_id="fresh_air_plant",
+                point="supply_fan_enable",
+                value=False,
                 actor="agent:test",
             )
         )

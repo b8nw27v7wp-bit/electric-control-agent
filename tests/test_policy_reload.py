@@ -111,11 +111,11 @@ async def test_reload_policy_async_picks_up_new_rule(runtime) -> None:
         {
             "id": "R-hot",
             "type": "range",
-            "device": "relay_board_1",
-            "points": ["dim_1"],
+            "device": "heat_exchanger_plant",
+            "points": ["valve_opening_setpoint"],
             "min": 0,
-            "max": 80,
-            "reason": "热更新收紧调光上限",
+            "max": 40,
+            "reason": "热更新收紧阀位上限",
         },
     )
 
@@ -131,7 +131,10 @@ async def test_reload_policy_async_picks_up_new_rule(runtime) -> None:
     # 因此这里不需要连接设备）。
     decision = runtime.policy.evaluate(
         DeviceCommand(
-            device_id="relay_board_1", point="dim_1", value=90, actor="test"
+            device_id="heat_exchanger_plant",
+            point="valve_opening_setpoint",
+            value=80,
+            actor="test",
         ),
         PolicyContext(snapshot={}),
     )

@@ -41,7 +41,7 @@ def test_short_rehearsal_passes_all_steps(tmp_path: Path) -> None:
             "--poll-interval",
             "0.2",
             "--write-every",
-            "1",
+            "1.2",
             "--json",
         ],
         cwd=ROOT,
@@ -57,9 +57,9 @@ def test_short_rehearsal_passes_all_steps(tmp_path: Path) -> None:
     assert report["kind"] == "offline_tcp_rehearsal"
     assert report["ok"] is True
     assert report["simulator"]["port"] > 0
-    assert len(report["simulator"]["units"]) == 10
-    assert report["simulator"]["units"]["energy_meter"] == 3
-    assert report["simulator"]["units"]["relay_board_1"] == 9
+    assert len(report["simulator"]["units"]) == 8
+    assert report["simulator"]["units"]["fresh_air_plant"] == 3
+    assert report["simulator"]["units"]["power_distribution_room"] == 7
     assert [step["name"] for step in report["steps"]] == [
         "word_order",
         "hardware_check",

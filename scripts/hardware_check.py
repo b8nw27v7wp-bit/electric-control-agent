@@ -10,15 +10,15 @@
 
     # 地址基准核对：确认某个点读到的原始字与设备手册一致
     .venv/Scripts/python scripts/hardware_check.py --config config \
-        --expect-raw energy_meter.power_total=0x0000,0x404C
+        --expect-raw power_distribution_room.power_total=0x0000,0x404C
 
     # 量程/缩放核对：确认解码后的工程值
     .venv/Scripts/python scripts/hardware_check.py --config config \
-        --expect energy_meter.voltage_l_n=220.0
+        --expect power_distribution_room.voltage_l_n=220.0
 
     # 写一个安全点并回读，然后急停
     .venv/Scripts/python scripts/hardware_check.py --config config \
-        --write relay_board_1.relay_8=on --estop
+        --write fresh_air_plant.fresh_air_valve_setpoint=50 --estop
 
     # 机器可读报告
     .venv/Scripts/python scripts/hardware_check.py --config config --json
@@ -309,7 +309,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="DEVICE.POINT=VALUE",
-        help="期望的工程值，如 energy_meter.voltage_l_n=220.0",
+        help="期望的工程值，如 power_distribution_room.voltage_l_n=220.0",
     )
     parser.add_argument(
         "--expect-raw",
