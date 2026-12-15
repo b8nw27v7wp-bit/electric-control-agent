@@ -67,9 +67,9 @@ def test_read_only_check_passes_without_any_write(tmp_path) -> None:
     assert report["ok"] is True
     assert report["writes"] == []
     assert report["estop"] == [], "没有 --estop 就绝不能断开输出"
-    assert {row["device"] for row in report["reads"]} == {
-        "energy_meter",
-        "relay_board_1",
+    # 8 个医院机房是只读监看档案，同在原配置里；原有两台设备必须都在
+    assert {"energy_meter", "relay_board_1"} <= {
+        row["device"] for row in report["reads"]
     }
     assert all(row["quality"] == "good" for row in report["reads"])
 

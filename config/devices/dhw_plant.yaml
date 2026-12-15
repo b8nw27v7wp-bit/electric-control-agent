@@ -1,0 +1,106 @@
+# 医院机房监看档案（只读）：设备状态面板展示用。
+# 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
+#   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
+#   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
+#   - 不加入 config/signals.yaml 与 policy.yaml，不参与急停；需要远程控制时再补可写点与信号。
+# 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
+# 设备与部署范围：低区热水泵 1 台、中区 2 台、高区 1 台，六号楼各类热水泵 19 台；泵出口压力/流量；光纤（管道泄漏、振动）；视觉液位；与生活热水管网数据联动；网关；漏水检测；1:1 BIM + 摄像头。
+
+id: dhw_plant
+name: 生活热水机房
+transport:
+  kind: mock
+  initial:
+    low_zone_pump_run: true
+    mid_zone_pump_run_count: 1
+    high_zone_pump_run: true
+    bldg6_pump_run_count: 14
+    pump_outlet_pressure: 0.42
+    supply_temp: 55.0
+    return_temp: 48.0
+    tank_level: 80.0
+    flow_rate: 26.5
+    pipe_leak_alarm: false
+points:
+  low_zone_pump_run:
+    kind: discrete_input
+    address: 0
+    dtype: bool
+    label: 低区热水泵运行
+    writable: false
+    stale_after: 10s
+  mid_zone_pump_run_count:
+    kind: input_register
+    address: 0
+    dtype: uint16
+    label: 中区热水泵运行台数
+    writable: false
+    unit: 台
+    stale_after: 2s
+  high_zone_pump_run:
+    kind: discrete_input
+    address: 1
+    dtype: bool
+    label: 高区热水泵运行
+    writable: false
+    stale_after: 10s
+  bldg6_pump_run_count:
+    kind: input_register
+    address: 1
+    dtype: uint16
+    label: 六号楼热水泵运行台数
+    writable: false
+    unit: 台
+    stale_after: 2s
+  pump_outlet_pressure:
+    kind: input_register
+    address: 2
+    dtype: uint16
+    label: 热水泵出口压力
+    writable: false
+    scale: 0.01
+    unit: MPa
+    stale_after: 2s
+  supply_temp:
+    kind: input_register
+    address: 3
+    dtype: uint16
+    label: 生活热水供水温度
+    writable: false
+    scale: 0.1
+    unit: °C
+    stale_after: 2s
+  return_temp:
+    kind: input_register
+    address: 4
+    dtype: uint16
+    label: 生活热水回水温度
+    writable: false
+    scale: 0.1
+    unit: °C
+    stale_after: 2s
+  tank_level:
+    kind: input_register
+    address: 5
+    dtype: uint16
+    label: 储热水罐液位（视觉）
+    writable: false
+    scale: 0.1
+    unit: '%'
+    stale_after: 2s
+  flow_rate:
+    kind: input_register
+    address: 6
+    dtype: uint16
+    label: 供水流量
+    writable: false
+    scale: 0.1
+    unit: m³/h
+    stale_after: 2s
+  pipe_leak_alarm:
+    kind: discrete_input
+    address: 2
+    dtype: bool
+    label: 管道泄漏（光纤）
+    writable: false
+    stale_after: 10s

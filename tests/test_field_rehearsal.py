@@ -57,10 +57,9 @@ def test_short_rehearsal_passes_all_steps(tmp_path: Path) -> None:
     assert report["kind"] == "offline_tcp_rehearsal"
     assert report["ok"] is True
     assert report["simulator"]["port"] > 0
-    assert report["simulator"]["units"] == {
-        "energy_meter": 1,
-        "relay_board_1": 2,
-    }
+    assert len(report["simulator"]["units"]) == 10
+    assert report["simulator"]["units"]["energy_meter"] == 3
+    assert report["simulator"]["units"]["relay_board_1"] == 9
     assert [step["name"] for step in report["steps"]] == [
         "word_order",
         "hardware_check",

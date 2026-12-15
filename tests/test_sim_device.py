@@ -106,7 +106,10 @@ def cli(config_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def test_sim_serves_profile_points_and_round_trips_writes(tmp_path: Path) -> None:
     proc, ready, config_dir = start_sim(tmp_path)
     try:
-        assert ready["units"] == {"energy_meter": 1, "relay_board_1": 2}
+        # 设备按 id 排序分配 unit；8 个机房排在前面，原有两台殿后
+        assert len(ready["units"]) == 10
+        assert ready["units"]["energy_meter"] == 3
+        assert ready["units"]["relay_board_1"] == 9
         emitted = (config_dir / "devices" / "energy_meter.yaml").read_text(
             encoding="utf-8"
         )

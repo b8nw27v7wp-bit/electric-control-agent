@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { fmtValue } from '../format'
+import { isRoomDevice } from '../rooms'
 import type { Device, DevicePointSpec, DeviceProfile, PollerState } from '../types'
 
 const props = defineProps<{
@@ -17,7 +18,10 @@ const emit = defineEmits<{
 const rows = computed(() => {
   const byId = new Map<string, DeviceProfile>()
   for (const profile of props.profiles) byId.set(profile.id, profile)
-  return props.devices.map((device) => ({
+  // 设备状态模块只展示医院 8 个机房；机房档案缺失时退回全部设备（兼容旧配置/测试）
+  const rooms = props.devices.filter((device) => isRoomDevice(device.id))
+  const source = rooms.length ? rooms : props.devices
+  return source.map((device) => ({
     device,
     profile: byId.get(device.id) ?? null,
   }))
@@ -52,7 +56,11 @@ function scaleText(point: DevicePointSpec): string {
             </div>
           </div>
           <div class="device-actions">
-            <button v-if="row.device.mock" class="ghost" @click="emit('openMock', row.device)">
+            <button
+              v-if="row.device.mock && !isRoomDevice(row.device.id)"
+              class="ghost"
+              @click="emit('openMock', row.device)"
+            >
               模拟控制
             </button>
           </div>

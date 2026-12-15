@@ -1,0 +1,106 @@
+# 医院机房监看档案（只读）：设备状态面板展示用。
+# 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
+#   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
+#   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
+#   - 不加入 config/signals.yaml 与 policy.yaml，不参与急停；需要远程控制时再补可写点与信号。
+# 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
+# 设备与部署范围：空调新风机组、空气处理机；送风量/风速/温湿度；气溶胶浓度；人流密度与轨迹（AI 摄像头）；可调式送风装置（风量/风向）；网关；1:1 BIM + 摄像头。
+
+id: fresh_air_plant
+name: 空调新风机房
+transport:
+  kind: mock
+  initial:
+    supply_air_volume: 12000
+    supply_air_velocity: 3.6
+    supply_air_temp: 22.0
+    supply_air_humidity: 55.0
+    aerosol_concentration: 8
+    crowd_density: 0.6
+    fresh_air_valve: 60
+    filter_dp: 120
+    supply_fan_run: true
+    adjustable_diffuser: true
+points:
+  supply_air_volume:
+    kind: input_register
+    address: 0
+    dtype: uint16
+    label: 送风量
+    writable: false
+    unit: m³/h
+    stale_after: 2s
+  supply_air_velocity:
+    kind: input_register
+    address: 1
+    dtype: uint16
+    label: 送风风速
+    writable: false
+    scale: 0.1
+    unit: m/s
+    stale_after: 2s
+  supply_air_temp:
+    kind: input_register
+    address: 2
+    dtype: uint16
+    label: 送风温度
+    writable: false
+    scale: 0.1
+    unit: °C
+    stale_after: 2s
+  supply_air_humidity:
+    kind: input_register
+    address: 3
+    dtype: uint16
+    label: 送风湿度
+    writable: false
+    scale: 0.1
+    unit: '%'
+    stale_after: 2s
+  aerosol_concentration:
+    kind: input_register
+    address: 4
+    dtype: uint16
+    label: 气溶胶浓度
+    writable: false
+    unit: pcs/L
+    stale_after: 2s
+  crowd_density:
+    kind: input_register
+    address: 5
+    dtype: uint16
+    label: 门诊大厅人流密度
+    writable: false
+    scale: 0.1
+    unit: 人/m²
+    stale_after: 2s
+  fresh_air_valve:
+    kind: input_register
+    address: 6
+    dtype: uint16
+    label: 新风阀开度
+    writable: false
+    unit: '%'
+    stale_after: 2s
+  filter_dp:
+    kind: input_register
+    address: 7
+    dtype: uint16
+    label: 过滤器压差
+    writable: false
+    unit: Pa
+    stale_after: 2s
+  supply_fan_run:
+    kind: discrete_input
+    address: 0
+    dtype: bool
+    label: 送风机运行
+    writable: false
+    stale_after: 10s
+  adjustable_diffuser:
+    kind: discrete_input
+    address: 1
+    dtype: bool
+    label: 可调送风装置投入
+    writable: false
+    stale_after: 10s

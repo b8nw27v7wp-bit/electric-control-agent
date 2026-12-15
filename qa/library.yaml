@@ -57,6 +57,10 @@ cases:
       calls:
         - tool: set_switch
           args: { target: living_light, "on": false }
+      # “关主灯”顺带把调光归零也算对：模型多做一步合理的收尾动作
+      optional_calls:
+        - tool: set_level
+          args: { target: main_dimmer, percent: 0 }
       state:
         relay_board_1.relay_1: false
 

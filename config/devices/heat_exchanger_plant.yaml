@@ -1,0 +1,109 @@
+# 医院机房监看档案（只读）：设备状态面板展示用。
+# 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
+#   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
+#   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
+#   - 不加入 config/signals.yaml 与 policy.yaml，不参与急停；需要远程控制时再补可写点与信号。
+# 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
+# 设备与部署范围：总控泵 2 台、板式换热器 6 台；板换进出口温压与换热效率；PID 参数（阀门开度）；流量计（管网流速）；漏水检测；网关；1:1 BIM + 摄像头。
+
+id: heat_exchanger_plant
+name: 热水板换机房
+transport:
+  kind: mock
+  initial:
+    control_pump_run_count: 2
+    hx_run_count: 5
+    primary_in_temp: 80.0
+    primary_out_temp: 65.0
+    secondary_in_temp: 50.0
+    secondary_out_temp: 60.0
+    heat_efficiency: 88.5
+    valve_opening: 60
+    pipe_velocity: 1.25
+    leak_alarm: false
+points:
+  control_pump_run_count:
+    kind: input_register
+    address: 0
+    dtype: uint16
+    label: 总控泵运行台数
+    writable: false
+    unit: 台
+    stale_after: 2s
+  hx_run_count:
+    kind: input_register
+    address: 1
+    dtype: uint16
+    label: 板换运行台数
+    writable: false
+    unit: 台
+    stale_after: 2s
+  primary_in_temp:
+    kind: input_register
+    address: 2
+    dtype: uint16
+    label: 一次侧进口温度
+    writable: false
+    scale: 0.1
+    unit: °C
+    stale_after: 2s
+  primary_out_temp:
+    kind: input_register
+    address: 3
+    dtype: uint16
+    label: 一次侧出口温度
+    writable: false
+    scale: 0.1
+    unit: °C
+    stale_after: 2s
+  secondary_in_temp:
+    kind: input_register
+    address: 4
+    dtype: uint16
+    label: 二次侧进口温度
+    writable: false
+    scale: 0.1
+    unit: °C
+    stale_after: 2s
+  secondary_out_temp:
+    kind: input_register
+    address: 5
+    dtype: uint16
+    label: 二次侧出口温度
+    writable: false
+    scale: 0.1
+    unit: °C
+    stale_after: 2s
+  heat_efficiency:
+    kind: input_register
+    address: 6
+    dtype: uint16
+    label: 换热效率
+    writable: false
+    scale: 0.1
+    unit: '%'
+    stale_after: 2s
+  valve_opening:
+    kind: input_register
+    address: 7
+    dtype: uint16
+    label: 调节阀开度（PID）
+    writable: false
+    unit: '%'
+    stale_after: 2s
+  pipe_velocity:
+    kind: input_register
+    address: 8
+    dtype: uint16
+    label: 管网流速
+    writable: false
+    scale: 0.01
+    unit: m/s
+    stale_after: 2s
+  leak_alarm:
+    kind: discrete_input
+    address: 0
+    dtype: bool
+    label: 漏水报警
+    writable: false
+    stale_after: 10s
