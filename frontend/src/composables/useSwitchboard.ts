@@ -4,12 +4,15 @@ import { applyReading, applySnapshot, parseSseFrame } from '../events'
 import type {
   AuditRecord,
   AuditResponse,
+  HistorySessionSummary,
   ChatMessage,
   ChatResponse,
   Device,
   DeviceProfile,
   DevicesResponse,
   EstopResponse,
+  HistorySessionResponse,
+  HistorySessionsResponse,
   ModelsResponse,
   PendingConfirmation,
   PollerState,
@@ -17,6 +20,7 @@ import type {
   ReadingEvent,
   SceneRunResponse,
   Scenes,
+  SqlResponse,
   StateResponse,
   ToastState,
 } from '../types'
@@ -45,6 +49,7 @@ export function useSwitchboard() {
   const auditInfo = ref('')
   const messages = ref<ChatMessage[]>([])
   const emptyMessage = ref('输入一句话，或点下面的场景按钮。')
+  const historySessions = ref<HistorySessionSummary[]>([])
   const pending = ref<PendingConfirmation[]>([])
   const confirmVisible = ref(false)
   const mockDevice = ref<Device | null>(null)
@@ -54,6 +59,8 @@ export function useSwitchboard() {
   const connectionState = ref<'idle' | 'ok' | 'bad'>('idle')
   const token = ref(localStorage.getItem('switchboard.token') || '')
   const toast = ref<ToastState>({ text: '', bad: false, visible: false })
+  /** 有对话请求在途。此时切换/新建/删除当前会话会让展示与会话 id 错位。 */
+  const chatBusy = ref(false)
 
   let messageId = 0
   let stateBusy = false
@@ -74,8 +81,12 @@ export function useSwitchboard() {
     return model.value ? `${model.value}${key}` : ''
   })
 
-  function addMessage(role: ChatMessage['role'], text: string): void {
-    messages.value.push({ id: ++messageId, role, text })
+  function addMessage(
+    role: ChatMessage['role'],
+    text: string,
+    extra: { sql?: ChatMessage['sql'] } = {},
+  ): void {
+    messages.value.push({ id: ++messageId, role, text, ...extra })
   }
 
   function showToast(text: string, bad = false): void {
@@ -250,6 +261,78 @@ export function useSwitchboard() {
     }
   }
 
+  async function loadHistory(): Promise<void> {
+    try {
+      const data = await api<HistorySessionsResponse>('/api/history/sessions?limit=100')
+      historySessions.value = data.enabled ? data.sessions : []
+    } catch {
+      // 历史接口不可用时，页面按「没有历史」处理，不影响实时状态与对话。
+      historySessions.value = []
+    }
+  }
+
+  async function renameHistorySession(id: string, title: string): Promise<void> {
+    try {
+      await api(`/api/history/sessions/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ title }),
+      })
+      await loadHistory()
+      showToast('会话已重命名')
+    } catch (error) {
+      showToast(`重命名失败：${(error as Error).message}`, true)
+    }
+  }
+
+  async function deleteHistorySession(id: string): Promise<void> {
+    if (chatBusy.value && id === sessionId.value) {
+      showToast('正在等待模型回复，完成后再删除当前会话', true)
+      return
+    }
+    try {
+      await api(`/api/history/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' })
+      if (sessionId.value === id) {
+        sessionId.value = null
+        messages.value = []
+        emptyMessage.value = '已删除该会话记录。下一条消息会开始新会话。'
+      }
+      await loadHistory()
+      showToast('已删除会话记录')
+    } catch (error) {
+      showToast(`删除失败：${(error as Error).message}`, true)
+    }
+  }
+
+  /** 打开一段历史对话：展示消息并让下一条消息接上原来的上下文。 */
+  async function openHistorySession(id: string): Promise<void> {
+    if (!id) return
+    if (chatBusy.value) {
+      showToast('正在等待模型回复，完成后再切换历史', true)
+      return
+    }
+    try {
+      const record = await api<HistorySessionResponse>(
+        `/api/history/sessions/${encodeURIComponent(id)}`,
+      )
+      sessionId.value = record.session_id
+      const picked = providers.value.find((item) => item.name === record.provider)
+      if (picked) {
+        provider.value = picked.name
+        model.value = record.model || picked.model
+      }
+      // 记录的 provider 已删除时不改当前模型：服务端会回落到默认 provider，
+      // 继续显示记录里的模型名会与实际使用的模型不一致。
+      messages.value = record.messages.map((entry) => ({
+        id: ++messageId,
+        role: entry.role,
+        text: entry.text,
+      }))
+      emptyMessage.value = '已接上历史对话，继续发送即可。'
+    } catch (error) {
+      showToast(`读取历史失败：${(error as Error).message}`, true)
+    }
+  }
+
   async function runScene(name: string): Promise<void> {
     try {
       const result = await api<SceneRunResponse>(`/api/scenes/${encodeURIComponent(name)}`, {
@@ -302,10 +385,63 @@ export function useSwitchboard() {
     mockDevice.value = device
   }
 
+  /**
+   * 执行 `/sql ...` 控制台语句。
+   *
+   * 契约：服务端先分类；写语句返回 `requires_confirmation` 时不执行，
+   * 页面确认后带 `confirm_write=true` 重试。结果作为 `sql` 消息展示，
+   * 不进入模型上下文，也不写入对话记录。
+   */
+  async function executeSql(sql: string, confirmWrite = false): Promise<void> {
+    const statement = sql.trim()
+    if (!statement) {
+      addMessage('error', '用法：/sql SELECT * FROM chat_sessions（可执行查询或写入）')
+      return
+    }
+    try {
+      const data = await api<SqlResponse>('/api/history/sql', {
+        method: 'POST',
+        body: JSON.stringify({ sql: statement, confirm_write: confirmWrite }),
+      })
+      if (!data.ok && data.requires_confirmation) {
+        const approved = window.confirm(
+          `这条 SQL 会修改历史数据库：\n\n${statement}\n\n确定执行？`,
+        )
+        if (!approved) {
+          addMessage('assistant', '已取消 SQL 执行。')
+          return
+        }
+        await executeSql(statement, true)
+        return
+      }
+      if (!data.ok) {
+        addMessage('error', `SQL 失败：${data.error ?? data.message ?? '未知错误'}`)
+        return
+      }
+      addMessage('sql', statement, {
+        sql: {
+          blocks: data.statements ?? [],
+          elapsedMs: data.elapsed_ms ?? 0,
+        },
+      })
+      // SQL 可能改了会话或采样，历史下拉跟着刷新。
+      void loadHistory()
+    } catch (error) {
+      addMessage('error', `SQL 请求失败：${(error as Error).message}`)
+    }
+  }
+
   async function sendChat(text: string): Promise<void> {
     const content = text.trim()
     if (!content) return
+    const sql = content.match(/^\/sql(?:\s+([\s\S]*))?$/i)
+    if (sql) {
+      addMessage('user', content)
+      await executeSql(sql[1] ?? '')
+      return
+    }
     addMessage('user', content)
+    chatBusy.value = true
     try {
       const result = await api<ChatResponse>('/api/chat', {
         method: 'POST',
@@ -322,12 +458,19 @@ export function useSwitchboard() {
       if (result.pending && result.pending.length) openConfirm(result.pending)
       void refreshState()
       void refreshAudit()
+      void loadHistory()
     } catch (error) {
       addMessage('error', (error as Error).message)
+    } finally {
+      chatBusy.value = false
     }
   }
 
   function newSession(): void {
+    if (chatBusy.value) {
+      showToast('正在等待模型回复，完成后再新建会话', true)
+      return
+    }
     sessionId.value = null
     messages.value = []
     emptyMessage.value = '已开始新会话。'
@@ -406,6 +549,11 @@ export function useSwitchboard() {
       await loadModels()
       await loadScenes()
       await loadDeviceProfiles()
+      // 先把上次的对话接上，再开始状态轮询：打开页面即可继续，而不是从空白开始。
+      await loadHistory()
+      if (!sessionId.value && historySessions.value.length) {
+        await openHistorySession(historySessions.value[0].session_id)
+      }
       await refreshState()
       await refreshAudit()
     } catch (error) {
@@ -446,6 +594,7 @@ export function useSwitchboard() {
     auditInfo,
     messages,
     emptyMessage,
+    historySessions,
     pending,
     confirmVisible,
     mockDevice,
@@ -464,7 +613,12 @@ export function useSwitchboard() {
     closeModals,
     openMock,
     sendChat,
+    executeSql,
     newSession,
+    loadHistory,
+    openHistorySession,
+    renameHistorySession,
+    deleteHistorySession,
     dropSession,
     emergencyStop,
     resume,

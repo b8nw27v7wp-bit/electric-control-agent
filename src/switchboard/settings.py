@@ -168,6 +168,26 @@ class AuditSettings(BaseModel):
     keep: int = Field(default=10, ge=1)
 
 
+class HistorySettings(BaseModel):
+    """对话记录与用电历史的持久化。
+
+    默认关闭：测试与库调用不应因为装配 Runtime 就写盘；随仓库发布的
+    `runtime.yaml` 显式打开。路径语义与 `audit.path` 一致——相对路径以配置
+    目录的上一级（项目根）为基准。
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = False
+    dir: str = Field(default="history", min_length=1)
+    #: 后台采样间隔。采样越密，图表越细，磁盘写入越多。
+    sample_interval_s: float = Field(default=5.0, ge=0.2)
+    #: 对话记录保留的会话数；超出后删除最久未更新的。
+    chat_keep: int = Field(default=100, ge=1)
+    #: 用电采样按天分片保留的天数。
+    retention_days: int = Field(default=30, ge=1)
+
+
 class ServerSettings(BaseModel):
     """Web 服务。默认只监听本机，个人开箱即用。
 
@@ -193,6 +213,7 @@ class RuntimeSettings(BaseModel):
 
     state_refresh: StateRefreshSettings = Field(default_factory=StateRefreshSettings)
     audit: AuditSettings = Field(default_factory=AuditSettings)
+    history: HistorySettings = Field(default_factory=HistorySettings)
     server: ServerSettings = Field(default_factory=ServerSettings)
 
 

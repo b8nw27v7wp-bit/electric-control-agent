@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import { useTelemetry } from '../src/composables/useTelemetry'
 import {
@@ -86,6 +86,18 @@ describe('sampleDevices', () => {
   })
 })
 
+function response(data: unknown): Response {
+  return {
+    ok: true,
+    status: 200,
+    json: vi.fn().mockResolvedValue(data),
+  } as unknown as Response
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
 describe('useTelemetry', () => {
   it('每次状态更新记录一个样本，限制长度并跟踪峰值', () => {
     let clock = 0
@@ -119,6 +131,41 @@ describe('useTelemetry', () => {
     devices.value = [meter(1)]
 
     expect(telemetry.samples.value.map((sample) => sample.t)).toEqual([1_000, 3_000])
+    telemetry.stop()
+  })
+
+  it('从服务端历史接上累计用电，后续样本继续累加', async () => {
+    let clock = 10_000
+    const devices = ref<Device[]>([])
+    const fetchMock = vi.fn().mockResolvedValue(
+      response({
+        enabled: true,
+        sample_interval_s: 5,
+        energy_kwh: 1.5,
+        peak_kw: 4,
+        peak_at: new Date(9_000).toISOString(),
+        voltage_v: 220,
+        current_a: 10,
+        circuits: {},
+        samples: [
+          { t: 8_000, power_kw: 2, voltage_v: 220, current_a: 10, energy_kwh: 1.4, circuits: {} },
+          { t: 9_000, power_kw: 2, voltage_v: 220, current_a: 10, energy_kwh: 1.5, circuits: {} },
+        ],
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const telemetry = useTelemetry(devices, { now: () => clock, windowMs: 120_000 })
+
+    await telemetry.restore()
+
+    expect(telemetry.energyKwh.value).toBe(1.5)
+    expect(telemetry.peak.value?.v).toBe(4)
+
+    clock = 12_000
+    devices.value = [meter(2)]
+
+    expect(telemetry.energyKwh.value).toBeGreaterThan(1.5)
+    expect(telemetry.samples.value.at(-1)?.t).toBe(12_000)
     telemetry.stop()
   })
 })

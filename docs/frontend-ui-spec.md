@@ -114,7 +114,8 @@ Vite 自动生成，不需要手改引用。
 .banner            仅审计降级或初始化失败时出现，通栏红色条
 .layout            grid: minmax(0,1fr) | minmax(320px,380px)，gap 0，padding 0
 ├─ .main-column     flex column，gap 0
-│  ├─ ChatPanel      .panel（标题行含：对话 · 模型下拉 · 模型名 · 新会话）
+│  ├─ ChatPanel      .panel（标题行含：对话 · 历史会话下拉/重命名/删除 ·
+│  │                 模型下拉 · 模型名 · 新会话；两组控件用 .chat-control-group 分隔）
 │  └─ AuditPanel     .panel
 └─ .analytics       flex column，gap 0，border-left，sticky top 66px
    ├─ 实时用电        .panel
@@ -149,13 +150,16 @@ Vite 自动生成，不需要手改引用。
 |---|---|---|
 | `.panel` | 圆角 0，仅底线 1px | 见 §4.2 |
 | `.panel-head` | padding `12px 16px`，标题 14px/600 | 右侧可放控件组（`.chat-head-controls`：gap 10px，右对齐、可换行） |
+| `.chat-control-group` | gap 8px | 头部控件按「历史 / 模型」分组；历史下拉最大 230px，标题超长省略，`title` 显示全文；重命名/删除包在 `.chat-session-actions`，窄屏整组换行而不是把按钮文字压成竖排 |
 | `.chip` | 13px，padding `3px 8px`，radius 999 | 状态胶囊；`.chip-ok` 绿、`.chip-bad` 红、默认灰 |
-| `button.ghost` | padding `5px 12px`，radius 8，边框 `--line` | 次级操作；hover 底 `--soft`、字色转 `--text` |
+| `button.ghost` | padding `5px 12px`，radius 8，边框 `--line` | 次级操作；hover 底 `--soft`、字色转 `--text`；`.danger` 用 `--bad` 字色与 `#f0c2c6` 描边（删除会话） |
 | 主按钮 | padding `8px 16px`，radius 8，底 `--text` 白字 | 发送、保存 |
 | `.estop` | padding `7px 16px`，radius 8，底 `--bad`，600 | 位置固定右上，不参与折叠 |
 | `.scene` | padding `4px 12px`，radius 999，13px | 场景快捷胶囊，hover 底 `--soft` |
 | 输入框 | padding `6–9px`，radius 8，边框 `--line` | 聚焦时 `border-color: --muted`；另有 2px outline 供键盘导航 |
 | `.msg` | max-width 92%，气泡 radius 10，padding `9px 12px` | 助手 `--soft` 底；用户 `--text` 底白字；错误 `#fff5f5` 底红字 |
+| `.sql-result` | 边框 `--line`，radius 10，白底 | `/sql` 结果块；头部 `--soft` 底，左侧 12px 语句、右侧 11px 耗时（tabular-nums） |
+| `.sql-table` | 13px，表头 12px/600 | 与审计/状态同一套分隔线；数值列 `tabular-nums` 右对齐，`NULL` 用 `--muted`；最多 200 行、340px 内滚动 |
 | `.audit-row` | grid `68px | 1.4fr | 1fr | 90px`，13px，行底线 `--soft` | 时间列 `tabular-nums`；"what/why" 单行省略 |
 | `.toast` | 底部居中，底 `--text`，radius 8，14px | 2.6s 自动消失；`.bad` 变红 |
 | `.modal` | 遮罩 `rgba(29,29,31,.28)`，z-index 50 | 确认 / 模拟 / 设置三层互斥，靠 `v-if` 控制 |

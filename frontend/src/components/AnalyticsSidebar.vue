@@ -124,9 +124,9 @@ const peakTime = computed(() =>
         </div>
         <div
           class="stat stat-secondary stat-energy"
-          title="按功率对时间积分；刷新页面后从 0 重新累计。"
+          title="服务端按功率对时间积分并持久化；刷新页面或重启服务后继续累计。"
         >
-          <span class="stat-k">会话用电</span>
+          <span class="stat-k">累计用电</span>
           <span class="stat-v">{{ hasPower ? formatNumber(energyKwh, 3) : '—' }}</span>
           <span class="stat-u">kWh</span>
         </div>
@@ -134,7 +134,9 @@ const peakTime = computed(() =>
       <div class="stat-note">
         <span v-if="peak">峰值出现于 {{ peakTime }}</span>
         <span v-if="peak" class="stat-sep">·</span>
-        <span title="按功率对时间积分；刷新页面后从 0 重新累计。">会话用电为积分估算</span>
+        <span title="服务端按功率对时间积分并持久化；刷新页面或重启服务后继续累计。">
+          累计用电为积分估算，已接上历史
+        </span>
       </div>
 
       <LineChart

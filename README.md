@@ -263,7 +263,9 @@ npm run build   # vue-tsc 类型检查 + Vite 构建到 src/switchboard/web/
 `http://127.0.0.1:8080/`；使用前先在 8080 端口启动 `switchboard serve`。重构计划见
 [`docs/frontend-vue-refactor-plan.md`](docs/frontend-vue-refactor-plan.md)，
 右侧实时分析栏的数据口径见
-[`docs/frontend-analytics-panel.md`](docs/frontend-analytics-panel.md)。字体、字号、颜色令牌、
+[`docs/frontend-analytics-panel.md`](docs/frontend-analytics-panel.md)；对话与用电流水
+的落盘布局、接续规则和接口见 [`docs/history-persistence.md`](docs/history-persistence.md)。
+字体、字号、颜色令牌、
 间距与组件尺寸见 [`docs/frontend-ui-spec.md`](docs/frontend-ui-spec.md)。
 
 ### 模型设置界面
@@ -359,12 +361,16 @@ if receipt.status != "applied":
 （`word_order: big|little`，只影响 int32/uint32/float32）、Mock / Modbus TCP / RTU 传输层、
 策略引擎与四类规则、`CommandGateway`（回读校验、确认 token 单次使用且确认时按最新状态复核、
 回读失败单列 `unverified` 终态、急停路径、非独占设备回读不一致降级为 `warning` 并写入审计）、
-全部内置 Skill（含 `set_scene`）、Agent 循环与工具分发、多厂商 LLM 适配
+全部内置 Skill（含 `set_scene`、`query_history` / `update_history`）、
+Agent 循环与工具分发、多厂商 LLM 适配
 （OpenAI 兼容 + Anthropic，按 `config/llm.yaml` 切换）、后台状态刷新
 （默认 poll 1s，可切 pull）、审计 JSONL 落盘（轮转、降级标记、`warning` 字段、
 `audit --file` 历史查询）、
 HTTP API + 极简 Web（对话、设备状态、急停、审计、确认弹窗、场景按钮、
-虚拟设备初值与故障注入、右侧可滚动栏：功率/用电/电压/电流折线、实时热力图与设备状态）、
+虚拟设备初值与故障注入、右侧可滚动栏：功率/用电/电压/电流折线、实时热力图与设备状态；
+对话记录与用电/回路功率采样持久化到 SQLite（`history/history.db`，默认关闭，
+`runtime.yaml` 的 `history.enabled` 打开），页面刷新或服务重启后自动接上，
+并可在会话里查询/重命名/删除历史；输入框 `/sql` 可直接查改历史库）、
 CLI 十个子命令（`read --raw` 打印原始字、地址、字序与 `read_at`；`set --dry-run`
 只预演策略判定；`policy check` 离线校验策略引用）。
 HTTP 另提供只读点表 `GET /api/devices`（address/dtype/scale/量程/字序/独占写）、

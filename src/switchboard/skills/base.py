@@ -24,6 +24,7 @@ from switchboard.devices.profile import DeviceProfile, PointSpec
 from switchboard.devices.registry import DeviceRegistry
 from switchboard.devices.resolver import DeviceResolver
 from switchboard.gateway import CommandGateway
+from switchboard.history import HistoryCatalog
 from switchboard.models import PointReading, RiskLevel, SceneConfig, SkillResult
 from switchboard.state.shadow import ShadowState
 
@@ -108,6 +109,7 @@ class SkillContext:
         *,
         scenes: SceneConfig | None = None,
         session_id: str = "local",
+        history: HistoryCatalog | None = None,
     ) -> None:
         self.gateway = gateway
         self.shadow = shadow
@@ -118,6 +120,8 @@ class SkillContext:
         self._resolver = resolver
         self.scenes = scenes or SceneConfig()
         self.session_id = session_id
+        #: 使用历史（对话/用电）的只读与受控修改入口。不是设备写路径。
+        self.history = history
 
     @property
     def registry(self) -> DeviceCatalog:

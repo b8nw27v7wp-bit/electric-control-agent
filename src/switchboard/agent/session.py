@@ -12,6 +12,7 @@ from switchboard.devices.registry import DeviceRegistry
 from switchboard.devices.resolver import DeviceResolver
 from switchboard.errors import LLMError
 from switchboard.gateway import CommandGateway
+from switchboard.history import HistoryCatalog
 from switchboard.models import PendingConfirmation, SceneConfig
 from switchboard.skills.registry import SkillRegistry
 from switchboard.state.shadow import ShadowState
@@ -68,12 +69,15 @@ class AgentSession:
         gateway: CommandGateway,
         shadow: ShadowState,
         scenes: SceneConfig | None = None,
+        history: HistoryCatalog | None = None,
         session_id: str | None = None,
+        messages: list[dict[str, Any]] | None = None,
         max_steps: int = MAX_STEPS,
         extra_prompt: str = "",
     ) -> None:
         self.session_id = session_id or f"session-{uuid4().hex[:6]}"
-        self.messages: list[dict[str, Any]] = []
+        # `messages` 用于从历史存档恢复会话上下文；调用方负责保证结构合法。
+        self.messages: list[dict[str, Any]] = list(messages or [])
         self._pending: list[PendingConfirmation] = []
         self._deps = TurnDeps(
             llm=llm,
@@ -84,6 +88,7 @@ class AgentSession:
             shadow=shadow,
             system_prompt="",
             scenes=scenes or SceneConfig(),
+            history=history,
             session_id=self.session_id,
             max_steps=max_steps,
             transcript=self.messages,

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hmac
 import json
 import logging
@@ -46,6 +47,7 @@ from switchboard.errors import (
     SettingsError,
     SignalError,
 )
+from switchboard.history import HistoryError, classify_sql, forbidden_reason
 from switchboard.models import (
     PendingConfirmation,
     PointReading,
@@ -185,6 +187,27 @@ class DefaultProviderRequest(BaseModel):
     name: str = Field(min_length=1)
 
 
+class RenameSessionRequest(BaseModel):
+    """历史会话改名。只用会话 id 与标题，不允许改消息内容或模型上下文。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=80)
+
+
+class SqlRequest(BaseModel):
+    """SQL 控制台请求。
+
+    `confirm_write=false` 时，写语句只做分类、不执行；页面确认后带
+    `confirm_write=true` 重试。读语句（SELECT/EXPLAIN/只读 PRAGMA）直接执行。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    sql: str = Field(min_length=1, max_length=20_000)
+    confirm_write: bool = False
+
+
 # --------------------------------------------------------------------------- #
 # 序列化
 # --------------------------------------------------------------------------- #
@@ -289,6 +312,20 @@ def create_app(
     #: 每个应用实例一个广播器；监听器在 lifespan 结束时移除。
     broadcaster = ShadowBroadcaster(runtime.shadow)
 
+    async def _sample_history() -> None:
+        """后台用电采样。历史写入失败只记日志，不拖垮 Web 服务。"""
+        store = runtime.history
+        if store is None:  # pragma: no cover - 调用方已判定
+            return
+        while True:
+            try:
+                await asyncio.to_thread(
+                    store.telemetry.record, runtime.shadow, runtime.registry
+                )
+            except Exception as exc:  # noqa: BLE001 - 历史不是控制路径
+                logger.warning("用电采样失败：%s", exc)
+            await asyncio.sleep(store.telemetry.interval_s)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         server = runtime.settings.server
@@ -312,9 +349,18 @@ def create_app(
             app.state.llm_config = load_llm_config(runtime.config_dir)
 
         await runtime.start()
+        history_task: asyncio.Task[None] | None = None
+        if runtime.history is not None:
+            history_task = asyncio.create_task(
+                _sample_history(), name="switchboard-history-sampler"
+            )
         try:
             yield
         finally:
+            if history_task is not None:
+                history_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await history_task
             broadcaster.close()
             for state in list(app.state.sessions.values()):
                 await state.session.aclose()
@@ -421,11 +467,15 @@ def create_app(
         app.state.sessions.clear()
         logger.info("配置变更（%s）：已丢弃 %d 个会话，下一条消息按新配置新开", reason, dropped)
 
-    async def new_session(provider: str | None, model: str | None) -> SessionState:
-        # 每次都读 app.state：设置界面保存后会把新配置挂在这里，热生效。
-        # 已存在的会话不重建（会话中途不换厂商），只影响之后新开的会话。
-        config: LLMConfig = app.state.llm_config
-        name = config.resolve_name(provider)
+    def build_session(
+        config: LLMConfig,
+        name: str,
+        model: str | None,
+        *,
+        session_id: str | None = None,
+        messages: list[dict[str, Any]] | None = None,
+    ) -> SessionState:
+        """按当前配置构造会话。历史恢复走的也是这条路，保证依赖一致。"""
         spec = config.provider(name)
         chosen = model or spec.model
         llm = build_llm(config, provider=name, model=model)
@@ -437,9 +487,51 @@ def create_app(
             gateway=runtime.gateway,
             shadow=runtime.shadow,
             scenes=runtime.scenes,
+            history=runtime.history.catalog if runtime.history is not None else None,
+            session_id=session_id,
+            messages=messages,
         )
-        state = SessionState(session=session, provider=name, model=chosen)
-        app.state.sessions[session.session_id] = state
+        return SessionState(session=session, provider=name, model=chosen)
+
+    async def new_session(provider: str | None, model: str | None) -> SessionState:
+        # 每次都读 app.state：设置界面保存后会把新配置挂在这里，热生效。
+        # 已存在的会话不重建（会话中途不换厂商），只影响之后新开的会话。
+        config: LLMConfig = app.state.llm_config
+        name = config.resolve_name(provider)
+        state = build_session(config, name, model)
+        app.state.sessions[state.session.session_id] = state
+        await _evict_sessions()
+        return state
+
+    async def restore_session(body: ChatRequest) -> SessionState | None:
+        """从历史存档恢复一个会话（上下文与 session_id 都接上）。
+
+        记录的 provider 可能已被删除；此时退回到默认 provider，模型沿用记录值。
+        存档不存在时返回 `None`，调用方按新会话处理。
+        """
+        store = runtime.history
+        if store is None or not body.session_id:
+            return None
+        record = await asyncio.to_thread(store.chats.load, body.session_id)
+        if record is None:
+            return None
+        config: LLMConfig = app.state.llm_config
+        name = body.provider or record.provider or config.default
+        if name not in config.providers:
+            name = config.default
+        if not name:
+            raise SettingsError("没有配置任何模型 provider，无法恢复历史会话")
+        recorded_model = record.model if name == record.provider else None
+        # 存档可能被手工改坏；只接受对象元素，避免把非法结构塞给 provider。
+        transcript = [item for item in record.transcript if isinstance(item, dict)]
+        state = build_session(
+            config,
+            name,
+            body.model or recorded_model,
+            session_id=record.session_id,
+            messages=transcript,
+        )
+        app.state.sessions[state.session.session_id] = state
         await _evict_sessions()
         return state
 
@@ -450,12 +542,43 @@ def create_app(
             or (body.model is not None and body.model != current.model)
         )
         if current is None:
+            # 重启后前端带着上次的 session_id 回来：从历史恢复上下文，而不是新开。
+            restored = await restore_session(body)
+            if restored is not None:
+                return restored, False
             return await new_session(body.provider, body.model), False
         if switched:
             app.state.sessions.pop(current.session.session_id, None)
             await current.session.aclose()
             return await new_session(body.provider, body.model), True
         return current, False
+
+    async def record_chat(
+        state_obj: SessionState,
+        user_text: str,
+        reply_text: str,
+        *,
+        role: Literal["assistant", "error"] = "assistant",
+        reset_transcript: bool = False,
+    ) -> None:
+        """把一轮对话写进历史。失败只记日志，不影响已经返回的答复。"""
+        store = runtime.history
+        if store is None:
+            return
+        try:
+            await asyncio.to_thread(
+                store.chats.append_turn,
+                state_obj.session.session_id,
+                user_text=user_text,
+                reply_text=reply_text,
+                role=role,
+                provider=state_obj.provider,
+                model=state_obj.model,
+                transcript=list(state_obj.session.messages),
+                reset_transcript=reset_transcript,
+            )
+        except Exception as exc:  # noqa: BLE001 - 历史不是控制路径
+            logger.warning("对话记录写入失败：%s", exc)
 
     # -- 基础 -------------------------------------------------------------- #
 
@@ -467,6 +590,7 @@ def create_app(
             "audit_degraded": runtime.audit.degraded,
             "halted": runtime.gateway.halted,
             "policy": runtime.policy_summary(),
+            "history": runtime.history is not None,
         }
 
     @app.get("/api/devices")
@@ -886,12 +1010,29 @@ def create_app(
             try:
                 reply = await state_obj.session.send(body.message)
             except LLMError as exc:
+                await record_chat(
+                    state_obj,
+                    body.message,
+                    str(exc),
+                    role="error",
+                    reset_transcript=reset,
+                )
                 raise HTTPException(status_code=502, detail=str(exc)) from exc
             except Exception as exc:  # noqa: BLE001 - 返回给界面而不是崩服务
+                await record_chat(
+                    state_obj,
+                    body.message,
+                    f"{type(exc).__name__}: {exc}",
+                    role="error",
+                    reset_transcript=reset,
+                )
                 raise HTTPException(
                     status_code=500, detail=f"{type(exc).__name__}: {exc}"
                 ) from exc
 
+            await record_chat(
+                state_obj, body.message, reply, reset_transcript=reset
+            )
             pending = state_obj.session.pending_confirmations
             for item in pending:
                 state_obj.pending[item.token] = item
@@ -951,6 +1092,186 @@ def create_app(
             "error": runtime.audit.last_error,
             "records": [
                 record.model_dump(mode="json") for record in runtime.audit.recent(limit)
+            ],
+        }
+
+    # -- 使用历史 ---------------------------------------------------------- #
+    # 只读接口。对话记录在 /api/chat 每轮结束后写入；用电采样由后台任务写入。
+    # 未启用历史时统一返回 `enabled=false`，页面按空数据处理。
+
+    @app.get("/api/history/sessions")
+    async def history_sessions(limit: int = 30) -> dict[str, Any]:
+        store = runtime.history
+        if store is None:
+            return {"enabled": False, "sessions": []}
+        limit = max(1, min(limit, 200))
+        sessions = await asyncio.to_thread(store.chats.list_sessions, limit)
+        return {
+            "enabled": True,
+            "sessions": [item.model_dump(mode="json") for item in sessions],
+        }
+
+    @app.get("/api/history/sessions/{session_id}")
+    async def history_session(session_id: str) -> dict[str, Any]:
+        """一段对话的展示消息。模型上下文（transcript）永不从这里返回。"""
+        store = runtime.history
+        record = (
+            await asyncio.to_thread(store.chats.load, session_id)
+            if store is not None
+            else None
+        )
+        if record is None:
+            raise HTTPException(status_code=404, detail="没有这段对话记录")
+        return {
+            "session_id": record.session_id,
+            "title": record.title,
+            "created_at": record.created_at.isoformat(),
+            "updated_at": record.updated_at.isoformat(),
+            "provider": record.provider,
+            "model": record.model,
+            "messages": [
+                {"role": entry.role, "text": entry.text, "ts": entry.ts.isoformat()}
+                for entry in record.messages
+            ],
+        }
+
+    @app.patch("/api/history/sessions/{session_id}")
+    async def history_rename(
+        session_id: str, body: RenameSessionRequest
+    ) -> dict[str, Any]:
+        store = runtime.history
+        if store is None:
+            raise HTTPException(status_code=404, detail="使用历史未启用")
+        try:
+            updated = await asyncio.to_thread(
+                store.chats.rename, session_id, body.title, actor="web"
+            )
+        except HistoryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if updated is None:
+            raise HTTPException(status_code=404, detail="没有这段对话记录")
+        return {"ok": True, "session": updated.model_dump(mode="json")}
+
+    @app.delete("/api/history/sessions/{session_id}")
+    async def history_delete(session_id: str) -> dict[str, Any]:
+        """删除一段对话记录（不可恢复）。页面负责先让用户确认。"""
+        store = runtime.history
+        if store is None:
+            raise HTTPException(status_code=404, detail="使用历史未启用")
+        try:
+            deleted = await asyncio.to_thread(
+                store.chats.delete, session_id, actor="web"
+            )
+        except HistoryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail="没有这段对话记录")
+        # 进程内还挂着这个会话时一并丢弃，避免下一条消息把刚删的记录又写回来。
+        live = app.state.sessions.pop(session_id, None)
+        if live is not None:
+            await live.session.aclose()
+        return {"ok": True}
+
+    @app.post("/api/history/sql")
+    async def history_sql(body: SqlRequest) -> dict[str, Any]:
+        """在历史库上直接执行 SQL（人工控制台，不经过模型）。
+
+        写语句需要显式 `confirm_write=true`；ATTACH/DETACH/LOAD_EXTENSION 等
+        会跳出历史库的语句一律拒绝。执行时间与返回行数都有上限。
+        """
+        store = runtime.history
+        if store is None:
+            raise HTTPException(status_code=404, detail="使用历史未启用")
+        reason = forbidden_reason(body.sql)
+        if reason is not None:
+            raise HTTPException(status_code=400, detail=reason)
+        try:
+            kind = classify_sql(body.sql)
+        except HistoryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if kind == "write" and not body.confirm_write:
+            return {
+                "ok": False,
+                "requires_confirmation": True,
+                "kind": "write",
+                "message": "这条 SQL 会修改历史数据库；确认后再提交 confirm_write=true。",
+            }
+        try:
+            result = await asyncio.to_thread(store.db.execute_sql, body.sql)
+        except HistoryError as exc:
+            return {"ok": False, "error": str(exc)}
+        if kind == "write":
+            # 人工 SQL 不经过 Skill/HTTP 的改名删除路径，单独留一条修改记录。
+            try:
+                await asyncio.to_thread(
+                    store.log_change,
+                    actor="web:sql",
+                    action="sql",
+                    target="history.db",
+                    detail=body.sql,
+                )
+            except HistoryError as exc:
+                logger.warning("SQL 修改事件写入失败：%s", exc)
+            # SQL 可能把某段会话删了：进程内还挂着的会话也要跟着丢弃，
+            # 否则下一条消息会把它重新写回库里。
+            for session_id in list(app.state.sessions):
+                still_exists = await asyncio.to_thread(
+                    store.chats.exists, session_id
+                )
+                if not still_exists:
+                    state = app.state.sessions.pop(session_id, None)
+                    if state is not None:
+                        await state.session.aclose()
+        return {"ok": True, **result.model_dump(mode="json")}
+
+    @app.get("/api/history/telemetry")
+    async def history_telemetry(window_s: int = 120) -> dict[str, Any]:
+        """累计用电、峰值与最近一段采样；时间戳是 epoch 毫秒（与前端一致）。"""
+        empty: dict[str, Any] = {
+            "enabled": False,
+            "sample_interval_s": None,
+            "energy_kwh": 0.0,
+            "peak_kw": None,
+            "peak_at": None,
+            "voltage_v": None,
+            "current_a": None,
+            "circuits": {},
+            "samples": [],
+        }
+        store = runtime.history
+        if store is None:
+            return empty
+        telemetry = store.telemetry
+        window = max(10, min(window_s, 3600))
+        samples = await asyncio.to_thread(telemetry.recent, float(window))
+        totals = telemetry.totals
+        return {
+            "enabled": True,
+            "sample_interval_s": telemetry.interval_s,
+            "energy_kwh": round(totals.energy_kwh, 6),
+            "peak_kw": totals.peak_kw,
+            "peak_at": totals.peak_at.isoformat() if totals.peak_at else None,
+            "voltage_v": totals.last_voltage_v,
+            "current_a": totals.last_current_a,
+            "circuits": {
+                key: {
+                    "energy_kwh": round(item.energy_kwh, 6),
+                    "peak_kw": item.peak_kw,
+                    "peak_at": item.peak_at.isoformat() if item.peak_at else None,
+                    "last_kw": item.last_kw,
+                }
+                for key, item in totals.circuits.items()
+            },
+            "samples": [
+                {
+                    "t": int(sample.t.timestamp() * 1000),
+                    "power_kw": sample.power_kw,
+                    "voltage_v": sample.voltage_v,
+                    "current_a": sample.current_a,
+                    "energy_kwh": round(sample.energy_kwh, 6),
+                    "circuits": sample.circuits,
+                }
+                for sample in samples
             ],
         }
 

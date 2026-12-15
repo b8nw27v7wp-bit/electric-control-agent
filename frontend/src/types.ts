@@ -244,12 +244,17 @@ export interface MockState {
   writes: number
 }
 
-export type MessageRole = 'user' | 'assistant' | 'error'
+export type MessageRole = 'user' | 'assistant' | 'error' | 'sql'
 
 export interface ChatMessage {
   id: number
   role: MessageRole
   text: string
+  /** `/sql` 控制台的结构化结果；历史消息里没有。 */
+  sql?: {
+    blocks: SqlStatementResult[]
+    elapsedMs: number
+  }
 }
 
 export interface ToastState {
@@ -281,6 +286,88 @@ export interface SeriesPoint {
 export interface PeakPoint {
   t: number
   v: number
+}
+
+/** 历史列表的一行（GET /api/history/sessions）。 */
+export interface HistorySessionSummary {
+  session_id: string
+  title: string
+  created_at: string
+  updated_at: string
+  provider: string
+  model: string
+  message_count: number
+}
+
+export interface HistorySessionsResponse {
+  enabled: boolean
+  sessions: HistorySessionSummary[]
+}
+
+export interface HistoryMessage {
+  role: MessageRole
+  text: string
+  ts: string
+}
+
+/** GET /api/history/sessions/{id}；不含模型上下文。 */
+export interface HistorySessionResponse {
+  session_id: string
+  title: string
+  created_at: string
+  updated_at: string
+  provider: string
+  model: string
+  messages: HistoryMessage[]
+}
+
+/** 服务端采样的一条（GET /api/history/telemetry，t 为 epoch 毫秒）。 */
+export interface TelemetryHistorySample {
+  t: number
+  power_kw: number | null
+  voltage_v: number | null
+  current_a: number | null
+  energy_kwh: number
+  circuits: Record<string, number>
+}
+
+export interface CircuitTotals {
+  energy_kwh: number
+  peak_kw: number | null
+  peak_at: string | null
+  last_kw: number | null
+}
+
+/** SQL 控制台里一条语句的结果。 */
+export interface SqlStatementResult {
+  sql: string
+  kind: 'rows' | 'changes'
+  columns: string[]
+  rows: unknown[][]
+  row_count: number
+  truncated: boolean
+}
+
+export interface SqlResponse {
+  ok: boolean
+  requires_confirmation?: boolean
+  kind?: string
+  message?: string
+  error?: string
+  statements?: SqlStatementResult[]
+  elapsed_ms?: number
+}
+
+export interface TelemetryHistoryResponse {
+  enabled: boolean
+  sample_interval_s: number | null
+  energy_kwh: number
+  peak_kw: number | null
+  peak_at: string | null
+  voltage_v: number | null
+  current_a: number | null
+  circuits: Record<string, CircuitTotals>
+  samples: TelemetryHistorySample[]
 }
 
 export type HeatKind = 'bool' | 'number'

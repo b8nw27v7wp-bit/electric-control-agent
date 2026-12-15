@@ -23,6 +23,7 @@ from switchboard.agent.llm import LLMClient
 from switchboard.devices.registry import DeviceRegistry
 from switchboard.devices.resolver import DeviceResolver
 from switchboard.gateway import CommandGateway
+from switchboard.history import HistoryCatalog
 from switchboard.models import (
     DeviceCommand,
     PendingConfirmation,
@@ -49,6 +50,7 @@ class TurnDeps:
     shadow: ShadowState
     system_prompt: str
     scenes: SceneConfig = field(default_factory=SceneConfig)
+    history: HistoryCatalog | None = None
     session_id: str = "local"
     max_steps: int = MAX_STEPS
     transcript: list[dict[str, Any]] = field(default_factory=list)
@@ -108,6 +110,7 @@ async def _dispatch(call: Any, deps: TurnDeps) -> dict[str, Any]:
         resolver=deps.resolver,
         scenes=deps.scenes,
         session_id=deps.session_id,
+        history=deps.history,
     )
 
     try:
