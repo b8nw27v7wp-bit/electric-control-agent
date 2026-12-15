@@ -49,9 +49,9 @@ switchboard set relay_board_1 relay_7 on --config config
 
 | 场景 | 步骤（信号 → 目标） | 现场允许？ | 预期结果 | 结果 |
 |---|---|---|---|---|
-| `away` 离家 | 客厅/走廊/卧室灯 off、调光 0%、排风机 off | | 全部 applied 或如实报告被拒步骤 | |
-| `home` 回家 | 客厅/走廊灯 on、调光 60% | | 同上 | |
-| `work` 工作模式 | 工作间插座 on、排风机 on、调光 80% | | 同上 | |
+| `outpatient_day` 门诊日间 | 送风机 on、可调送风投入、新风阀 80%、送风量 80% | | 全部 applied 或如实报告被拒步骤 | |
+| `night_saving` 夜间节能 | 可调送风停止、新风阀 30%、送风量 30% | | 同上 | |
+| `full_ventilation` 全面换气 | 送风机 on、可调送风投入、新风阀 100%、送风量 100% | | 同上 | |
 
 确认要点：
 
@@ -62,7 +62,7 @@ switchboard set relay_board_1 relay_7 on --config config
 ```powershell
 # CLI 触发场景（也可以从 Web 页面点按钮；需要真实厂商 key）
 switchboard chat --config config
-# 输入：回家
+# 输入：门诊日间
 ```
 
 ## 3. 安全测试点

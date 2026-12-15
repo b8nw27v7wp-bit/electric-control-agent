@@ -117,7 +117,7 @@ def test_write_and_estop_are_explicit_and_applied(tmp_path) -> None:
     assert write["verified"] is True
     assert write["final"] is True
 
-    assert len(report["estop"]) == 9, "急停覆盖 8 路继电器与 1 路调光输出"
+    assert len(report["estop"]) == 25, "急停覆盖全部可写输出（继电器板 + 电表 + 机房控制点）"
     assert all(receipt["status"] == "applied" for receipt in report["estop"])
     finals = {receipt["point"]: receipt["final"] for receipt in report["estop"]}
     assert all(

@@ -1,8 +1,8 @@
-# 医院机房监看档案（只读）：设备状态面板展示用。
+# 医院机房档案：设备状态面板展示 + agent 可查询/可控制（演示点表）。
 # 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
 #   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
 #   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
-#   - 不加入 config/signals.yaml 与 policy.yaml，不参与急停；需要远程控制时再补可写点与信号。
+#   - 监测点只读；可写控制点（启停/阀位设定）已加入 config/signals.yaml 与 policy.yaml，纳入急停。
 # 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
 # 设备与部署范围：低区热水泵 1 台、中区 2 台、高区 1 台，六号楼各类热水泵 19 台；泵出口压力/流量；光纤（管道泄漏、振动）；视觉液位；与生活热水管网数据联动；网关；漏水检测；1:1 BIM + 摄像头。
 
@@ -21,6 +21,7 @@ transport:
     tank_level: 80.0
     flow_rate: 26.5
     pipe_leak_alarm: false
+    dhw_pump_enable: true
 points:
   low_zone_pump_run:
     kind: discrete_input
@@ -104,3 +105,10 @@ points:
     label: 管道泄漏（光纤）
     writable: false
     stale_after: 10s
+  dhw_pump_enable:
+    kind: coil
+    address: 0
+    dtype: bool
+    label: 热水循环泵启停
+    writable: true
+    min_interval: 1s

@@ -54,7 +54,7 @@ class ListDevicesSkill(Skill[ListDevicesArgs]):
 
 class ReadMeterArgs(BaseModel):
     targets: list[str] = Field(
-        description="信号名列表，如 ['total_power', 'voltage_l_n']"
+        description="信号名列表，如 ['fresh_supply_air_temp', 'hx_heat_efficiency']"
     )
 
 

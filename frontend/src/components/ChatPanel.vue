@@ -257,7 +257,7 @@ function submit(): void {
         id="chat-input"
         v-model="draft"
         autocomplete="off"
-        placeholder="例如：把客厅灯打开 / 主灯调到 60% / /sql SELECT * FROM chat_sessions"
+        placeholder="例如：冷冻机房供水温度多少 / 把板换调节阀开到 50% / /sql SELECT * FROM chat_sessions"
       />
       <button type="submit">发送</button>
     </form>

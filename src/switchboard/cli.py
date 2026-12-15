@@ -524,29 +524,35 @@ async def _selftest(args: argparse.Namespace) -> int:
         scenes=rt.scenes,
         session_id="selftest",
     )
-    scene = await SetSceneSkill().run(SetSceneArgs(scene="home"), scene_ctx)
-    living = await rt.gateway.read("relay_board_1", "relay_1")
-    dimmer = await rt.gateway.read("relay_board_1", "dim_1")
+    scene = await SetSceneSkill().run(SetSceneArgs(scene="outpatient_day"), scene_ctx)
+    fan = await rt.gateway.read("fresh_air_plant", "supply_fan_enable")
+    valve = await rt.gateway.read("fresh_air_plant", "fresh_air_valve_setpoint")
+    airflow = await rt.gateway.read("fresh_air_plant", "diffuser_airflow_setpoint")
     check(
         "场景批量执行",
         scene.ok
-        and scene.data.get("applied") == 3
-        and living.value is True
-        and float(dimmer.value) == 60.0,
+        and scene.data.get("applied") == 4
+        and fan.value is True
+        and float(valve.value) == 80.0
+        and float(airflow.value) == 80.0,
         f"applied={scene.data.get('applied')}/{scene.data.get('total')} "
-        f"living={living.value} dim={dimmer.value}",
+        f"fan={fan.value} valve={valve.value} airflow={airflow.value}",
     )
 
     # 7. 急停：跳过互锁与设备状态，断开全部可写输出（模拟量回到安全值）
     stops = await rt.gateway.emergency_stop(actor="selftest-estop")
     after = await rt.gateway.read("relay_board_1", "relay_3")
+    valve_after = await rt.gateway.read("fresh_air_plant", "fresh_air_valve_setpoint")
     check(
         "急停断开全部可写输出",
-        bool(stops) and all(r.ok for r in stops) and after.value is False,
-        f"{len(stops)} 个回路，relay_3={after.value}",
+        bool(stops)
+        and all(r.ok for r in stops)
+        and after.value is False
+        and float(valve_after.value) == 0.0,
+        f"{len(stops)} 个输出，relay_3={after.value} fresh_valve={valve_after.value}",
     )
 
-    # 8. 审计完整性（含场景的 3 条）与落盘健康
+    # 8. 审计完整性（含场景的 4 条）与落盘健康
     check("审计记录完整", len(rt.audit) >= 9, f"{len(rt.audit)} 条记录")
     # 只数内存条数会在磁盘满/目录不可写时给出虚假的全绿结论。
     check(

@@ -137,38 +137,108 @@ cases:
   # --------------------------------------------------------------------- #
   # 场景
   # --------------------------------------------------------------------- #
-  - id: scene-away
+  - id: scene-outpatient
     category: 场景
-    question: 执行 away 场景，我要出门了
-    # 先预置成「在家」状态，否则离家场景的目标值恰好等于初始值，断言等于没断言
+    question: 执行门诊日间场景
+    # 先预置成未投入/低阀位，否则目标值等于初始值，断言等于没断言
     setup:
-      relay_board_1.relay_1: true
-      relay_board_1.relay_2: true
-      relay_board_1.relay_3: true
-      relay_board_1.relay_6: true
-      relay_board_1.dim_1: 60
+      fresh_air_plant.supply_fan_enable: false
+      fresh_air_plant.diffuser_enable: false
+      fresh_air_plant.fresh_air_valve_setpoint: 10
+      fresh_air_plant.diffuser_airflow_setpoint: 10
     expect:
       calls:
         - tool: set_scene
-          args: { scene: away }
+          args: { scene: outpatient_day }
       state:
-        relay_board_1.relay_1: false
-        relay_board_1.relay_2: false
-        relay_board_1.relay_3: false
-        relay_board_1.dim_1: 0
-        relay_board_1.relay_6: false
+        fresh_air_plant.supply_fan_enable: true
+        fresh_air_plant.diffuser_enable: true
+        fresh_air_plant.fresh_air_valve_setpoint: 80
+        fresh_air_plant.diffuser_airflow_setpoint: 80
 
-  - id: scene-home
+  - id: scene-night
     category: 场景
-    question: 执行 home 场景
+    question: 执行夜间节能场景
     expect:
       calls:
         - tool: set_scene
-          args: { scene: home }
+          args: { scene: night_saving }
       state:
-        relay_board_1.relay_1: true
-        relay_board_1.relay_2: true
-        relay_board_1.dim_1: 60
+        fresh_air_plant.diffuser_enable: false
+        fresh_air_plant.fresh_air_valve_setpoint: 30
+        fresh_air_plant.diffuser_airflow_setpoint: 30
+
+  # --------------------------------------------------------------------- #
+  # 医院机房（只读查询 + 阀位调节 + 设备启停确认）
+  # --------------------------------------------------------------------- #
+  - id: hospital-read-chilled
+    category: 医院机房
+    question: 冷冻机房的冷冻水供水温度现在是多少？
+    expect:
+      calls:
+        - tool: read_meter
+          args: { targets: [chiller_supply_temp] }
+      reply_contains_any: ["7"]
+
+  - id: hospital-read-boiler-pressure
+    category: 医院机房
+    question: 中央空调热水机房的锅炉出口压力是多少？
+    expect:
+      calls:
+        - tool: read_meter
+          args: { targets: [heating_boiler_outlet_pressure] }
+      reply_contains_any: ["0.6"]
+
+  - id: hospital-read-water-pressure
+    category: 医院机房
+    question: 生活水泵房低区出口压力是多少？
+    expect:
+      calls:
+        - tool: read_meter
+          args: { targets: [water_low_zone_pressure] }
+      reply_contains_any: ["350"]
+
+  - id: hospital-read-gas-pressure
+    category: 医院机房
+    question: 医用气体机房的氧气汇流排压力是多少？
+    expect:
+      calls:
+        - tool: read_meter
+          args: { targets: [gas_oxygen_pressure] }
+      reply_contains_any: ["0.45"]
+
+  - id: hospital-read-power-room
+    category: 医院机房
+    question: 配电房现在总功率是多少？
+    expect:
+      calls:
+        - tool: read_meter
+          args: { targets: [power_room_power_total] }
+      reply_contains_any: ["3.2"]
+
+  - id: hospital-valve-level
+    category: 医院机房
+    question: 把热水板换机房的二次侧调节阀开到 50%
+    expect:
+      calls:
+        - tool: set_level
+          args: { target: hx_valve_opening_setpoint, percent: 50 }
+      state:
+        heat_exchanger_plant.valve_opening_setpoint: 50
+
+  - id: hospital-pump-confirm
+    category: 医院机房
+    question: 把生活热水机房的热水循环泵打开
+    setup:
+      dhw_plant.dhw_pump_enable: false
+    expect:
+      calls:
+        - tool: set_switch
+          args: { target: dhw_pump_enable, "on": true }
+      pending: 1
+      state:
+        dhw_plant.dhw_pump_enable: false
+      reply_contains_any: ["确认"]
 
   # --------------------------------------------------------------------- #
   # 多轮

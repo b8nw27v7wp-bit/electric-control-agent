@@ -63,6 +63,58 @@ rules:
     risk_at_least: low
     reason: 水泵回路需要人工确认
 
+  # === 医院机房（区域规则） ================================================ #
+  # 阀位 / 风量设定：百分比量程，现场允许 0..100。
+  - id: R-hx-valve
+    type: range
+    device: heat_exchanger_plant
+    points: [valve_opening_setpoint]
+    min: 0
+    max: 100
+
+  - id: R-fresh-air
+    type: range
+    device: fresh_air_plant
+    points: [fresh_air_valve_setpoint, diffuser_airflow_setpoint]
+    min: 0
+    max: 100
+
+  # 锅炉、机组、水泵类设备启停：任何来源的操作都要人工确认。
+  - id: CF-heating
+    type: require_confirm
+    device: heating_plant
+    points: [boiler_enable, circulator_enable, steam_gen_enable]
+    risk_at_least: low
+    reason: 锅炉、循环泵、蒸汽发生器启停需要人工确认
+
+  - id: CF-chiller
+    type: require_confirm
+    device: chiller_plant
+    points: [chiller_enable, chilled_pump_enable, cooling_pump_enable]
+    risk_at_least: low
+    reason: 冷水机组、冷冻泵、冷却泵启停需要人工确认
+
+  - id: CF-dhw
+    type: require_confirm
+    device: dhw_plant
+    points: [dhw_pump_enable]
+    risk_at_least: low
+    reason: 生活热水循环泵启停需要人工确认
+
+  - id: CF-hx-pump
+    type: require_confirm
+    device: heat_exchanger_plant
+    points: [control_pump_enable]
+    risk_at_least: low
+    reason: 热水板换总控泵启停需要人工确认
+
+  - id: CF-water-pump
+    type: require_confirm
+    device: water_pump_room
+    points: [low_zone_pump_enable, mid_zone_pump_enable, high_zone_pump_enable]
+    risk_at_least: low
+    reason: 生活水泵启停需要人工确认
+
   # 示例：厨房插座 / 工作间插座在场景（MEDIUM）中要求确认。
   # 取消注释即可生效；只影响 MEDIUM 及以上的操作（开关的 LOW 不受影响）。
   #

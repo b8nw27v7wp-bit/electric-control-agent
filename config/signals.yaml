@@ -79,3 +79,413 @@ signals:
     device: energy_meter
     point: main_breaker
     label: 总闸
+
+  # === 医院机房（只读监看 + 可写控制点） ===
+
+  # --- 中央空调热水机房 ---
+  heating_boiler_run_count:
+    device: heating_plant
+    point: boiler_run_count
+    label: 锅炉运行台数
+  heating_boiler_fault_count:
+    device: heating_plant
+    point: boiler_fault_count
+    label: 锅炉故障台数
+  heating_boiler_outlet_temp:
+    device: heating_plant
+    point: boiler_outlet_temp
+    label: 锅炉出口温度（平均）
+  heating_boiler_outlet_pressure:
+    device: heating_plant
+    point: boiler_outlet_pressure
+    label: 锅炉出口压力
+  heating_circulator_run_count:
+    device: heating_plant
+    point: circulator_run_count
+    label: 热水循环泵运行台数
+  heating_circulator_pressure:
+    device: heating_plant
+    point: circulator_pressure
+    label: 循环泵出口压力
+  heating_steam_gen_run_count:
+    device: heating_plant
+    point: steam_gen_run_count
+    label: 蒸汽发生器运行台数
+  heating_steam_pressure:
+    device: heating_plant
+    point: steam_pressure
+    label: 蒸汽出口压力
+  heating_vibration_alarm:
+    device: heating_plant
+    point: vibration_alarm
+    label: 振动/声像异常
+  heating_leak_alarm:
+    device: heating_plant
+    point: leak_alarm
+    label: 漏水报警
+  heating_boiler_enable:
+    device: heating_plant
+    point: boiler_enable
+    label: 锅炉机组启停
+  heating_circulator_enable:
+    device: heating_plant
+    point: circulator_enable
+    label: 热水循环泵启停
+  heating_steam_gen_enable:
+    device: heating_plant
+    point: steam_gen_enable
+    label: 蒸汽发生器启停
+
+  # --- 中央空调冷冻机房 ---
+  chiller_run_count:
+    device: chiller_plant
+    point: chiller_run_count
+    label: 冷水机组运行台数
+  chiller_fault_count:
+    device: chiller_plant
+    point: chiller_fault_count
+    label: 冷水机组故障台数
+  chiller_supply_temp:
+    device: chiller_plant
+    point: chilled_supply_temp
+    label: 冷冻水供水温度
+  chiller_return_temp:
+    device: chiller_plant
+    point: chilled_return_temp
+    label: 冷冻水回水温度
+  chiller_pump_run:
+    device: chiller_plant
+    point: chilled_pump_run
+    label: 冷冻泵运行台数
+  chiller_cooling_pump_run_count:
+    device: chiller_plant
+    point: cooling_pump_run_count
+    label: 冷却泵运行台数
+  chiller_cooling_pump_pressure:
+    device: chiller_plant
+    point: cooling_pump_pressure
+    label: 冷却泵出口压力
+  chiller_cooling_load:
+    device: chiller_plant
+    point: cooling_load
+    label: 瞬时冷负荷
+  chiller_outdoor_temp:
+    device: chiller_plant
+    point: outdoor_temp
+    label: 室外温度
+  chiller_outdoor_humidity:
+    device: chiller_plant
+    point: outdoor_humidity
+    label: 室外湿度
+  chiller_outdoor_irradiance:
+    device: chiller_plant
+    point: outdoor_irradiance
+    label: 太阳辐照强度
+  chiller_leak_alarm:
+    device: chiller_plant
+    point: leak_alarm
+    label: 漏水报警
+  chiller_enable:
+    device: chiller_plant
+    point: chiller_enable
+    label: 冷水机组启停
+  chiller_pump_enable:
+    device: chiller_plant
+    point: chilled_pump_enable
+    label: 冷冻泵启停
+  chiller_cooling_pump_enable:
+    device: chiller_plant
+    point: cooling_pump_enable
+    label: 冷却泵启停
+
+  # --- 生活热水机房 ---
+  dhw_low_zone_pump_run:
+    device: dhw_plant
+    point: low_zone_pump_run
+    label: 低区热水泵运行
+  dhw_mid_zone_pump_run_count:
+    device: dhw_plant
+    point: mid_zone_pump_run_count
+    label: 中区热水泵运行台数
+  dhw_high_zone_pump_run:
+    device: dhw_plant
+    point: high_zone_pump_run
+    label: 高区热水泵运行
+  dhw_bldg6_pump_run_count:
+    device: dhw_plant
+    point: bldg6_pump_run_count
+    label: 六号楼热水泵运行台数
+  dhw_pump_outlet_pressure:
+    device: dhw_plant
+    point: pump_outlet_pressure
+    label: 热水泵出口压力
+  dhw_supply_temp:
+    device: dhw_plant
+    point: supply_temp
+    label: 生活热水供水温度
+  dhw_return_temp:
+    device: dhw_plant
+    point: return_temp
+    label: 生活热水回水温度
+  dhw_tank_level:
+    device: dhw_plant
+    point: tank_level
+    label: 储热水罐液位（视觉）
+  dhw_flow_rate:
+    device: dhw_plant
+    point: flow_rate
+    label: 供水流量
+  dhw_pipe_leak_alarm:
+    device: dhw_plant
+    point: pipe_leak_alarm
+    label: 管道泄漏（光纤）
+  dhw_pump_enable:
+    device: dhw_plant
+    point: dhw_pump_enable
+    label: 热水循环泵启停
+
+  # --- 热水板换机房 ---
+  hx_control_pump_run_count:
+    device: heat_exchanger_plant
+    point: control_pump_run_count
+    label: 总控泵运行台数
+  hx_run_count:
+    device: heat_exchanger_plant
+    point: hx_run_count
+    label: 板换运行台数
+  hx_primary_in_temp:
+    device: heat_exchanger_plant
+    point: primary_in_temp
+    label: 一次侧进口温度
+  hx_primary_out_temp:
+    device: heat_exchanger_plant
+    point: primary_out_temp
+    label: 一次侧出口温度
+  hx_secondary_in_temp:
+    device: heat_exchanger_plant
+    point: secondary_in_temp
+    label: 二次侧进口温度
+  hx_secondary_out_temp:
+    device: heat_exchanger_plant
+    point: secondary_out_temp
+    label: 二次侧出口温度
+  hx_heat_efficiency:
+    device: heat_exchanger_plant
+    point: heat_efficiency
+    label: 换热效率
+  hx_valve_opening:
+    device: heat_exchanger_plant
+    point: valve_opening
+    label: 调节阀开度（PID）
+  hx_pipe_velocity:
+    device: heat_exchanger_plant
+    point: pipe_velocity
+    label: 管网流速
+  hx_leak_alarm:
+    device: heat_exchanger_plant
+    point: leak_alarm
+    label: 漏水报警
+  hx_control_pump_enable:
+    device: heat_exchanger_plant
+    point: control_pump_enable
+    label: 总控泵启停
+  hx_valve_opening_setpoint:
+    device: heat_exchanger_plant
+    point: valve_opening_setpoint
+    label: 二次侧调节阀开度设定
+
+  # --- 生活水泵房 ---
+  water_low_zone_run_count:
+    device: water_pump_room
+    point: low_zone_run_count
+    label: 低区水泵运行台数
+  water_mid_zone_run_count:
+    device: water_pump_room
+    point: mid_zone_run_count
+    label: 中区水泵运行台数
+  water_high_zone_run_count:
+    device: water_pump_room
+    point: high_zone_run_count
+    label: 高区水泵运行台数
+  water_low_zone_pressure:
+    device: water_pump_room
+    point: low_zone_pressure
+    label: 低区出口压力
+  water_mid_zone_pressure:
+    device: water_pump_room
+    point: mid_zone_pressure
+    label: 中区出口压力
+  water_high_zone_pressure:
+    device: water_pump_room
+    point: high_zone_pressure
+    label: 高区出口压力
+  water_supply_flow:
+    device: water_pump_room
+    point: supply_flow
+    label: 总供水量
+  water_pump_vibration:
+    device: water_pump_room
+    point: pump_vibration
+    label: 泵组振动烈度
+  water_voice_anomaly:
+    device: water_pump_room
+    point: voice_anomaly
+    label: 声纹异常
+  water_leak_alarm:
+    device: water_pump_room
+    point: leak_alarm
+    label: 漏水报警
+  water_low_zone_pump_enable:
+    device: water_pump_room
+    point: low_zone_pump_enable
+    label: 低区水泵启停
+  water_mid_zone_pump_enable:
+    device: water_pump_room
+    point: mid_zone_pump_enable
+    label: 中区水泵启停
+  water_high_zone_pump_enable:
+    device: water_pump_room
+    point: high_zone_pump_enable
+    label: 高区水泵启停
+
+  # --- 医用气体机房 ---
+  gas_oxygen_pressure:
+    device: medical_gas_plant
+    point: oxygen_pressure
+    label: 氧气汇流排压力
+  gas_oxygen_purity:
+    device: medical_gas_plant
+    point: oxygen_purity
+    label: 氧气纯度
+  gas_vacuum_pressure:
+    device: medical_gas_plant
+    point: vacuum_pressure
+    label: 负压吸引压力
+  gas_compressed_air_pressure:
+    device: medical_gas_plant
+    point: compressed_air_pressure
+    label: 压缩空气压力
+  gas_concentration_alarm:
+    device: medical_gas_plant
+    point: gas_concentration_alarm
+    label: 气体浓度报警
+  gas_ex_zone_alarm:
+    device: medical_gas_plant
+    point: ex_zone_alarm
+    label: 防爆区报警
+  gas_delivery_pump_run_count:
+    device: medical_gas_plant
+    point: delivery_pump_run_count
+    label: 输送泵组运行台数
+  gas_robot_status:
+    device: medical_gas_plant
+    point: robot_status
+    label: 防爆巡检机器人状态
+
+  # --- 配电房 ---
+  power_room_voltage_l_n:
+    device: power_distribution_room
+    point: voltage_l_n
+    label: A相电压
+  power_room_current_a:
+    device: power_distribution_room
+    point: current_a
+    label: A相电流
+  power_room_power_total:
+    device: power_distribution_room
+    point: power_total
+    label: 总有功功率
+  power_room_energy_total:
+    device: power_distribution_room
+    point: energy_total
+    label: 累计能耗
+  power_room_transformer_temp:
+    device: power_distribution_room
+    point: transformer_temp
+    label: 变压器温度
+  power_room_ir_hotspot_temp:
+    device: power_distribution_room
+    point: ir_hotspot_temp
+    label: 红外测温最高点
+  power_room_arc_fault_alarm:
+    device: power_distribution_room
+    point: arc_fault_alarm
+    label: 电弧故障告警
+  power_room_hv_cabinet_status:
+    device: power_distribution_room
+    point: hv_cabinet_status
+    label: 高压柜运行
+  power_room_lv_cabinet_status:
+    device: power_distribution_room
+    point: lv_cabinet_status
+    label: 低压柜运行
+  power_room_ems_link_status:
+    device: power_distribution_room
+    point: ems_link_status
+    label: EMS 数据联动正常
+  power_room_main_breaker:
+    device: power_distribution_room
+    point: main_breaker
+    label: 进线总闸
+  power_room_ups_running:
+    device: power_distribution_room
+    point: ups_running
+    label: UPS 运行
+
+  # --- 空调新风机房 ---
+  fresh_supply_air_volume:
+    device: fresh_air_plant
+    point: supply_air_volume
+    label: 送风量
+  fresh_supply_air_velocity:
+    device: fresh_air_plant
+    point: supply_air_velocity
+    label: 送风风速
+  fresh_supply_air_temp:
+    device: fresh_air_plant
+    point: supply_air_temp
+    label: 送风温度
+  fresh_supply_air_humidity:
+    device: fresh_air_plant
+    point: supply_air_humidity
+    label: 送风湿度
+  fresh_aerosol_concentration:
+    device: fresh_air_plant
+    point: aerosol_concentration
+    label: 气溶胶浓度
+  fresh_crowd_density:
+    device: fresh_air_plant
+    point: crowd_density
+    label: 门诊大厅人流密度
+  fresh_air_valve:
+    device: fresh_air_plant
+    point: fresh_air_valve
+    label: 新风阀开度
+  fresh_filter_dp:
+    device: fresh_air_plant
+    point: filter_dp
+    label: 过滤器压差
+  fresh_supply_fan_run:
+    device: fresh_air_plant
+    point: supply_fan_run
+    label: 送风机运行
+  fresh_adjustable_diffuser:
+    device: fresh_air_plant
+    point: adjustable_diffuser
+    label: 可调送风装置投入
+  fresh_supply_fan_enable:
+    device: fresh_air_plant
+    point: supply_fan_enable
+    label: 送风机启停
+  fresh_diffuser_enable:
+    device: fresh_air_plant
+    point: diffuser_enable
+    label: 可调送风装置启停
+  fresh_air_valve_setpoint:
+    device: fresh_air_plant
+    point: fresh_air_valve_setpoint
+    label: 新风阀开度设定
+  fresh_diffuser_airflow_setpoint:
+    device: fresh_air_plant
+    point: diffuser_airflow_setpoint
+    label: 可调送风风量设定

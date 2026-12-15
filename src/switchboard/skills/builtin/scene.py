@@ -24,8 +24,8 @@ class SetSceneArgs(BaseModel):
 class SetSceneSkill(Skill[SetSceneArgs]):
     name = "set_scene"
     description = (
-        "把一组回路切换到预设状态。用户说「离家」「回家」「工作模式」或某个场景名时使用。"
-        "不确定场景名时先调用 list_devices。"
+        "把一组设备切换到预设场景（如运行模式、节能模式；场景清单见 list_devices）。"
+        "用户说出某个场景名称或要求切换运行模式时使用。不确定场景名时先调用 list_devices。"
     )
     risk = RiskLevel.MEDIUM
     args_model = SetSceneArgs

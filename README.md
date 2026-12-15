@@ -406,7 +406,7 @@ zip；运维步骤见 [`docs/ops-runbook.md`](docs/ops-runbook.md)，交付评�
 
 `switchboard selftest` 覆盖 9 个环节：初始读取、写后回读、越界拒绝、
 跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性与审计未降级——当前 9/9 通过；
-`tests/` 333 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
+`tests/` 356 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
 非独占告警用例、`hardware_check.py` / `word_order_probe.py` / `soak.py` /
 `archive_release.py` 的交付工具回归、问答库语料一致性 14 项），
 `scripts/check.py --full` 一条命令跑完 pytest → ruff → mypy → qa 语料 → selftest。

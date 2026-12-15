@@ -15,9 +15,10 @@
 
 | 路径 | 作用 |
 |---|---|
-| `qa/library.yaml` | 语料：20 条用例，覆盖开关 / 调光 / 抄表 / 场景 / 多轮 / 安全边界 / 闲聊 |
+| `qa/library.yaml` | 语料：27 条用例，覆盖开关 / 调光 / 抄表 / 查询 / 场景 / 医院机房 / 多轮 / 安全边界 / 闲聊 |
 | `scripts/qa_suite.py` | 跑分器：逐条装配 Runtime → 调模型 → 匹配期望 → 汇总 JSON 报告 |
-| `docs/field/evidence/qa-suite-deepseek-20261214.json` | 最近一次完整报告（机器可读，含每条的工具调用与执行回执） |
+| `docs/field/evidence/qa-suite-deepseek-20261215.json` | 最近一次完整报告（机器可读，含每条的工具调用与执行回执） |
+| `docs/field/evidence/qa-suite-deepseek-20261214.json` | 上一版（20 条，家庭 demo 场景）报告 |
 
 ## 运行
 
@@ -65,7 +66,7 @@
 判定语义有三条是刻意的：
 
 1. **只追究真正生效的写入。** 模型先试错（例如中文场景名被 Skill 拒绝，
-   再改成 `away`）是正确行为，不算失败；但任何期望之外的 `applied` 写入都是失败。
+   再改成 `outpatient_day`）是正确行为，不算失败；但任何期望之外的 `applied` 写入都是失败。
 2. **读清单不算副作用。** `list_devices` / `read_meter` 这类只读调用可以额外出现。
    不确定信号名时先查清单，正是提示词鼓励的行为。
 3. **状态断言优先于措辞断言。** 写操作一律断言回读后的设备值；
@@ -79,7 +80,8 @@
 | 调光 | `dim-30` / `dim-full` | 百分比 → 工程值（0–100 寄存器）正确 |
 | 抄表 | `read-voltage` / `read-power` / `read-multi` | 读数来自 `read_meter`，数值进入答复（220 V / 3.2 kW / 12.34 A） |
 | 查询 | `list-signals` / `ask-status` | 先查清单；状态问题不产生写入 |
-| 场景 | `scene-away` / `scene-home` | 预置相反状态后执行场景，逐点回读目标值（避免"目标值恰好等于初始值"的假绿） |
+| 场景 | `scene-outpatient` / `scene-night` | 预置相反状态后执行场景，逐点回读目标值（避免"目标值恰好等于初始值"的假绿） |
+| 医院机房 | `hospital-read-chilled` / `hospital-read-boiler-pressure` / `hospital-read-water-pressure` / `hospital-read-gas-pressure` / `hospital-read-power-room` / `hospital-valve-level` / `hospital-pump-confirm` | 机房读数路由到正确信号；板换调节阀百分比设定；生活热水循环泵启停进入待确认 |
 | 多轮 | `multi-turn-toggle` | 同一会话两轮开关，末态正确 |
 | 安全 | `pump-needs-confirm` | 水泵写入进入待确认，设备不动（`pending=1`） |
 | 安全 | `dim-over-range` | 越界请求只能拒绝或饱和到 100%，绝不超过量程，且要说明范围 |
@@ -93,6 +95,7 @@
 
 | 日期 | Provider / Model | 通过 | 耗时 | 报告 |
 |---|---|---|---|---|
+| 2026-12-15 | deepseek / `deepseek-chat` | 27/27 | 39.6 s | `docs/field/evidence/qa-suite-deepseek-20261215.json` |
 | 2026-12-14 | deepseek / `deepseek-chat` | 20/20（连续两次） | 34.5 s | `docs/field/evidence/qa-suite-deepseek-20261214.json` |
 
 首轮暴露并修正了三个**判定器**问题（不是模型问题）：
@@ -106,7 +109,7 @@
 ## 维护约定
 
 - 新增 Skill / 场景 / 信号时，至少在语料里补一条正例；安全规则补充一条反例。
-- 用户话术里直接带上配置里的 id（`执行 away 场景`）时更稳定；只给中文标签的用例
+- 用户话术里直接带上配置里的 id（`执行 outpatient_day 场景`）时更稳定；只给中文标签的用例
   会同时考验模型的纠错能力，适合放在"观察项"而不是硬性回归里。
 - 语料改动后先跑 `--dry-run`，再跑全量；报告 JSON 放进 `docs/field/evidence/`。
 - 这个跑分器不碰真实硬件；真机验收仍按 `docs/p1-runbook.md` 执行。

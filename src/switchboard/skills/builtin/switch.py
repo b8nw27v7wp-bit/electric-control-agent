@@ -1,7 +1,7 @@
 """开关与调节类 Skill。
 
-参数一律是**信号名**（`living_light`、`main_dimmer`），不是设备 id 或点名。
-信号到 `(device, point)` 的翻译由 `DeviceResolver` 完成。
+参数一律是**信号名**（`fresh_supply_fan_enable`、`fresh_air_valve_setpoint`），
+不是设备 id 或点名。信号到 `(device, point)` 的翻译由 `DeviceResolver` 完成。
 """
 
 from __future__ import annotations
@@ -15,15 +15,17 @@ from switchboard.skills.builtin._helpers import summarize_receipts
 
 
 class SetSwitchArgs(BaseModel):
-    target: str = Field(description="信号名，如 living_light。不确定时先调用 list_devices")
-    on: bool = Field(description="true 打开，false 关闭")
+    target: str = Field(
+        description="信号名，如 fresh_supply_fan_enable。不确定时先调用 list_devices"
+    )
+    on: bool = Field(description="true 启动/打开，false 停止/关闭")
 
 
 class SetSwitchSkill(Skill[SetSwitchArgs]):
     name = "set_switch"
     description = (
-        "打开或关闭单个开关回路。用户要求开灯、关灯、给某个插座通电或断电、"
-        "改变某个回路的通断状态时使用。target 用 list_devices 里列出的信号名。"
+        "打开或关闭单个开关量设备（泵、风机、机组的启停，或照明/插座回路通断）。"
+        "用户要求开启、关闭、启动或停止某个设备/回路时使用。target 用 list_devices 里列出的信号名。"
     )
     risk = RiskLevel.LOW
     args_model = SetSwitchArgs
@@ -65,15 +67,17 @@ class SetSwitchSkill(Skill[SetSwitchArgs]):
 
 
 class SetLevelArgs(BaseModel):
-    target: str = Field(description="信号名，如 main_dimmer")
+    target: str = Field(
+        description="信号名，如 fresh_air_valve_setpoint。不确定时先调用 list_devices"
+    )
     percent: float = Field(ge=0, le=100, description="目标百分比，0 为全关，100 为全开")
 
 
 class SetLevelSkill(Skill[SetLevelArgs]):
     name = "set_level"
     description = (
-        "把调光、调速、调功率类回路设定到某个百分比。用户说调暗一点、"
-        "开到一半、亮度调到 30% 时使用。"
+        "把阀门开度、风量、调光、调速这类数值量设定到某个百分比。用户说调到百分之几、"
+        "开一半、调到最大时使用。target 用 list_devices 里列出的信号名。"
     )
     risk = RiskLevel.LOW
     args_model = SetLevelArgs

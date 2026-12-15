@@ -117,10 +117,10 @@ def test_chat_uses_session_and_provider(client: TestClient) -> None:
 
 
 def test_scene_endpoint_runs_deterministically(client: TestClient) -> None:
-    body = client.post("/api/scenes/home").json()
+    body = client.post("/api/scenes/outpatient_day").json()
 
     assert body["ok"] is True
-    assert len(body["receipts"]) == 3
+    assert len(body["receipts"]) == 4
     assert {receipt["status"] for receipt in body["receipts"]} == {"applied"}
 
 
@@ -278,7 +278,7 @@ def test_cross_site_state_change_is_rejected(client: TestClient) -> None:
         client.post("/api/estop", headers={"sec-fetch-site": "cross-site"}).status_code
         == 403
     )
-    assert client.post("/api/scenes/home").status_code == 200, "同源 POST 不受影响"
+    assert client.post("/api/scenes/outpatient_day").status_code == 200, "同源 POST 不受影响"
 
 
 def test_unknown_host_is_rejected(client: TestClient) -> None:
