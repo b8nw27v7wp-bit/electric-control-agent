@@ -1,144 +1,270 @@
-# 医院机房档案：设备状态面板展示 + agent 可查询/可控制（演示点表）。
-# 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
-#   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
-#   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
-#   - 全部点已加入 config/signals.yaml（监测点只读，可写控制点见 policy.yaml）；除保持型设定外纳入急停。
-# 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
-# 设备与部署范围：低区水泵 3 台、中区 4 台、高区 3 台；电流/出口压力/供水量；振动与声纹；漏水检测；网关；1:1 BIM + 摄像头。
-
+# 医院机房用电设备档案（演示点表）：
+#   - 只建用电设备：逐台建点，每台「启停(写) + 运行状态(只读) + 故障(只读)」；
+#     带模拟量设定的设备另加设定点，设定点只有本身一个点（回读即设定值）。
+#   - 传感器检测数值（温度/压力/流量/振动/漏水/浓度等）与非 Modbus 内容（BIM、
+#     摄像头、网关、机器人）不再建点。
+#   - 六号楼 19 台热水泵统一为 1 个泵组总点；板换/板换阀、配电房按「各两台」模拟。
+#   - 全部点已加入 config/signals.yaml；可写控制点见 config/policy.yaml 与急停覆盖。
+#   - 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
+# 机房：生活水泵房
+# 设备与点位范围：低区水泵 3 台、中区水泵 4 台、高区水泵 3 台；逐台建启停、运行状态、故障反馈。
 id: water_pump_room
 name: 生活水泵房
 transport:
   kind: mock
   initial:
-    low_zone_run_count: 2
-    mid_zone_run_count: 3
-    high_zone_run_count: 2
-    low_zone_pressure: 0.35
-    mid_zone_pressure: 0.45
-    high_zone_pressure: 0.62
-    supply_flow: 42.0
-    pump_vibration: 2.8
-    voice_anomaly: false
-    leak_alarm: false
-    low_zone_pump_enable: true
-    mid_zone_pump_enable: true
-    high_zone_pump_enable: true
-    pump_current_a: 18.6
+    water_low_zone_pump_1_enable: true
+    water_low_zone_pump_1_run: true
+    water_low_zone_pump_1_fault: false
+    water_low_zone_pump_2_enable: true
+    water_low_zone_pump_2_run: true
+    water_low_zone_pump_2_fault: false
+    water_low_zone_pump_3_enable: true
+    water_low_zone_pump_3_run: false
+    water_low_zone_pump_3_fault: false
+    water_mid_zone_pump_1_enable: true
+    water_mid_zone_pump_1_run: true
+    water_mid_zone_pump_1_fault: false
+    water_mid_zone_pump_2_enable: true
+    water_mid_zone_pump_2_run: true
+    water_mid_zone_pump_2_fault: false
+    water_mid_zone_pump_3_enable: true
+    water_mid_zone_pump_3_run: true
+    water_mid_zone_pump_3_fault: false
+    water_mid_zone_pump_4_enable: true
+    water_mid_zone_pump_4_run: false
+    water_mid_zone_pump_4_fault: false
+    water_high_zone_pump_1_enable: true
+    water_high_zone_pump_1_run: true
+    water_high_zone_pump_1_fault: false
+    water_high_zone_pump_2_enable: true
+    water_high_zone_pump_2_run: true
+    water_high_zone_pump_2_fault: false
+    water_high_zone_pump_3_enable: true
+    water_high_zone_pump_3_run: false
+    water_high_zone_pump_3_fault: false
+groups:
+  water_low_zone_pump: 低区水泵
+  water_mid_zone_pump: 中区水泵
+  water_high_zone_pump: 高区水泵
 points:
-  low_zone_run_count:
-    kind: input_register
+  water_low_zone_pump_1_enable:
+    kind: coil
     address: 0
-    dtype: uint16
-    label: 低区水泵运行台数
-    writable: false
-    unit: 台
+    dtype: bool
+    label: 1#低区水泵启停
+    writable: true
+    min_interval: 1s
     stale_after: 2s
-  mid_zone_run_count:
-    kind: input_register
+  water_low_zone_pump_1_run:
+    kind: discrete_input
+    address: 0
+    dtype: bool
+    label: 1#低区水泵运行
+    writable: false
+    stale_after: 10s
+  water_low_zone_pump_1_fault:
+    kind: discrete_input
     address: 1
-    dtype: uint16
-    label: 中区水泵运行台数
+    dtype: bool
+    label: 1#低区水泵故障
     writable: false
-    unit: 台
+    stale_after: 10s
+  water_low_zone_pump_2_enable:
+    kind: coil
+    address: 1
+    dtype: bool
+    label: 2#低区水泵启停
+    writable: true
+    min_interval: 1s
     stale_after: 2s
-  high_zone_run_count:
-    kind: input_register
+  water_low_zone_pump_2_run:
+    kind: discrete_input
     address: 2
-    dtype: uint16
-    label: 高区水泵运行台数
+    dtype: bool
+    label: 2#低区水泵运行
     writable: false
-    unit: 台
-    stale_after: 2s
-  low_zone_pressure:
-    kind: input_register
+    stale_after: 10s
+  water_low_zone_pump_2_fault:
+    kind: discrete_input
     address: 3
-    dtype: uint16
-    label: 低区出口压力
-    writable: false
-    scale: 0.01
-    unit: MPa
-    stale_after: 2s
-  mid_zone_pressure:
-    kind: input_register
-    address: 4
-    dtype: uint16
-    label: 中区出口压力
-    writable: false
-    scale: 0.01
-    unit: MPa
-    stale_after: 2s
-  high_zone_pressure:
-    kind: input_register
-    address: 5
-    dtype: uint16
-    label: 高区出口压力
-    writable: false
-    scale: 0.01
-    unit: MPa
-    stale_after: 2s
-  supply_flow:
-    kind: input_register
-    address: 6
-    dtype: uint16
-    label: 总供水量
-    writable: false
-    scale: 0.1
-    unit: m³/h
-    stale_after: 2s
-  pump_vibration:
-    kind: input_register
-    address: 7
-    dtype: uint16
-    label: 泵组振动烈度
-    writable: false
-    scale: 0.1
-    unit: mm/s
-    stale_after: 2s
-  voice_anomaly:
-    kind: discrete_input
-    address: 0
     dtype: bool
-    label: 声纹异常
+    label: 2#低区水泵故障
     writable: false
     stale_after: 10s
-  leak_alarm:
-    kind: discrete_input
-    address: 1
-    dtype: bool
-    label: 漏水报警
-    writable: false
-    stale_after: 10s
-  low_zone_pump_enable:
-    kind: coil
-    address: 0
-    dtype: bool
-    label: 低区水泵启停
-    writable: true
-    min_interval: 1s
-    stale_after: 2s
-  mid_zone_pump_enable:
-    kind: coil
-    address: 1
-    dtype: bool
-    label: 中区水泵启停
-    writable: true
-    min_interval: 1s
-    stale_after: 2s
-  high_zone_pump_enable:
+  water_low_zone_pump_3_enable:
     kind: coil
     address: 2
     dtype: bool
-    label: 高区水泵启停
+    label: 3#低区水泵启停
     writable: true
     min_interval: 1s
     stale_after: 2s
-  pump_current_a:
-    kind: input_register
-    address: 8
-    dtype: uint16
-    label: 水泵运行电流
+  water_low_zone_pump_3_run:
+    kind: discrete_input
+    address: 4
+    dtype: bool
+    label: 3#低区水泵运行
     writable: false
-    scale: 0.01
-    unit: A
+    stale_after: 10s
+  water_low_zone_pump_3_fault:
+    kind: discrete_input
+    address: 5
+    dtype: bool
+    label: 3#低区水泵故障
+    writable: false
+    stale_after: 10s
+  water_mid_zone_pump_1_enable:
+    kind: coil
+    address: 3
+    dtype: bool
+    label: 1#中区水泵启停
+    writable: true
+    min_interval: 1s
     stale_after: 2s
+  water_mid_zone_pump_1_run:
+    kind: discrete_input
+    address: 6
+    dtype: bool
+    label: 1#中区水泵运行
+    writable: false
+    stale_after: 10s
+  water_mid_zone_pump_1_fault:
+    kind: discrete_input
+    address: 7
+    dtype: bool
+    label: 1#中区水泵故障
+    writable: false
+    stale_after: 10s
+  water_mid_zone_pump_2_enable:
+    kind: coil
+    address: 4
+    dtype: bool
+    label: 2#中区水泵启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  water_mid_zone_pump_2_run:
+    kind: discrete_input
+    address: 8
+    dtype: bool
+    label: 2#中区水泵运行
+    writable: false
+    stale_after: 10s
+  water_mid_zone_pump_2_fault:
+    kind: discrete_input
+    address: 9
+    dtype: bool
+    label: 2#中区水泵故障
+    writable: false
+    stale_after: 10s
+  water_mid_zone_pump_3_enable:
+    kind: coil
+    address: 5
+    dtype: bool
+    label: 3#中区水泵启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  water_mid_zone_pump_3_run:
+    kind: discrete_input
+    address: 10
+    dtype: bool
+    label: 3#中区水泵运行
+    writable: false
+    stale_after: 10s
+  water_mid_zone_pump_3_fault:
+    kind: discrete_input
+    address: 11
+    dtype: bool
+    label: 3#中区水泵故障
+    writable: false
+    stale_after: 10s
+  water_mid_zone_pump_4_enable:
+    kind: coil
+    address: 6
+    dtype: bool
+    label: 4#中区水泵启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  water_mid_zone_pump_4_run:
+    kind: discrete_input
+    address: 12
+    dtype: bool
+    label: 4#中区水泵运行
+    writable: false
+    stale_after: 10s
+  water_mid_zone_pump_4_fault:
+    kind: discrete_input
+    address: 13
+    dtype: bool
+    label: 4#中区水泵故障
+    writable: false
+    stale_after: 10s
+  water_high_zone_pump_1_enable:
+    kind: coil
+    address: 7
+    dtype: bool
+    label: 1#高区水泵启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  water_high_zone_pump_1_run:
+    kind: discrete_input
+    address: 14
+    dtype: bool
+    label: 1#高区水泵运行
+    writable: false
+    stale_after: 10s
+  water_high_zone_pump_1_fault:
+    kind: discrete_input
+    address: 15
+    dtype: bool
+    label: 1#高区水泵故障
+    writable: false
+    stale_after: 10s
+  water_high_zone_pump_2_enable:
+    kind: coil
+    address: 8
+    dtype: bool
+    label: 2#高区水泵启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  water_high_zone_pump_2_run:
+    kind: discrete_input
+    address: 16
+    dtype: bool
+    label: 2#高区水泵运行
+    writable: false
+    stale_after: 10s
+  water_high_zone_pump_2_fault:
+    kind: discrete_input
+    address: 17
+    dtype: bool
+    label: 2#高区水泵故障
+    writable: false
+    stale_after: 10s
+  water_high_zone_pump_3_enable:
+    kind: coil
+    address: 9
+    dtype: bool
+    label: 3#高区水泵启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  water_high_zone_pump_3_run:
+    kind: discrete_input
+    address: 18
+    dtype: bool
+    label: 3#高区水泵运行
+    writable: false
+    stale_after: 10s
+  water_high_zone_pump_3_fault:
+    kind: discrete_input
+    address: 19
+    dtype: bool
+    label: 3#高区水泵故障
+    writable: false
+    stale_after: 10s

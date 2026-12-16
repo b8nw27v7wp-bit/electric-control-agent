@@ -179,12 +179,16 @@ async def _stop_simulator(
 async def _run_rehearsal(args: argparse.Namespace) -> dict[str, Any]:
     source = Path(args.config)
     profiles = load_devices(source / DEVICES_DIRNAME)
-    device_id, point = _split_point(args.word_point)
-    if device_id not in profiles:
-        raise SystemExit(f"--word-point 引用了不存在的设备 {device_id!r}")
-    profile = profiles[device_id]
-    if point not in profile.points:
-        raise SystemExit(f"--word-point 引用了不存在的点 {point!r}")
+    word_point = args.word_point or _find_word_point(profiles)
+    device_id = point = None
+    profile = None
+    if word_point is not None:
+        device_id, point = _split_point(word_point)
+        if device_id not in profiles:
+            raise SystemExit(f"--word-point 引用了不存在的设备 {device_id!r}")
+        profile = profiles[device_id]
+        if point not in profile.points:
+            raise SystemExit(f"--word-point 引用了不存在的点 {point!r}")
 
     started = datetime.now(UTC)
     with tempfile.TemporaryDirectory(prefix="switchboard-rehearsal-") as temp:
@@ -217,46 +221,51 @@ async def _run_rehearsal(args: argparse.Namespace) -> dict[str, Any]:
             except (TimeoutError, RuntimeError) as exc:
                 raise SystemExit(str(exc)) from exc
 
-            raw_words = _expected_words(profile, point)
-            expected_value = _initial(profile, point)
             hardware_cmd = [
                 PYTHON,
                 str(ROOT / "scripts" / "hardware_check.py"),
                 "--config",
                 str(sim_config),
-                "--expect-raw",
-                f"{device_id}.{point}={raw_words}",
-                "--expect",
-                f"{device_id}.{point}={expected_value}",
                 "--write",
                 args.write,
                 "--estop",
                 "--json",
             ]
+            if profile is not None and point is not None and device_id is not None:
+                raw_words = _expected_words(profile, point)
+                expected_value = _initial(profile, point)
+                hardware_cmd[2:2] = [
+                    "--expect-raw",
+                    f"{device_id}.{point}={raw_words}",
+                    "--expect",
+                    f"{device_id}.{point}={expected_value}",
+                ]
             # 额外工程值核对（默认主电压）。
             if args.expect:
                 for item in args.expect:
                     hardware_cmd.extend(["--expect", item])
 
             steps: list[dict[str, Any]] = []
-            commands = [
-                (
-                    "word_order",
-                    [
-                        PYTHON,
-                        str(ROOT / "scripts" / "word_order_probe.py"),
-                        "--config",
-                        str(sim_config),
-                        "--point",
-                        args.word_point,
-                        "--expect",
-                        str(expected_value),
-                        "--json",
-                    ],
-                    min(args.start_timeout, 30.0),
-                ),
-                ("hardware_check", hardware_cmd, max(args.start_timeout, 60.0)),
-            ]
+            commands: list[tuple[str, list[str], float]] = []
+            if word_point is not None and profile is not None and point is not None:
+                commands.append(
+                    (
+                        "word_order",
+                        [
+                            PYTHON,
+                            str(ROOT / "scripts" / "word_order_probe.py"),
+                            "--config",
+                            str(sim_config),
+                            "--point",
+                            word_point,
+                            "--expect",
+                            str(_initial(profile, point)),
+                            "--json",
+                        ],
+                        min(args.start_timeout, 30.0),
+                    )
+                )
+            commands.append(("hardware_check", hardware_cmd, max(args.start_timeout, 60.0)))
             if not args.skip_soak:
                 commands.append(
                     (
@@ -316,6 +325,15 @@ class suppress_errors:
         return True
 
 
+def _find_word_point(profiles: dict[str, Any]) -> str | None:
+    """没有显式指定时找第一个 32 位点；纯开关量/16 位配置返回 None（跳过字序核对）。"""
+    for device_id in sorted(profiles):
+        for name, spec in profiles[device_id].points.items():
+            if spec.dtype.value in {"int32", "uint32", "float32"}:
+                return f"{device_id}.{name}"
+    return None
+
+
 def _split_point(text: str) -> tuple[str, str]:
     if "." not in text:
         raise SystemExit(f"--word-point 需要 DEVICE.POINT 形式，收到 {text!r}")
@@ -336,20 +354,20 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--word-point",
-        default="power_distribution_room.power_total",
+        default=None,
         metavar="DEVICE.POINT",
-        help="用于字序/原始字核对的 32 位点",
+        help="用于字序/原始字核对的 32 位点；缺省自动找第一个 32 位点，找不到则跳过字序核对",
     )
     parser.add_argument(
         "--write",
-        default="fresh_air_plant.fresh_air_valve_setpoint=50",
+        default="fresh_air_plant.air_valve_1_setpoint=50",
         metavar="DEVICE.POINT=VALUE",
         help="hardware_check 的安全点写入",
     )
     parser.add_argument(
         "--expect",
         action="append",
-        default=["power_distribution_room.voltage_l_n=220.0"],
+        default=["fresh_air_plant.fresh_air_unit_1_temp_setpoint=24.0"],
         metavar="DEVICE.POINT=VALUE",
         help="额外的工程值核对（可重复）",
     )
@@ -358,7 +376,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--soak-duration", type=float, default=20.0)
     parser.add_argument("--poll-interval", type=float, default=0.2)
     parser.add_argument("--write-every", type=float, default=2.0)
-    parser.add_argument("--soak-target", default="fresh_air_plant.supply_fan_enable")
+    parser.add_argument("--soak-target", default="fresh_air_plant.fresh_air_unit_1_enable")
     parser.add_argument(
         "--output", default=None, help="JSON 报告路径（默认 <out-dir>/tcp-rehearsal.json）"
     )

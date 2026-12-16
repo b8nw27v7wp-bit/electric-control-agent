@@ -1,97 +1,95 @@
-# 医院机房监看档案（只读）：设备状态面板展示与 agent 查询用。
-# 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
-#   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
-#   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
-#   - 全部点为只读并已加入 config/signals.yaml 供查询；不加入 policy.yaml、不参与急停，无软件写入口。
-# 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
-# 设备与部署范围：医用气体储存设备、输送泵组；压力/纯度/浓度；防爆型传感器与视频监控；防爆巡检机器人；网关；1:1 BIM + 摄像头。
-
+# 医院机房用电设备档案（演示点表）：
+#   - 只建用电设备：逐台建点，每台「启停(写) + 运行状态(只读) + 故障(只读)」；
+#     带模拟量设定的设备另加设定点，设定点只有本身一个点（回读即设定值）。
+#   - 传感器检测数值（温度/压力/流量/振动/漏水/浓度等）与非 Modbus 内容（BIM、
+#     摄像头、网关、机器人）不再建点。
+#   - 六号楼 19 台热水泵统一为 1 个泵组总点；板换/板换阀、配电房按「各两台」模拟。
+#   - 全部点已加入 config/signals.yaml；可写控制点见 config/policy.yaml 与急停覆盖。
+#   - 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
+# 机房：医用气体机房
+# 设备与点位范围：氧气、真空、压缩空气各 1 套输送泵；逐套建启停、运行状态、故障反馈。
 id: medical_gas_plant
 name: 医用气体机房
 transport:
   kind: mock
   initial:
-    oxygen_pressure: 0.45
-    oxygen_purity: 99.5
-    vacuum_pressure: -0.06
-    compressed_air_pressure: 0.65
-    gas_concentration_alarm: false
-    ex_zone_alarm: false
-    delivery_pump_run_count: 1
-    robot_status: 1
-    gas_concentration: 12
+    oxygen_pump_enable: true
+    oxygen_pump_run: true
+    oxygen_pump_fault: false
+    vacuum_pump_enable: true
+    vacuum_pump_run: true
+    vacuum_pump_fault: false
+    compressed_air_pump_enable: true
+    compressed_air_pump_run: false
+    compressed_air_pump_fault: false
+groups:
+  oxygen_pump: 氧气输送泵
+  vacuum_pump: 真空泵
+  compressed_air_pump: 压缩空气泵
 points:
-  oxygen_pressure:
-    kind: input_register
+  oxygen_pump_enable:
+    kind: coil
     address: 0
-    dtype: uint16
-    label: 氧气汇流排压力
-    writable: false
-    scale: 0.01
-    unit: MPa
+    dtype: bool
+    label: 氧气输送泵启停
+    writable: true
+    min_interval: 1s
     stale_after: 2s
-  oxygen_purity:
-    kind: input_register
+  oxygen_pump_run:
+    kind: discrete_input
+    address: 0
+    dtype: bool
+    label: 氧气输送泵运行
+    writable: false
+    stale_after: 10s
+  oxygen_pump_fault:
+    kind: discrete_input
     address: 1
-    dtype: uint16
-    label: 氧气纯度
+    dtype: bool
+    label: 氧气输送泵故障
     writable: false
-    scale: 0.1
-    unit: '%'
+    stale_after: 10s
+  vacuum_pump_enable:
+    kind: coil
+    address: 1
+    dtype: bool
+    label: 真空泵启停
+    writable: true
+    min_interval: 1s
     stale_after: 2s
-  vacuum_pressure:
-    kind: input_register
+  vacuum_pump_run:
+    kind: discrete_input
     address: 2
-    dtype: int16
-    label: 负压吸引压力
+    dtype: bool
+    label: 真空泵运行
     writable: false
-    scale: 0.01
-    unit: MPa
-    stale_after: 2s
-  compressed_air_pressure:
-    kind: input_register
+    stale_after: 10s
+  vacuum_pump_fault:
+    kind: discrete_input
     address: 3
-    dtype: uint16
-    label: 压缩空气压力
+    dtype: bool
+    label: 真空泵故障
     writable: false
-    scale: 0.01
-    unit: MPa
+    stale_after: 10s
+  compressed_air_pump_enable:
+    kind: coil
+    address: 2
+    dtype: bool
+    label: 压缩空气泵启停
+    writable: true
+    min_interval: 1s
     stale_after: 2s
-  gas_concentration_alarm:
+  compressed_air_pump_run:
     kind: discrete_input
-    address: 0
-    dtype: bool
-    label: 气体浓度报警
-    writable: false
-    stale_after: 10s
-  ex_zone_alarm:
-    kind: discrete_input
-    address: 1
-    dtype: bool
-    label: 防爆区报警
-    writable: false
-    stale_after: 10s
-  delivery_pump_run_count:
-    kind: input_register
     address: 4
-    dtype: uint16
-    label: 输送泵组运行台数
+    dtype: bool
+    label: 压缩空气泵运行
     writable: false
-    unit: 台
-    stale_after: 2s
-  # 0=待机，1=巡检，2=故障（演示枚举，以现场为准）
-  robot_status:
-    kind: input_register
+    stale_after: 10s
+  compressed_air_pump_fault:
+    kind: discrete_input
     address: 5
-    dtype: uint16
-    label: 防爆巡检机器人状态
+    dtype: bool
+    label: 压缩空气泵故障
     writable: false
-    stale_after: 2s
-  gas_concentration:
-    kind: input_register
-    address: 6
-    dtype: uint16
-    label: 气体浓度
-    writable: false
-    unit: ppm
-    stale_after: 2s
+    stale_after: 10s

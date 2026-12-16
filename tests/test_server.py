@@ -120,7 +120,7 @@ def test_scene_endpoint_runs_deterministically(client: TestClient) -> None:
     body = client.post("/api/scenes/outpatient_day").json()
 
     assert body["ok"] is True
-    assert len(body["receipts"]) == 4
+    assert len(body["receipts"]) == 8
     assert {receipt["status"] for receipt in body["receipts"]} == {"applied"}
 
 
@@ -164,7 +164,7 @@ def test_devices_lists_profile_and_point_table(client: TestClient) -> None:
     assert plant["mock"] is True
 
     points = {point["name"]: point for point in plant["points"]}
-    fan = points["supply_fan_enable"]
+    fan = points["fresh_air_unit_1_enable"]
     assert fan["address"] == 0
     assert fan["dtype"] == "bool"
     assert fan["kind"] == "coil"
@@ -173,7 +173,7 @@ def test_devices_lists_profile_and_point_table(client: TestClient) -> None:
     assert fan["register_count"] == 1
     assert fan["emergency_stop"] is True
     assert fan["emergency_value"] is None
-    valve = points["fresh_air_valve_setpoint"]
+    valve = points["air_valve_1_setpoint"]
     assert valve["min"] == 0
     assert valve["max"] == 100
     assert valve["unit"] == "%"
@@ -195,7 +195,7 @@ def test_policy_reload_applies_new_rule(tmp_path: Path) -> None:
   - id: R-test
     type: range
     device: heat_exchanger_plant
-    points: [valve_opening_setpoint]
+    points: [hx_1_valve_setpoint]
     min: 0
     max: 50
 """,
@@ -246,11 +246,11 @@ def test_estop_works_without_any_model(client: TestClient) -> None:
 
     assert body["count"] > 0
     assert all(receipt["verified"] for receipt in body["receipts"])
-    assert body["count"] == 16, "6 个机房共 16 个可写输出"
+    assert body["count"] == 62, "8 个机房共 62 个急停覆盖输出"
     finals = {receipt["point"]: receipt["final"] for receipt in body["receipts"]}
-    assert finals["supply_fan_enable"] is False, "开关位点在急停后必须断开"
-    assert finals["dhw_pump_enable"] is False
-    assert finals["fresh_air_valve_setpoint"] == 0, "可写模拟量在急停后回到安全值"
+    assert finals["fresh_air_unit_1_enable"] is False, "开关位点在急停后必须断开"
+    assert finals["dhw_low_zone_pump_enable"] is False
+    assert finals["air_valve_1_setpoint"] == 0, "可写模拟量在急停后回到安全值"
 
     records = client.get("/api/audit").json()["records"]
     assert len(records) > before
@@ -341,7 +341,7 @@ def test_mock_fault_injection_roundtrip(client: TestClient) -> None:
 def test_mock_seed_updates_shadow_state(client: TestClient) -> None:
     body = client.post(
         "/api/mock/seed",
-        json={"device": "fresh_air_plant", "point": "fresh_air_valve_setpoint", "value": 75},
+        json={"device": "fresh_air_plant", "point": "air_valve_1_setpoint", "value": 75},
     ).json()
 
     assert body["reading"]["value"] == 75

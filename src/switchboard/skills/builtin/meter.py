@@ -1,6 +1,7 @@
 """设备清单与抄表类 Skill（只读）。
 
-读表同样走信号名：模型读 `chiller_supply_temp`，不读 `chiller_plant.chilled_supply_temp`。
+读表同样走信号名：模型读 `fresh_air_unit_1_temp_setpoint`，
+不读 `fresh_air_plant.fresh_air_unit_1_temp_setpoint`。
 """
 
 from __future__ import annotations
@@ -55,15 +56,16 @@ class ListDevicesSkill(Skill[ListDevicesArgs]):
 class ReadMeterArgs(BaseModel):
     targets: list[str] = Field(
         max_length=32,
-        description="信号名列表，如 ['fresh_supply_air_temp', 'hx_heat_efficiency']",
+        description="信号名列表，如 ['fresh_air_unit_1_temp_setpoint', 'hx_1_valve_opening']",
     )
 
 
 class ReadMeterSkill(Skill[ReadMeterArgs]):
     name = "read_meter"
     description = (
-        "读取机房与设备传感器的实时数值（温度、压力、流量、液位、电压、电流、"
-        "功率等）。用户询问某个测点的当前值时使用。targets 用 list_devices 里列出的信号名。"
+        "读取设备电控点的当前值（启停、运行状态、故障、设定值等）。"
+        "用户询问某台设备是否运行、是否故障或某个设定值是多少时使用。"
+        "targets 用 list_devices 里列出的信号名。"
     )
     risk = RiskLevel.READ
     args_model = ReadMeterArgs

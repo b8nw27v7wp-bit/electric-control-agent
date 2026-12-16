@@ -30,7 +30,7 @@ max_age_s: 21600
 # 可选：today_max_c | today_min_c | current_temperature_c
 metric: today_max_c
 
-target_signal: fresh_supply_air_temp_setpoint
+target_signal: fresh_air_unit_1_temp_setpoint
 # 当前设定值与目标差值小于该值时跳过写入，避免反复微调。
 deadband_c: 0.3
 # 规则结果的兜底夹取范围；仍须落在设备档案与 policy.yaml 的量程内。

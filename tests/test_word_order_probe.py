@@ -33,6 +33,35 @@ def make_config(tmp_path: Path) -> Path:
     return target
 
 
+def make_big_config(tmp_path: Path) -> Path:
+    """默认机房点表只有 16 位/位点；字序核对用一块带 float32 点的测试电表驱动。"""
+    config_dir = tmp_path / "big"
+    devices = config_dir / "devices"
+    devices.mkdir(parents=True)
+    (devices / "meter.yaml").write_text(
+        """
+id: meter
+transport:
+  kind: mock
+  initial:
+    power: 1267.25
+points:
+  power: {kind: holding_register, address: 0, dtype: float32, unit: kW}
+""",
+        encoding="utf-8",
+    )
+    (config_dir / "runtime.yaml").write_text(
+        """
+state_refresh:
+  mode: pull
+audit:
+  enabled: false
+""",
+        encoding="utf-8",
+    )
+    return config_dir
+
+
 def make_little_config(tmp_path: Path) -> Path:
     config_dir = tmp_path / "little"
     devices = config_dir / "devices"
@@ -75,11 +104,11 @@ def report_of(proc: subprocess.CompletedProcess[str]) -> dict[str, Any]:
     return json.loads(proc.stdout)
 
 
-def test_probe_recommends_big_on_default_config(tmp_path) -> None:
+def test_probe_recommends_big_on_big_profile(tmp_path) -> None:
     proc = run_probe(
-        make_config(tmp_path),
+        make_big_config(tmp_path),
         "--point",
-        "power_distribution_room.power_total",
+        "meter.power",
         "--expect",
         "1267.25",
         "--json",
@@ -114,9 +143,9 @@ def test_probe_recommends_little_for_little_profile(tmp_path) -> None:
 
 def test_probe_reports_none_when_expectation_matches_neither(tmp_path) -> None:
     proc = run_probe(
-        make_config(tmp_path),
+        make_big_config(tmp_path),
         "--point",
-        "power_distribution_room.power_total",
+        "meter.power",
         "--expect",
         "1.0",
         "--json",
@@ -132,9 +161,9 @@ def test_probe_rejects_16_bit_point(tmp_path) -> None:
     proc = run_probe(
         make_config(tmp_path),
         "--point",
-        "power_distribution_room.voltage_l_n",
+        "fresh_air_plant.fresh_air_unit_1_temp_setpoint",
         "--expect",
-        "220",
+        "24",
     )
 
     assert proc.returncode == 2
@@ -150,9 +179,9 @@ def test_probe_requires_device_point_form(tmp_path) -> None:
 
 def test_probe_without_expect_prints_both_decodes(tmp_path) -> None:
     proc = run_probe(
-        make_config(tmp_path),
+        make_big_config(tmp_path),
         "--point",
-        "power_distribution_room.power_total",
+        "meter.power",
         "--json",
     )
     report = report_of(proc)

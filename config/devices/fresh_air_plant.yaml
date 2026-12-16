@@ -1,187 +1,301 @@
-# 医院机房档案：设备状态面板展示 + agent 可查询/可控制（演示点表）。
-# 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
-#   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
-#   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
-#   - 全部点已加入 config/signals.yaml（监测点只读，可写控制点见 policy.yaml）；除保持型设定外纳入急停。
-#   - 可调送风装置支持风量（diffuser_airflow_setpoint）与风向（diffuser_direction_setpoint）设定；
-#     AI 摄像头人流轨迹与 BIM 非 Modbus 内容不建点，仅建人流密度。
-# 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
-# 设备与部署范围：空调新风机组、空气处理机；送风量/风速/温湿度；气溶胶浓度；人流密度与轨迹（AI 摄像头）；可调式送风装置（风量/风向）；网关；1:1 BIM + 摄像头。
-
+# 医院机房用电设备档案（演示点表）：
+#   - 只建用电设备：逐台建点，每台「启停(写) + 运行状态(只读) + 故障(只读)」；
+#     带模拟量设定的设备另加设定点，设定点只有本身一个点（回读即设定值）。
+#   - 传感器检测数值（温度/压力/流量/振动/漏水/浓度等）与非 Modbus 内容（BIM、
+#     摄像头、网关、机器人）不再建点。
+#   - 六号楼 19 台热水泵统一为 1 个泵组总点；板换/板换阀、配电房按「各两台」模拟。
+#   - 全部点已加入 config/signals.yaml；可写控制点见 config/policy.yaml 与急停覆盖。
+#   - 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
+# 机房：空调新风机房
+# 设备与点位范围：新风机组 2 台、空气处理机 2 台（启停/运行/故障 + 送风温度设定 18..28℃）；可调送风装置 2 台（启停/运行/故障 + 风量设定 0..100% + 风向设定 0..360°）；电动风阀 2 台（开度设定 0..100%）。
 id: fresh_air_plant
 name: 空调新风机房
 transport:
   kind: mock
   initial:
-    supply_air_volume: 12000
-    supply_air_velocity: 3.6
-    supply_air_temp: 22.0
-    supply_air_humidity: 55.0
-    aerosol_concentration: 8
-    crowd_density: 0.6
-    fresh_air_valve: 60
-    filter_dp: 120
-    supply_fan_run: true
-    adjustable_diffuser: true
-    supply_fan_enable: true
-    diffuser_enable: true
-    fresh_air_valve_setpoint: 60
-    diffuser_airflow_setpoint: 70
-    supply_air_temp_setpoint: 24.0
-    waiting_aerosol_concentration: 6
-    diffuser_direction_setpoint: 30
+    fresh_air_unit_1_enable: true
+    fresh_air_unit_1_run: true
+    fresh_air_unit_1_fault: false
+    fresh_air_unit_1_temp_setpoint: 24.0
+    fresh_air_unit_2_enable: true
+    fresh_air_unit_2_run: true
+    fresh_air_unit_2_fault: false
+    fresh_air_unit_2_temp_setpoint: 24.0
+    ahu_1_enable: true
+    ahu_1_run: true
+    ahu_1_fault: false
+    ahu_1_temp_setpoint: 24.0
+    ahu_2_enable: true
+    ahu_2_run: true
+    ahu_2_fault: false
+    ahu_2_temp_setpoint: 24.0
+    diffuser_1_enable: true
+    diffuser_1_run: true
+    diffuser_1_fault: false
+    diffuser_1_airflow_setpoint: 70
+    diffuser_1_direction_setpoint: 30
+    diffuser_2_enable: true
+    diffuser_2_run: true
+    diffuser_2_fault: false
+    diffuser_2_airflow_setpoint: 70
+    diffuser_2_direction_setpoint: 30
+    air_valve_1_setpoint: 60
+    air_valve_2_setpoint: 60
+groups:
+  fresh_air_unit: 新风机组
+  ahu: 空气处理机
+  diffuser: 可调送风装置
+  air_valve: 电动风阀
 points:
-  supply_air_volume:
-    kind: input_register
-    address: 0
-    dtype: uint16
-    label: 送风量
-    writable: false
-    unit: m³/h
-    stale_after: 2s
-  supply_air_velocity:
-    kind: input_register
-    address: 1
-    dtype: uint16
-    label: 送风风速
-    writable: false
-    scale: 0.1
-    unit: m/s
-    stale_after: 2s
-  supply_air_temp:
-    kind: input_register
-    address: 2
-    dtype: uint16
-    label: 送风温度
-    writable: false
-    scale: 0.1
-    unit: °C
-    stale_after: 2s
-  supply_air_humidity:
-    kind: input_register
-    address: 3
-    dtype: uint16
-    label: 送风湿度
-    writable: false
-    scale: 0.1
-    unit: '%'
-    stale_after: 2s
-  aerosol_concentration:
-    kind: input_register
-    address: 4
-    dtype: uint16
-    label: 气溶胶浓度
-    writable: false
-    unit: pcs/L
-    stale_after: 2s
-  crowd_density:
-    kind: input_register
-    address: 5
-    dtype: uint16
-    label: 门诊大厅人流密度
-    writable: false
-    scale: 0.1
-    unit: 人/m²
-    stale_after: 2s
-  fresh_air_valve:
-    kind: input_register
-    address: 6
-    dtype: uint16
-    label: 新风阀开度
-    writable: false
-    unit: '%'
-    stale_after: 2s
-  filter_dp:
-    kind: input_register
-    address: 7
-    dtype: uint16
-    label: 过滤器压差
-    writable: false
-    unit: Pa
-    stale_after: 2s
-  supply_fan_run:
-    kind: discrete_input
-    address: 0
-    dtype: bool
-    label: 送风机运行
-    writable: false
-    stale_after: 10s
-  adjustable_diffuser:
-    kind: discrete_input
-    address: 1
-    dtype: bool
-    label: 可调送风装置投入
-    writable: false
-    stale_after: 10s
-  supply_fan_enable:
+  fresh_air_unit_1_enable:
     kind: coil
     address: 0
     dtype: bool
-    label: 送风机启停
+    label: 1#新风机组启停
     writable: true
     min_interval: 1s
     stale_after: 2s
-  diffuser_enable:
-    kind: coil
+  fresh_air_unit_1_run:
+    kind: discrete_input
+    address: 0
+    dtype: bool
+    label: 1#新风机组运行
+    writable: false
+    stale_after: 10s
+  fresh_air_unit_1_fault:
+    kind: discrete_input
     address: 1
     dtype: bool
-    label: 可调送风装置启停
-    writable: true
-    min_interval: 1s
-    stale_after: 2s
-  fresh_air_valve_setpoint:
+    label: 1#新风机组故障
+    writable: false
+    stale_after: 10s
+  fresh_air_unit_1_temp_setpoint:
     kind: holding_register
-    address: 10
-    dtype: uint16
-    label: 新风阀开度设定
-    writable: true
-    unit: '%'
-    min_value: 0
-    max_value: 100
-    min_interval: 1s
-    stale_after: 2s
-  diffuser_airflow_setpoint:
-    kind: holding_register
-    address: 11
-    dtype: uint16
-    label: 可调送风风量设定
-    writable: true
-    unit: '%'
-    min_value: 0
-    max_value: 100
-    min_interval: 1s
-    stale_after: 2s
-  supply_air_temp_setpoint:
-    kind: holding_register
-    address: 12
+    address: 0
     dtype: uint16
     scale: 0.1
-    label: 送风温度设定
+    label: 1#新风机组送风温度设定
     writable: true
     unit: °C
     min_value: 18
     max_value: 28
     min_interval: 5s
-    # 温度设定是调节量，不是执行机构输出；急停由设备启停点负责，避免把设定值误写成 0℃。
     emergency_stop: false
     stale_after: 2s
-  waiting_aerosol_concentration:
-    kind: input_register
-    address: 8
-    dtype: uint16
-    label: 候诊区气溶胶浓度
-    writable: false
-    unit: pcs/L
+  fresh_air_unit_2_enable:
+    kind: coil
+    address: 1
+    dtype: bool
+    label: 2#新风机组启停
+    writable: true
+    min_interval: 1s
     stale_after: 2s
-  diffuser_direction_setpoint:
+  fresh_air_unit_2_run:
+    kind: discrete_input
+    address: 2
+    dtype: bool
+    label: 2#新风机组运行
+    writable: false
+    stale_after: 10s
+  fresh_air_unit_2_fault:
+    kind: discrete_input
+    address: 3
+    dtype: bool
+    label: 2#新风机组故障
+    writable: false
+    stale_after: 10s
+  fresh_air_unit_2_temp_setpoint:
     kind: holding_register
-    address: 13
+    address: 1
     dtype: uint16
-    label: 可调送风风向设定
+    scale: 0.1
+    label: 2#新风机组送风温度设定
+    writable: true
+    unit: °C
+    min_value: 18
+    max_value: 28
+    min_interval: 5s
+    emergency_stop: false
+    stale_after: 2s
+  ahu_1_enable:
+    kind: coil
+    address: 2
+    dtype: bool
+    label: 1#空气处理机启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  ahu_1_run:
+    kind: discrete_input
+    address: 4
+    dtype: bool
+    label: 1#空气处理机运行
+    writable: false
+    stale_after: 10s
+  ahu_1_fault:
+    kind: discrete_input
+    address: 5
+    dtype: bool
+    label: 1#空气处理机故障
+    writable: false
+    stale_after: 10s
+  ahu_1_temp_setpoint:
+    kind: holding_register
+    address: 2
+    dtype: uint16
+    scale: 0.1
+    label: 1#空气处理机送风温度设定
+    writable: true
+    unit: °C
+    min_value: 18
+    max_value: 28
+    min_interval: 5s
+    emergency_stop: false
+    stale_after: 2s
+  ahu_2_enable:
+    kind: coil
+    address: 3
+    dtype: bool
+    label: 2#空气处理机启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  ahu_2_run:
+    kind: discrete_input
+    address: 6
+    dtype: bool
+    label: 2#空气处理机运行
+    writable: false
+    stale_after: 10s
+  ahu_2_fault:
+    kind: discrete_input
+    address: 7
+    dtype: bool
+    label: 2#空气处理机故障
+    writable: false
+    stale_after: 10s
+  ahu_2_temp_setpoint:
+    kind: holding_register
+    address: 3
+    dtype: uint16
+    scale: 0.1
+    label: 2#空气处理机送风温度设定
+    writable: true
+    unit: °C
+    min_value: 18
+    max_value: 28
+    min_interval: 5s
+    emergency_stop: false
+    stale_after: 2s
+  diffuser_1_enable:
+    kind: coil
+    address: 4
+    dtype: bool
+    label: 1#可调送风装置启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  diffuser_1_run:
+    kind: discrete_input
+    address: 8
+    dtype: bool
+    label: 1#可调送风装置运行
+    writable: false
+    stale_after: 10s
+  diffuser_1_fault:
+    kind: discrete_input
+    address: 9
+    dtype: bool
+    label: 1#可调送风装置故障
+    writable: false
+    stale_after: 10s
+  diffuser_1_airflow_setpoint:
+    kind: holding_register
+    address: 4
+    dtype: uint16
+    label: 1#可调送风装置风量设定
+    writable: true
+    unit: '%'
+    min_value: 0
+    max_value: 100
+    min_interval: 1s
+    stale_after: 2s
+  diffuser_1_direction_setpoint:
+    kind: holding_register
+    address: 5
+    dtype: uint16
+    label: 1#可调送风装置风向设定
     writable: true
     unit: °
     min_value: 0
     max_value: 360
     min_interval: 5s
-    stale_after: 2s
     emergency_stop: false
+    stale_after: 2s
+  diffuser_2_enable:
+    kind: coil
+    address: 5
+    dtype: bool
+    label: 2#可调送风装置启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  diffuser_2_run:
+    kind: discrete_input
+    address: 10
+    dtype: bool
+    label: 2#可调送风装置运行
+    writable: false
+    stale_after: 10s
+  diffuser_2_fault:
+    kind: discrete_input
+    address: 11
+    dtype: bool
+    label: 2#可调送风装置故障
+    writable: false
+    stale_after: 10s
+  diffuser_2_airflow_setpoint:
+    kind: holding_register
+    address: 6
+    dtype: uint16
+    label: 2#可调送风装置风量设定
+    writable: true
+    unit: '%'
+    min_value: 0
+    max_value: 100
+    min_interval: 1s
+    stale_after: 2s
+  diffuser_2_direction_setpoint:
+    kind: holding_register
+    address: 7
+    dtype: uint16
+    label: 2#可调送风装置风向设定
+    writable: true
+    unit: °
+    min_value: 0
+    max_value: 360
+    min_interval: 5s
+    emergency_stop: false
+    stale_after: 2s
+  air_valve_1_setpoint:
+    kind: holding_register
+    address: 8
+    dtype: uint16
+    label: 1#电动风阀开度设定
+    writable: true
+    unit: '%'
+    min_value: 0
+    max_value: 100
+    min_interval: 1s
+    stale_after: 2s
+  air_valve_2_setpoint:
+    kind: holding_register
+    address: 9
+    dtype: uint16
+    label: 2#电动风阀开度设定
+    writable: true
+    unit: '%'
+    min_value: 0
+    max_value: 100
+    min_interval: 1s
+    stale_after: 2s

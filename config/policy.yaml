@@ -1,88 +1,145 @@
 # 策略规则。判定顺序见 docs/policy-spec.md，命中即短路。
 #
 # 注意：这里的范围与档案里的 min_value/max_value 取交集。
-# 档案描述设备能力，策略描述现场许可，二者可能不同。
 #
 # 确认语义：
-# - 全局 `confirm_threshold: high`：只有 HIGH 风险操作（CLI `--risk high`、
-#   脚本显式声明）才命中全局阈值；暴露给模型的 Skill 自带风险是 LOW（开关/调节）
-#   或 MEDIUM（场景）。
-# - 默认配置靠下面的 scoped `require_confirm`（锅炉/机组/水泵启停）让二次确认
-#   在 agent 路径上真正可达。
-# - 高风险操作写入后仍要回读；确认只解除“需要确认”这一条规则，
-#   其余规则（量程/设备状态）在确认时按当前状态重新判定。
-# - CLI 跨进程完成确认要设置 `SWITCHBOARD_CONFIRM_SECRET`（token 签名密钥）；
-#   Web 的确认在同一进程内完成，不需要。
+# - 全局 confirm_threshold: high：暴露给模型的 Skill 自带风险是 LOW（开关/调节）
+#   或 MEDIUM（场景），所以默认只有下面的 scoped require_confirm 会弹出二次确认。
+# - 锅炉/冷机/热水泵/总控泵/生活水泵/医用气体泵/配电房各开关 启停或合分：
+#   任何来源的操作都要人工确认（逐台列点）。
+# - 新风机房不设确认规则，只有设定点的量程规则；场景只组合那里。
+# - 风险操作写入后仍要回读；确认只解除「需要确认」这一条规则。
 confirm_threshold: high
-max_points_per_command: 12  # 单次操作最多影响多少个点
+max_points_per_command: 12
 confirm_ttl_s: 120
-
 rules:
-  # === 医院机房（区域规则） ================================================ #
-  # 阀位 / 风量设定：百分比量程，现场允许 0..100。
   - id: R-hx-valve
     type: range
     device: heat_exchanger_plant
-    points: [valve_opening_setpoint]
+    points:
+      - hx_1_valve_setpoint
+      - hx_2_valve_setpoint
     min: 0
     max: 100
-
   - id: R-fresh-air
     type: range
     device: fresh_air_plant
-    points: [fresh_air_valve_setpoint, diffuser_airflow_setpoint]
+    points:
+      - air_valve_1_setpoint
+      - air_valve_2_setpoint
+      - diffuser_1_airflow_setpoint
+      - diffuser_2_airflow_setpoint
     min: 0
     max: 100
-
   - id: R-fresh-dir
     type: range
     device: fresh_air_plant
-    points: [diffuser_direction_setpoint]
+    points:
+      - diffuser_1_direction_setpoint
+      - diffuser_2_direction_setpoint
     min: 0
     max: 360
     reason: 可调送风风向设定超出 0..360°
-
-  # 送风温度设定：现场允许 18..28℃。定时/天气调温只改这个设定点，不直接启停设备。
   - id: R-fresh-temp
     type: range
     device: fresh_air_plant
-    points: [supply_air_temp_setpoint]
+    points:
+      - fresh_air_unit_1_temp_setpoint
+      - fresh_air_unit_2_temp_setpoint
+      - ahu_1_temp_setpoint
+      - ahu_2_temp_setpoint
     min: 18
     max: 28
     reason: 送风温度设定超出舒适与设备允许范围
-
-  # 锅炉、机组、水泵类设备启停：任何来源的操作都要人工确认。
   - id: CF-heating
     type: require_confirm
     device: heating_plant
-    points: [boiler_enable, circulator_enable, steam_gen_enable]
+    points:
+      - boiler_1_enable
+      - boiler_2_enable
+      - boiler_3_enable
+      - boiler_4_enable
+      - circulator_1_enable
+      - circulator_2_enable
+      - circulator_3_enable
+      - steam_gen_1_enable
+      - steam_gen_2_enable
+      - steam_gen_3_enable
     risk_at_least: low
     reason: 锅炉、循环泵、蒸汽发生器启停需要人工确认
-
   - id: CF-chiller
     type: require_confirm
     device: chiller_plant
-    points: [chiller_enable, chilled_pump_enable, cooling_pump_enable]
+    points:
+      - chiller_1_enable
+      - chiller_2_enable
+      - chiller_3_enable
+      - chiller_4_enable
+      - chiller_5_enable
+      - chilled_pump_enable
+      - cooling_pump_1_enable
+      - cooling_pump_2_enable
+      - cooling_pump_3_enable
+      - cooling_pump_4_enable
+      - cooling_pump_5_enable
     risk_at_least: low
     reason: 冷水机组、冷冻泵、冷却泵启停需要人工确认
-
   - id: CF-dhw
     type: require_confirm
     device: dhw_plant
-    points: [dhw_pump_enable]
+    points:
+      - dhw_low_zone_pump_enable
+      - dhw_mid_zone_pump_1_enable
+      - dhw_mid_zone_pump_2_enable
+      - dhw_high_zone_pump_enable
+      - dhw_bldg6_pump_enable
     risk_at_least: low
-    reason: 生活热水循环泵启停需要人工确认
-
+    reason: 生活热水机房各热水泵启停需要人工确认
   - id: CF-hx-pump
     type: require_confirm
     device: heat_exchanger_plant
-    points: [control_pump_enable]
+    points:
+      - hx_control_pump_1_enable
+      - hx_control_pump_2_enable
     risk_at_least: low
-    reason: 热水板换总控泵启停需要人工确认
-
+    reason: 热水板换机房总控泵启停需要人工确认
   - id: CF-water-pump
     type: require_confirm
     device: water_pump_room
-    points: [low_zone_pump_enable, mid_zone_pump_enable, high_zone_pump_enable]
+    points:
+      - water_low_zone_pump_1_enable
+      - water_low_zone_pump_2_enable
+      - water_low_zone_pump_3_enable
+      - water_mid_zone_pump_1_enable
+      - water_mid_zone_pump_2_enable
+      - water_mid_zone_pump_3_enable
+      - water_mid_zone_pump_4_enable
+      - water_high_zone_pump_1_enable
+      - water_high_zone_pump_2_enable
+      - water_high_zone_pump_3_enable
     risk_at_least: low
-    reason: 生活水泵启停需要人工确认
+    reason: 生活水泵房各水泵启停需要人工确认
+  - id: CF-gas
+    type: require_confirm
+    device: medical_gas_plant
+    points:
+      - oxygen_pump_enable
+      - vacuum_pump_enable
+      - compressed_air_pump_enable
+    risk_at_least: low
+    reason: 医用气体输送泵启停需要人工确认
+  - id: CF-power
+    type: require_confirm
+    device: power_distribution_room
+    points:
+      - hv_cabinet_1_enable
+      - hv_cabinet_2_enable
+      - lv_cabinet_1_enable
+      - lv_cabinet_2_enable
+      - transformer_1_enable
+      - transformer_2_enable
+      - ups_1_enable
+      - ups_2_enable
+      - main_breaker_enable
+    risk_at_least: low
+    reason: 配电房各柜、变压器、UPS、主断路器合分需要人工确认

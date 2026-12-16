@@ -112,7 +112,7 @@ async def test_reload_policy_async_picks_up_new_rule(runtime) -> None:
             "id": "R-hot",
             "type": "range",
             "device": "heat_exchanger_plant",
-            "points": ["valve_opening_setpoint"],
+            "points": ["hx_1_valve_setpoint"],
             "min": 0,
             "max": 40,
             "reason": "热更新收紧阀位上限",
@@ -132,7 +132,7 @@ async def test_reload_policy_async_picks_up_new_rule(runtime) -> None:
     decision = runtime.policy.evaluate(
         DeviceCommand(
             device_id="heat_exchanger_plant",
-            point="valve_opening_setpoint",
+            point="hx_1_valve_setpoint",
             value=80,
             actor="test",
         ),

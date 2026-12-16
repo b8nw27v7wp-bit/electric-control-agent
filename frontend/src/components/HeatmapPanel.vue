@@ -10,7 +10,7 @@ const props = withDefaults(
     samples: TelemetrySample[]
     columns?: number
   }>(),
-  { columns: 24 },
+  { columns: 16 },
 )
 
 /** 右侧补空列，保证样本不足时时间仍从右往左推进。 */
@@ -23,7 +23,10 @@ const cells = computed<(TelemetrySample | null)[]>(() => {
   ]
 })
 
+const legendColors = computed<string[]>(() => [0, 0.25, 0.5, 0.75, 1].map((v) => heatColor(v)))
+
 function cellOf(row: HeatRow, sample: TelemetrySample | null): PointCell | undefined {
+  if (row.cell) return sample ? row.cell(sample) : undefined
   return sample ? sample.points[row.key] : undefined
 }
 
@@ -59,25 +62,45 @@ function cellTitle(row: HeatRow, sample: TelemetrySample | null): string {
       : `${fmtValue(cell.value)}${row.unit ? ` ${row.unit}` : ''}`
   return `${row.label} · ${time} · ${text}${quality}`
 }
+
+/** 最新一格的值，显示在行标签右侧，一眼能读数，不靠颜色猜。 */
+function latestText(row: HeatRow): string {
+  const last = cells.value[cells.value.length - 1] ?? null
+  const cell = cellOf(row, last)
+  if (!cell || cell.value === null || cell.value === undefined) return '—'
+  if (cell.quality !== 'good') return '异常'
+  if (row.kind === 'bool') return cell.value ? '开' : '关'
+  return `${fmtValue(cell.value)}${row.unit ? ` ${row.unit}` : ''}`
+}
+
+function latestBad(row: HeatRow): boolean {
+  const last = cells.value[cells.value.length - 1] ?? null
+  const cell = cellOf(row, last)
+  return cell !== undefined && cell.value !== null && cell.quality !== 'good'
+}
 </script>
 
 <template>
-  <div class="heatmap">
-    <div
-      class="heat-grid"
-      :style="{ gridTemplateColumns: `76px repeat(${columns}, minmax(2px, 1fr))` }"
-    >
+  <div class="heatmap" :style="{ '--heat-cols': String(columns) }">
+    <div class="heat-rows">
       <template v-for="row in rows" :key="row.key">
         <div v-if="row.groupLabel" class="heat-group">{{ row.groupLabel }}</div>
-        <div class="heat-label" :title="row.label">{{ row.label }}</div>
-        <div
-          v-for="(sample, index) in cells"
-          :key="index"
-          class="heat-cell"
-          :class="cellClass(row, sample)"
-          :style="cellStyle(row, sample)"
-          :title="cellTitle(row, sample)"
-        />
+        <div class="heat-row">
+          <div class="heat-head">
+            <span class="heat-name" :title="row.label">{{ row.label }}</span>
+            <span class="heat-now" :class="{ 'is-bad': latestBad(row) }">{{ latestText(row) }}</span>
+          </div>
+          <div class="heat-cells">
+            <div
+              v-for="(sample, index) in cells"
+              :key="index"
+              class="heat-cell"
+              :class="cellClass(row, sample)"
+              :style="cellStyle(row, sample)"
+              :title="cellTitle(row, sample)"
+            />
+          </div>
+        </div>
       </template>
     </div>
     <div class="heat-axis">
@@ -86,7 +109,16 @@ function cellTitle(row: HeatRow, sample: TelemetrySample | null): string {
       <span>现在</span>
     </div>
     <div class="heat-legend">
-      <span class="heat-scale">低<i class="heat-legend-bar"></i>高</span>
+      <span class="heat-scale">
+        低
+        <i
+          v-for="(color, index) in legendColors"
+          :key="index"
+          class="heat-legend-cell"
+          :style="{ background: color }"
+        />
+        高
+      </span>
       <span class="heat-key"><i class="heat-swatch heat-empty"></i>无读数</span>
       <span class="heat-key"><i class="heat-swatch heat-bad"></i>读取失败</span>
     </div>

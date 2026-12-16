@@ -296,7 +296,7 @@ def test_estop_clears_pending_even_when_gateway_raises(
             token="tok-1",
             command=DeviceCommand(
                 device_id="fresh_air_plant",
-                point="supply_fan_enable",
+                point="fresh_air_unit_1_enable",
                 value=False,
                 actor="test",
                 reason="pending",

@@ -1,202 +1,295 @@
-# 医院机房档案：设备状态面板展示 + agent 可查询/可控制（演示点表）。
-# 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
-#   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
-#   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
-#   - 全部点已加入 config/signals.yaml（监测点只读，可写控制点见 policy.yaml）；除保持型设定外纳入急停。
-# 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
-# 设备与部署范围：中央空调机 5 台、冷冻泵 1 台、冷却泵 5 台；流量计与进出口温度、瞬时/累计负荷；惯性/红外热成像；室外温湿度与辐照；漏水检测；网关；1:1 BIM + 摄像头。
-
+# 医院机房用电设备档案（演示点表）：
+#   - 只建用电设备：逐台建点，每台「启停(写) + 运行状态(只读) + 故障(只读)」；
+#     带模拟量设定的设备另加设定点，设定点只有本身一个点（回读即设定值）。
+#   - 传感器检测数值（温度/压力/流量/振动/漏水/浓度等）与非 Modbus 内容（BIM、
+#     摄像头、网关、机器人）不再建点。
+#   - 六号楼 19 台热水泵统一为 1 个泵组总点；板换/板换阀、配电房按「各两台」模拟。
+#   - 全部点已加入 config/signals.yaml；可写控制点见 config/policy.yaml 与急停覆盖。
+#   - 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
+# 机房：中央空调冷冻机房
+# 设备与点位范围：冷水机组 5 台、冷冻泵 1 台、冷却泵 5 台；只建用电设备的启停、运行状态、故障反馈三类点。
 id: chiller_plant
 name: 中央空调冷冻机房
 transport:
   kind: mock
   initial:
-    chiller_run_count: 4
-    chiller_fault_count: 0
-    chilled_supply_temp: 7.0
-    chilled_return_temp: 12.0
-    chilled_pump_run: 1
-    cooling_pump_run_count: 5
-    cooling_pump_pressure: 0.35
-    cooling_load: 860.5
-    outdoor_temp: 31.0
-    outdoor_humidity: 62.0
-    outdoor_irradiance: 520
-    leak_alarm: false
-    chiller_enable: true
+    chiller_1_enable: true
+    chiller_1_run: true
+    chiller_1_fault: false
+    chiller_2_enable: true
+    chiller_2_run: true
+    chiller_2_fault: false
+    chiller_3_enable: true
+    chiller_3_run: true
+    chiller_3_fault: false
+    chiller_4_enable: true
+    chiller_4_run: true
+    chiller_4_fault: false
+    chiller_5_enable: true
+    chiller_5_run: false
+    chiller_5_fault: false
     chilled_pump_enable: true
-    cooling_pump_enable: true
-    chilled_water_flow: 145.0
-    cumulative_load: 185620.5
-    acceleration: 0.35
-    angular_velocity: 0.12
-    ir_hotspot_temp: 41.5
+    chilled_pump_run: true
+    chilled_pump_fault: false
+    cooling_pump_1_enable: true
+    cooling_pump_1_run: true
+    cooling_pump_1_fault: false
+    cooling_pump_2_enable: true
+    cooling_pump_2_run: true
+    cooling_pump_2_fault: false
+    cooling_pump_3_enable: true
+    cooling_pump_3_run: true
+    cooling_pump_3_fault: false
+    cooling_pump_4_enable: true
+    cooling_pump_4_run: true
+    cooling_pump_4_fault: false
+    cooling_pump_5_enable: true
+    cooling_pump_5_run: true
+    cooling_pump_5_fault: false
+groups:
+  chiller: 冷水机组
+  chilled_pump: 冷冻泵
+  cooling_pump: 冷却泵
 points:
-  chiller_run_count:
-    kind: input_register
-    address: 0
-    dtype: uint16
-    label: 冷水机组运行台数
-    writable: false
-    unit: 台
-    stale_after: 2s
-  chiller_fault_count:
-    kind: input_register
-    address: 1
-    dtype: uint16
-    label: 冷水机组故障台数
-    writable: false
-    unit: 台
-    stale_after: 2s
-  chilled_supply_temp:
-    kind: input_register
-    address: 2
-    dtype: uint16
-    label: 冷冻水供水温度
-    writable: false
-    scale: 0.1
-    unit: °C
-    stale_after: 2s
-  chilled_return_temp:
-    kind: input_register
-    address: 3
-    dtype: uint16
-    label: 冷冻水回水温度
-    writable: false
-    scale: 0.1
-    unit: °C
-    stale_after: 2s
-  chilled_pump_run:
-    kind: input_register
-    address: 4
-    dtype: uint16
-    label: 冷冻泵运行台数
-    writable: false
-    unit: 台
-    stale_after: 2s
-  cooling_pump_run_count:
-    kind: input_register
-    address: 5
-    dtype: uint16
-    label: 冷却泵运行台数
-    writable: false
-    unit: 台
-    stale_after: 2s
-  cooling_pump_pressure:
-    kind: input_register
-    address: 6
-    dtype: uint16
-    label: 冷却泵出口压力
-    writable: false
-    scale: 0.01
-    unit: MPa
-    stale_after: 2s
-  cooling_load:
-    kind: holding_register
-    address: 100
-    dtype: float32
-    label: 瞬时冷负荷
-    writable: false
-    unit: kW
-    stale_after: 2s
-  outdoor_temp:
-    kind: input_register
-    address: 7
-    dtype: uint16
-    label: 室外温度
-    writable: false
-    scale: 0.1
-    unit: °C
-    stale_after: 2s
-  outdoor_humidity:
-    kind: input_register
-    address: 8
-    dtype: uint16
-    label: 室外湿度
-    writable: false
-    scale: 0.1
-    unit: '%'
-    stale_after: 2s
-  outdoor_irradiance:
-    kind: input_register
-    address: 9
-    dtype: uint16
-    label: 太阳辐照强度
-    writable: false
-    unit: W/m²
-    stale_after: 2s
-  leak_alarm:
-    kind: discrete_input
-    address: 0
-    dtype: bool
-    label: 漏水报警
-    writable: false
-    stale_after: 10s
-  chiller_enable:
+  chiller_1_enable:
     kind: coil
     address: 0
     dtype: bool
-    label: 冷水机组启停
+    label: 1#冷水机组启停
     writable: true
     min_interval: 1s
     stale_after: 2s
-  chilled_pump_enable:
+  chiller_1_run:
+    kind: discrete_input
+    address: 0
+    dtype: bool
+    label: 1#冷水机组运行
+    writable: false
+    stale_after: 10s
+  chiller_1_fault:
+    kind: discrete_input
+    address: 1
+    dtype: bool
+    label: 1#冷水机组故障
+    writable: false
+    stale_after: 10s
+  chiller_2_enable:
     kind: coil
     address: 1
+    dtype: bool
+    label: 2#冷水机组启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  chiller_2_run:
+    kind: discrete_input
+    address: 2
+    dtype: bool
+    label: 2#冷水机组运行
+    writable: false
+    stale_after: 10s
+  chiller_2_fault:
+    kind: discrete_input
+    address: 3
+    dtype: bool
+    label: 2#冷水机组故障
+    writable: false
+    stale_after: 10s
+  chiller_3_enable:
+    kind: coil
+    address: 2
+    dtype: bool
+    label: 3#冷水机组启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  chiller_3_run:
+    kind: discrete_input
+    address: 4
+    dtype: bool
+    label: 3#冷水机组运行
+    writable: false
+    stale_after: 10s
+  chiller_3_fault:
+    kind: discrete_input
+    address: 5
+    dtype: bool
+    label: 3#冷水机组故障
+    writable: false
+    stale_after: 10s
+  chiller_4_enable:
+    kind: coil
+    address: 3
+    dtype: bool
+    label: 4#冷水机组启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  chiller_4_run:
+    kind: discrete_input
+    address: 6
+    dtype: bool
+    label: 4#冷水机组运行
+    writable: false
+    stale_after: 10s
+  chiller_4_fault:
+    kind: discrete_input
+    address: 7
+    dtype: bool
+    label: 4#冷水机组故障
+    writable: false
+    stale_after: 10s
+  chiller_5_enable:
+    kind: coil
+    address: 4
+    dtype: bool
+    label: 5#冷水机组启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  chiller_5_run:
+    kind: discrete_input
+    address: 8
+    dtype: bool
+    label: 5#冷水机组运行
+    writable: false
+    stale_after: 10s
+  chiller_5_fault:
+    kind: discrete_input
+    address: 9
+    dtype: bool
+    label: 5#冷水机组故障
+    writable: false
+    stale_after: 10s
+  chilled_pump_enable:
+    kind: coil
+    address: 5
     dtype: bool
     label: 冷冻泵启停
     writable: true
     min_interval: 1s
     stale_after: 2s
-  cooling_pump_enable:
-    kind: coil
-    address: 2
+  chilled_pump_run:
+    kind: discrete_input
+    address: 10
     dtype: bool
-    label: 冷却泵启停
+    label: 冷冻泵运行
+    writable: false
+    stale_after: 10s
+  chilled_pump_fault:
+    kind: discrete_input
+    address: 11
+    dtype: bool
+    label: 冷冻泵故障
+    writable: false
+    stale_after: 10s
+  cooling_pump_1_enable:
+    kind: coil
+    address: 6
+    dtype: bool
+    label: 1#冷却泵启停
     writable: true
     min_interval: 1s
     stale_after: 2s
-  chilled_water_flow:
-    kind: input_register
-    address: 10
-    dtype: uint16
-    label: 冷冻水流量
-    writable: false
-    scale: 0.1
-    unit: m³/h
-    stale_after: 2s
-  cumulative_load:
-    kind: holding_register
-    address: 102
-    dtype: float32
-    label: 累计冷负荷
-    writable: false
-    unit: kWh
-    stale_after: 2s
-  acceleration:
-    kind: input_register
-    address: 11
-    dtype: uint16
-    label: 机组振动加速度
-    writable: false
-    scale: 0.01
-    unit: m/s²
-    stale_after: 2s
-  angular_velocity:
-    kind: input_register
+  cooling_pump_1_run:
+    kind: discrete_input
     address: 12
-    dtype: uint16
-    label: 机组角速度
+    dtype: bool
+    label: 1#冷却泵运行
     writable: false
-    scale: 0.01
-    unit: rad/s
-    stale_after: 2s
-  ir_hotspot_temp:
-    kind: input_register
+    stale_after: 10s
+  cooling_pump_1_fault:
+    kind: discrete_input
     address: 13
-    dtype: uint16
-    label: 红外热成像最高点
+    dtype: bool
+    label: 1#冷却泵故障
     writable: false
-    scale: 0.1
-    unit: °C
+    stale_after: 10s
+  cooling_pump_2_enable:
+    kind: coil
+    address: 7
+    dtype: bool
+    label: 2#冷却泵启停
+    writable: true
+    min_interval: 1s
     stale_after: 2s
+  cooling_pump_2_run:
+    kind: discrete_input
+    address: 14
+    dtype: bool
+    label: 2#冷却泵运行
+    writable: false
+    stale_after: 10s
+  cooling_pump_2_fault:
+    kind: discrete_input
+    address: 15
+    dtype: bool
+    label: 2#冷却泵故障
+    writable: false
+    stale_after: 10s
+  cooling_pump_3_enable:
+    kind: coil
+    address: 8
+    dtype: bool
+    label: 3#冷却泵启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  cooling_pump_3_run:
+    kind: discrete_input
+    address: 16
+    dtype: bool
+    label: 3#冷却泵运行
+    writable: false
+    stale_after: 10s
+  cooling_pump_3_fault:
+    kind: discrete_input
+    address: 17
+    dtype: bool
+    label: 3#冷却泵故障
+    writable: false
+    stale_after: 10s
+  cooling_pump_4_enable:
+    kind: coil
+    address: 9
+    dtype: bool
+    label: 4#冷却泵启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  cooling_pump_4_run:
+    kind: discrete_input
+    address: 18
+    dtype: bool
+    label: 4#冷却泵运行
+    writable: false
+    stale_after: 10s
+  cooling_pump_4_fault:
+    kind: discrete_input
+    address: 19
+    dtype: bool
+    label: 4#冷却泵故障
+    writable: false
+    stale_after: 10s
+  cooling_pump_5_enable:
+    kind: coil
+    address: 10
+    dtype: bool
+    label: 5#冷却泵启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  cooling_pump_5_run:
+    kind: discrete_input
+    address: 20
+    dtype: bool
+    label: 5#冷却泵运行
+    writable: false
+    stale_after: 10s
+  cooling_pump_5_fault:
+    kind: discrete_input
+    address: 21
+    dtype: bool
+    label: 5#冷却泵故障
+    writable: false
+    stale_after: 10s

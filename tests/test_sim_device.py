@@ -116,19 +116,21 @@ def test_sim_serves_profile_points_and_round_trips_writes(tmp_path: Path) -> Non
         assert "kind: modbus_tcp" in emitted
         assert f"port: {ready['port']}" in emitted
 
-        power = cli(config_dir, "read", "power_distribution_room", "power_total", "--raw")
-        assert power.returncode == 0, power.stderr
-        assert "1267.25" in power.stdout
-        assert "0x449E 0x6800" in power.stdout
-        assert "word_order=big" in power.stdout
+        scaled = cli(
+            config_dir, "read", "fresh_air_plant", "fresh_air_unit_1_temp_setpoint", "--raw"
+        )
+        assert scaled.returncode == 0, scaled.stderr
+        assert "24.0" in scaled.stdout
+        assert "0x00F0" in scaled.stdout
+        assert "word_order=big" in scaled.stdout
 
-        written = cli(config_dir, "set", "fresh_air_plant", "supply_fan_enable", "off")
+        written = cli(config_dir, "set", "fresh_air_plant", "fresh_air_unit_1_enable", "off")
         assert written.returncode == 0, written.stderr
         assert "已执行" in written.stdout
 
-        readback = cli(config_dir, "read", "fresh_air_plant", "supply_fan_enable")
+        readback = cli(config_dir, "read", "fresh_air_plant", "fresh_air_unit_1_enable")
         assert readback.returncode == 0, readback.stderr
-        assert "supply_fan_enable = False" in readback.stdout
+        assert "fresh_air_unit_1_enable = False" in readback.stdout
     finally:
         stop_sim(proc)
 
@@ -143,7 +145,7 @@ def test_sim_fail_writes_is_visible_as_verify_mismatch(tmp_path: Path) -> None:
                 "--config",
                 str(config_dir),
                 "--write",
-                "fresh_air_plant.fresh_air_valve_setpoint=50",
+                "fresh_air_plant.air_valve_1_setpoint=50",
                 "--json",
             ]
         )
@@ -161,7 +163,7 @@ def test_sim_exception_code_marks_reading_error(tmp_path: Path) -> None:
     try:
         # pymodbus 会把异常码转成 ProtocolError；CLI 读失败退出码 1。
         for _ in range(3):
-            result = cli(config_dir, "read", "power_distribution_room", "power_total")
+            result = cli(config_dir, "read", "fresh_air_plant", "fresh_air_unit_1_temp_setpoint")
             if result.returncode == 1:
                 break
         assert result.returncode == 1

@@ -169,9 +169,9 @@ def test_hardware_check_fail_fast_skips_writes_when_checks_fail(tmp_path: Path) 
         "--device",
         "fresh_air_plant",
         "--expect",
-        "fresh_air_plant.fresh_air_valve_setpoint=999",
+        "fresh_air_plant.air_valve_1_setpoint=999",
         "--write",
-        "fresh_air_plant.fresh_air_valve_setpoint=50",
+        "fresh_air_plant.air_valve_1_setpoint=50",
     )
 
     assert proc.returncode == 1, proc.stderr
@@ -192,7 +192,7 @@ def test_hardware_check_high_risk_returns_confirm_token_and_replays(tmp_path: Pa
         "--risk",
         "high",
         "--write",
-        "fresh_air_plant.fresh_air_valve_setpoint=50",
+        "fresh_air_plant.air_valve_1_setpoint=50",
     )
 
     first = _run_hardware_check(config_dir, *args, env_extra=secret)
@@ -276,7 +276,7 @@ def test_qa_alignment_supports_defaulted_skill_args() -> None:
 
 def test_qa_unexecuted_attempt_does_not_satisfy_expected_call() -> None:
     qa = _qa_module()
-    args = {"target": "fresh_supply_fan_enable", "on": False}
+    args = {"target": "fresh_air_unit_1_enable", "on": False}
     case = qa.QACase.model_validate(
         {
             "id": "probe",
@@ -290,7 +290,7 @@ def test_qa_unexecuted_attempt_does_not_satisfy_expected_call() -> None:
         executed=[],
         reply="",
         pending=0,
-        state={"fresh_air_plant.supply_fan_enable": True},
+        state={"fresh_air_plant.fresh_air_unit_1_enable": True},
     )
     assert failures
     assert any("没有执行记录" in failure for failure in failures)
@@ -352,7 +352,7 @@ def test_soak_rejects_write_target_without_positive_interval() -> None:
             "--write-every",
             "0",
             "--write-target",
-            "fresh_air_plant.supply_fan_enable",
+            "fresh_air_plant.fresh_air_unit_1_enable",
             "--json",
         ],
         cwd=ROOT,

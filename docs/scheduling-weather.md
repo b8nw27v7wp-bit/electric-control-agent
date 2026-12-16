@@ -16,7 +16,7 @@
 
 ## 温度设定点
 
-天气调温默认写入 `fresh_air_plant.supply_air_temp_setpoint`（信号 `fresh_supply_air_temp_setpoint`）：
+天气调温默认写入 `fresh_air_plant.fresh_air_unit_1_temp_setpoint`（信号 `fresh_air_unit_1_temp_setpoint`）：
 
 - Modbus 保持寄存器、`uint16`、`scale: 0.1`、单位 `°C`；
 - 档案量程与策略 `R-fresh-temp` 均限制在 `18..28°C`；

@@ -72,7 +72,7 @@ def test_soak_reports_no_task_leak_and_rotates_audit(tmp_path) -> None:
             "--write-every",
             "1.2",
             "--write-target",
-            "fresh_air_plant.supply_fan_enable",
+            "fresh_air_plant.fresh_air_unit_1_enable",
             "--audit-path",
             str(audit_path),
             "--rotate-kb",
@@ -117,7 +117,7 @@ def test_audit_export_matches_current_file(tmp_path) -> None:
             "--write-every",
             "1.2",
             "--write-target",
-            "fresh_air_plant.supply_fan_enable",
+            "fresh_air_plant.fresh_air_unit_1_enable",
             "--audit-path",
             str(audit_path),
             "--json",
@@ -191,5 +191,5 @@ def test_cli_estop_opens_every_writable_output(tmp_path) -> None:
     proc = run(["-m", "switchboard.cli", "stop", "--config", str(config_dir)])
 
     assert proc.returncode == 0, proc.stderr
-    assert "共 16 个回路，成功 16 个" in proc.stdout
-    assert proc.stdout.count("已执行") == 16
+    assert "共 62 个回路，成功 62 个" in proc.stdout
+    assert proc.stdout.count("已执行") == 62

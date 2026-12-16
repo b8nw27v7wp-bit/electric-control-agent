@@ -1037,7 +1037,7 @@ def _api_task(runtime, name: str = "API 测试任务"):
     return runtime.scheduler_store.create_task(
         name=name,
         action_skill="set_temperature",
-        action_args={"target": "fresh_supply_air_temp_setpoint", "temperature_c": 25},
+        action_args={"target": "fresh_air_unit_1_temp_setpoint", "temperature_c": 25},
         when=when,
         timezone="Asia/Shanghai",
         created_by="agent:test",

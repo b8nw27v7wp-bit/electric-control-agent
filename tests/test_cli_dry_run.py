@@ -66,7 +66,7 @@ def run_set(
 
 
 def test_dry_run_allows_in_range_value_without_writing(tmp_path) -> None:
-    proc = run_set(make_config(tmp_path), "heat_exchanger_plant", "valve_opening_setpoint", "60")
+    proc = run_set(make_config(tmp_path), "heat_exchanger_plant", "hx_1_valve_setpoint", "60")
 
     assert proc.returncode == 0, proc.stderr
     assert "预演" in proc.stdout
@@ -75,14 +75,14 @@ def test_dry_run_allows_in_range_value_without_writing(tmp_path) -> None:
 
 
 def test_dry_run_denies_out_of_range_value(tmp_path) -> None:
-    proc = run_set(make_config(tmp_path), "heat_exchanger_plant", "valve_opening_setpoint", "200")
+    proc = run_set(make_config(tmp_path), "heat_exchanger_plant", "hx_1_valve_setpoint", "200")
 
     assert proc.returncode == 1
     assert "deny" in proc.stdout or "range" in proc.stdout
 
 
 def test_dry_run_reports_confirm_requirement(tmp_path) -> None:
-    proc = run_set(make_config(tmp_path), "dhw_plant", "dhw_pump_enable", "off")
+    proc = run_set(make_config(tmp_path), "dhw_plant", "dhw_low_zone_pump_enable", "off")
 
     assert proc.returncode == 1
     assert "confirm" in proc.stdout
@@ -90,7 +90,7 @@ def test_dry_run_reports_confirm_requirement(tmp_path) -> None:
 
 def test_dry_run_allows_fresh_air_fan_without_confirm(tmp_path) -> None:
     """新风机房送风机不在 require_confirm 范围，应直接放行。"""
-    proc = run_set(make_config(tmp_path), "fresh_air_plant", "supply_fan_enable", "off")
+    proc = run_set(make_config(tmp_path), "fresh_air_plant", "fresh_air_unit_1_enable", "off")
 
     assert proc.returncode == 0, proc.stderr
     assert "allow" in proc.stdout

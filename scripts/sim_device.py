@@ -17,7 +17,7 @@
     # 另一个终端
     switchboard --config .tmp/field-sim read power_distribution_room power_total --raw
     python scripts/hardware_check.py --config .tmp/field-sim "
-        "--write fresh_air_plant.fresh_air_valve_setpoint=50 --estop
+        "--write fresh_air_plant.air_valve_1_setpoint=50 --estop
 
     # 故障注入：写入被接受但值不变（执行机构没动作）
     python scripts/sim_device.py --port 15020 --fail-writes

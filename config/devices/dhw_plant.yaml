@@ -1,187 +1,146 @@
-# 医院机房档案：设备状态面板展示 + agent 可查询/可控制（演示点表）。
-# 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
-#   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
-#   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
-#   - 全部点已加入 config/signals.yaml（监测点只读，可写控制点见 policy.yaml）；除保持型设定外纳入急停。
-# 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
-# 设备与部署范围：低区热水泵 1 台、中区 2 台、高区 1 台，六号楼各类热水泵 19 台；泵出口压力/流量；光纤（管道泄漏、振动）；视觉液位；与生活热水管网数据联动；网关；漏水检测；1:1 BIM + 摄像头。
-
+# 医院机房用电设备档案（演示点表）：
+#   - 只建用电设备：逐台建点，每台「启停(写) + 运行状态(只读) + 故障(只读)」；
+#     带模拟量设定的设备另加设定点，设定点只有本身一个点（回读即设定值）。
+#   - 传感器检测数值（温度/压力/流量/振动/漏水/浓度等）与非 Modbus 内容（BIM、
+#     摄像头、网关、机器人）不再建点。
+#   - 六号楼 19 台热水泵统一为 1 个泵组总点；板换/板换阀、配电房按「各两台」模拟。
+#   - 全部点已加入 config/signals.yaml；可写控制点见 config/policy.yaml 与急停覆盖。
+#   - 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
+# 机房：生活热水机房
+# 设备与点位范围：低区热水泵 1 台、中区热水泵 2 台、高区热水泵 1 台；六号楼 19 台热水泵不逐台建点，统一为 1 个泵组总点（启停/运行/故障）。
 id: dhw_plant
 name: 生活热水机房
 transport:
   kind: mock
   initial:
-    mid_zone_pump_run_count: 1
-    bldg6_pump_run_count: 14
-    pump_outlet_pressure: 0.42
-    supply_temp: 55.0
-    return_temp: 48.0
-    tank_level: 80.0
-    flow_rate: 26.5
-    pipe_leak_alarm: false
-    dhw_pump_enable: true
-    low_zone_pump_run_count: 1
-    high_zone_pump_run_count: 1
-    low_zone_pressure: 0.40
-    mid_zone_pressure: 0.45
-    high_zone_pressure: 0.42
-    low_zone_flow: 4.5
-    mid_zone_flow: 9.0
-    high_zone_flow: 4.8
-    pipe_vibration_mm_s: 1.8
+    dhw_low_zone_pump_enable: true
+    dhw_low_zone_pump_run: true
+    dhw_low_zone_pump_fault: false
+    dhw_mid_zone_pump_1_enable: true
+    dhw_mid_zone_pump_1_run: true
+    dhw_mid_zone_pump_1_fault: false
+    dhw_mid_zone_pump_2_enable: true
+    dhw_mid_zone_pump_2_run: false
+    dhw_mid_zone_pump_2_fault: false
+    dhw_high_zone_pump_enable: true
+    dhw_high_zone_pump_run: true
+    dhw_high_zone_pump_fault: false
+    dhw_bldg6_pump_enable: true
+    dhw_bldg6_pump_run: true
+    dhw_bldg6_pump_fault: false
+groups:
+  dhw_low_zone_pump: 低区热水泵
+  dhw_mid_zone_pump: 中区热水泵
+  dhw_high_zone_pump: 高区热水泵
+  dhw_bldg6_pump: 六号楼热水泵组
 points:
-  mid_zone_pump_run_count:
-    kind: input_register
-    address: 0
-    dtype: uint16
-    label: 中区热水泵运行台数
-    writable: false
-    unit: 台
-    stale_after: 2s
-  bldg6_pump_run_count:
-    kind: input_register
-    address: 1
-    dtype: uint16
-    label: 六号楼热水泵运行台数
-    writable: false
-    unit: 台
-    stale_after: 2s
-  pump_outlet_pressure:
-    kind: input_register
-    address: 2
-    dtype: uint16
-    label: 热水泵出口压力
-    writable: false
-    scale: 0.01
-    unit: MPa
-    stale_after: 2s
-  supply_temp:
-    kind: input_register
-    address: 3
-    dtype: uint16
-    label: 生活热水供水温度
-    writable: false
-    scale: 0.1
-    unit: °C
-    stale_after: 2s
-  return_temp:
-    kind: input_register
-    address: 4
-    dtype: uint16
-    label: 生活热水回水温度
-    writable: false
-    scale: 0.1
-    unit: °C
-    stale_after: 2s
-  tank_level:
-    kind: input_register
-    address: 5
-    dtype: uint16
-    label: 储热水罐液位（视觉）
-    writable: false
-    scale: 0.1
-    unit: '%'
-    stale_after: 2s
-  flow_rate:
-    kind: input_register
-    address: 6
-    dtype: uint16
-    label: 供水流量
-    writable: false
-    scale: 0.1
-    unit: m³/h
-    stale_after: 2s
-  pipe_leak_alarm:
-    kind: discrete_input
-    address: 2
-    dtype: bool
-    label: 管道泄漏（光纤）
-    writable: false
-    stale_after: 10s
-  dhw_pump_enable:
+  dhw_low_zone_pump_enable:
     kind: coil
     address: 0
     dtype: bool
-    label: 热水循环泵启停
+    label: 低区热水泵启停
     writable: true
     min_interval: 1s
     stale_after: 2s
-  low_zone_pump_run_count:
-    kind: input_register
+  dhw_low_zone_pump_run:
+    kind: discrete_input
+    address: 0
+    dtype: bool
+    label: 低区热水泵运行
+    writable: false
+    stale_after: 10s
+  dhw_low_zone_pump_fault:
+    kind: discrete_input
+    address: 1
+    dtype: bool
+    label: 低区热水泵故障
+    writable: false
+    stale_after: 10s
+  dhw_mid_zone_pump_1_enable:
+    kind: coil
+    address: 1
+    dtype: bool
+    label: 1#中区热水泵启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  dhw_mid_zone_pump_1_run:
+    kind: discrete_input
+    address: 2
+    dtype: bool
+    label: 1#中区热水泵运行
+    writable: false
+    stale_after: 10s
+  dhw_mid_zone_pump_1_fault:
+    kind: discrete_input
+    address: 3
+    dtype: bool
+    label: 1#中区热水泵故障
+    writable: false
+    stale_after: 10s
+  dhw_mid_zone_pump_2_enable:
+    kind: coil
+    address: 2
+    dtype: bool
+    label: 2#中区热水泵启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  dhw_mid_zone_pump_2_run:
+    kind: discrete_input
+    address: 4
+    dtype: bool
+    label: 2#中区热水泵运行
+    writable: false
+    stale_after: 10s
+  dhw_mid_zone_pump_2_fault:
+    kind: discrete_input
+    address: 5
+    dtype: bool
+    label: 2#中区热水泵故障
+    writable: false
+    stale_after: 10s
+  dhw_high_zone_pump_enable:
+    kind: coil
+    address: 3
+    dtype: bool
+    label: 高区热水泵启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  dhw_high_zone_pump_run:
+    kind: discrete_input
+    address: 6
+    dtype: bool
+    label: 高区热水泵运行
+    writable: false
+    stale_after: 10s
+  dhw_high_zone_pump_fault:
+    kind: discrete_input
     address: 7
-    dtype: uint16
-    label: 低区热水泵运行台数
+    dtype: bool
+    label: 高区热水泵故障
     writable: false
-    unit: 台
+    stale_after: 10s
+  dhw_bldg6_pump_enable:
+    kind: coil
+    address: 4
+    dtype: bool
+    label: 六号楼热水泵组启停
+    writable: true
+    min_interval: 1s
     stale_after: 2s
-  high_zone_pump_run_count:
-    kind: input_register
+  dhw_bldg6_pump_run:
+    kind: discrete_input
     address: 8
-    dtype: uint16
-    label: 高区热水泵运行台数
+    dtype: bool
+    label: 六号楼热水泵组运行
     writable: false
-    unit: 台
-    stale_after: 2s
-  low_zone_pressure:
-    kind: input_register
+    stale_after: 10s
+  dhw_bldg6_pump_fault:
+    kind: discrete_input
     address: 9
-    dtype: uint16
-    label: 低区热水泵出口压力
+    dtype: bool
+    label: 六号楼热水泵组故障
     writable: false
-    scale: 0.01
-    unit: MPa
-    stale_after: 2s
-  mid_zone_pressure:
-    kind: input_register
-    address: 10
-    dtype: uint16
-    label: 中区热水泵出口压力
-    writable: false
-    scale: 0.01
-    unit: MPa
-    stale_after: 2s
-  high_zone_pressure:
-    kind: input_register
-    address: 11
-    dtype: uint16
-    label: 高区热水泵出口压力
-    writable: false
-    scale: 0.01
-    unit: MPa
-    stale_after: 2s
-  low_zone_flow:
-    kind: input_register
-    address: 12
-    dtype: uint16
-    label: 低区热水流量
-    writable: false
-    scale: 0.1
-    unit: m³/h
-    stale_after: 2s
-  mid_zone_flow:
-    kind: input_register
-    address: 13
-    dtype: uint16
-    label: 中区热水流量
-    writable: false
-    scale: 0.1
-    unit: m³/h
-    stale_after: 2s
-  high_zone_flow:
-    kind: input_register
-    address: 14
-    dtype: uint16
-    label: 高区热水流量
-    writable: false
-    scale: 0.1
-    unit: m³/h
-    stale_after: 2s
-  pipe_vibration_mm_s:
-    kind: input_register
-    address: 15
-    dtype: uint16
-    label: 管道振动烈度
-    writable: false
-    scale: 0.1
-    unit: mm/s
-    stale_after: 2s
+    stale_after: 10s

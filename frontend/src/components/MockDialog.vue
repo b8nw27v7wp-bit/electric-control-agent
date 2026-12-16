@@ -122,7 +122,7 @@ onMounted(() => {
 
 <template>
   <ModalDialog
-    :title="`模拟控制 · ${device.name}`"
+    :title="`设备调试 · ${device.name}`"
     ok-text="关闭"
     @ok="emit('close')"
     @cancel="emit('close')"

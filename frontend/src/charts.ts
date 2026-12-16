@@ -50,7 +50,7 @@ export function normalize(value: number, lo: number, hi: number): number {
 
 // 单一暖色相（橙棕）顺序色阶：低负载接近纸面，高负载收进深琥珀。
 const HEAT_STOPS = [
-  [253, 241, 231],
+  [250, 228, 208],
   [245, 176, 113],
   [154, 52, 18],
 ] as const

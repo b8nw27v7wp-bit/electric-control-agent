@@ -1,180 +1,111 @@
-# 医院机房档案：设备状态面板展示 + agent 可查询/可控制（演示点表）。
-# 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
-#   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
-#   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
-#   - 全部点已加入 config/signals.yaml（监测点只读，可写控制点见 policy.yaml）；除保持型设定外纳入急停。
-# 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
-# 设备与部署范围：总控泵 2 台、板式换热器 6 台；板换进出口温压与换热效率；PID 参数（阀门开度）；流量计（管网流速）；漏水检测；网关；1:1 BIM + 摄像头。
-
+# 医院机房用电设备档案（演示点表）：
+#   - 只建用电设备：逐台建点，每台「启停(写) + 运行状态(只读) + 故障(只读)」；
+#     带模拟量设定的设备另加设定点，设定点只有本身一个点（回读即设定值）。
+#   - 传感器检测数值（温度/压力/流量/振动/漏水/浓度等）与非 Modbus 内容（BIM、
+#     摄像头、网关、机器人）不再建点。
+#   - 六号楼 19 台热水泵统一为 1 个泵组总点；板换/板换阀、配电房按「各两台」模拟。
+#   - 全部点已加入 config/signals.yaml；可写控制点见 config/policy.yaml 与急停覆盖。
+#   - 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
+# 机房：热水板换机房
+# 设备与点位范围：总控泵 2 台（启停/运行/故障）；板式换热器 1–2（文档 6 台，按 2 台模拟），板换本体无启停点，建二次侧调节阀开度设定（可写）与实际开度（只读）。
 id: heat_exchanger_plant
 name: 热水板换机房
 transport:
   kind: mock
   initial:
-    control_pump_run_count: 2
-    hx_run_count: 5
-    primary_in_temp: 80.0
-    primary_out_temp: 65.0
-    secondary_in_temp: 50.0
-    secondary_out_temp: 60.0
-    heat_efficiency: 88.5
-    valve_opening: 60
-    pipe_velocity: 1.25
-    leak_alarm: false
-    control_pump_enable: true
-    valve_opening_setpoint: 60
-    pipe_flow: 38.5
-    primary_in_pressure: 0.65
-    primary_out_pressure: 0.50
-    secondary_in_pressure: 0.45
-    secondary_out_pressure: 0.40
+    hx_control_pump_1_enable: true
+    hx_control_pump_1_run: true
+    hx_control_pump_1_fault: false
+    hx_control_pump_2_enable: true
+    hx_control_pump_2_run: true
+    hx_control_pump_2_fault: false
+    hx_1_valve_setpoint: 60
+    hx_1_valve_opening: 60
+    hx_2_valve_setpoint: 60
+    hx_2_valve_opening: 60
+groups:
+  hx_control_pump: 总控泵
+  hx: 板换
 points:
-  control_pump_run_count:
-    kind: input_register
-    address: 0
-    dtype: uint16
-    label: 总控泵运行台数
-    writable: false
-    unit: 台
-    stale_after: 2s
-  hx_run_count:
-    kind: input_register
-    address: 1
-    dtype: uint16
-    label: 板换运行台数
-    writable: false
-    unit: 台
-    stale_after: 2s
-  primary_in_temp:
-    kind: input_register
-    address: 2
-    dtype: uint16
-    label: 一次侧进口温度
-    writable: false
-    scale: 0.1
-    unit: °C
-    stale_after: 2s
-  primary_out_temp:
-    kind: input_register
-    address: 3
-    dtype: uint16
-    label: 一次侧出口温度
-    writable: false
-    scale: 0.1
-    unit: °C
-    stale_after: 2s
-  secondary_in_temp:
-    kind: input_register
-    address: 4
-    dtype: uint16
-    label: 二次侧进口温度
-    writable: false
-    scale: 0.1
-    unit: °C
-    stale_after: 2s
-  secondary_out_temp:
-    kind: input_register
-    address: 5
-    dtype: uint16
-    label: 二次侧出口温度
-    writable: false
-    scale: 0.1
-    unit: °C
-    stale_after: 2s
-  heat_efficiency:
-    kind: input_register
-    address: 6
-    dtype: uint16
-    label: 换热效率
-    writable: false
-    scale: 0.1
-    unit: '%'
-    stale_after: 2s
-  valve_opening:
-    kind: input_register
-    address: 7
-    dtype: uint16
-    label: 调节阀开度（PID）
-    writable: false
-    unit: '%'
-    stale_after: 2s
-  pipe_velocity:
-    kind: input_register
-    address: 8
-    dtype: uint16
-    label: 管网流速
-    writable: false
-    scale: 0.01
-    unit: m/s
-    stale_after: 2s
-  leak_alarm:
-    kind: discrete_input
-    address: 0
-    dtype: bool
-    label: 漏水报警
-    writable: false
-    stale_after: 10s
-  control_pump_enable:
+  hx_control_pump_1_enable:
     kind: coil
     address: 0
     dtype: bool
-    label: 总控泵启停
+    label: 1#总控泵启停
     writable: true
     min_interval: 1s
     stale_after: 2s
-  valve_opening_setpoint:
+  hx_control_pump_1_run:
+    kind: discrete_input
+    address: 0
+    dtype: bool
+    label: 1#总控泵运行
+    writable: false
+    stale_after: 10s
+  hx_control_pump_1_fault:
+    kind: discrete_input
+    address: 1
+    dtype: bool
+    label: 1#总控泵故障
+    writable: false
+    stale_after: 10s
+  hx_control_pump_2_enable:
+    kind: coil
+    address: 1
+    dtype: bool
+    label: 2#总控泵启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  hx_control_pump_2_run:
+    kind: discrete_input
+    address: 2
+    dtype: bool
+    label: 2#总控泵运行
+    writable: false
+    stale_after: 10s
+  hx_control_pump_2_fault:
+    kind: discrete_input
+    address: 3
+    dtype: bool
+    label: 2#总控泵故障
+    writable: false
+    stale_after: 10s
+  hx_1_valve_setpoint:
     kind: holding_register
-    address: 10
+    address: 0
     dtype: uint16
-    label: 二次侧调节阀开度设定
+    label: 1#板换调节阀开度设定
     writable: true
     unit: '%'
     min_value: 0
     max_value: 100
     min_interval: 1s
     stale_after: 2s
-  pipe_flow:
+  hx_1_valve_opening:
     kind: input_register
-    address: 9
+    address: 0
     dtype: uint16
-    label: 管网流量
+    label: 1#板换调节阀实际开度
     writable: false
-    scale: 0.1
-    unit: m³/h
+    unit: '%'
     stale_after: 2s
-  primary_in_pressure:
-    kind: input_register
-    address: 10
+  hx_2_valve_setpoint:
+    kind: holding_register
+    address: 1
     dtype: uint16
-    label: 一次侧进口压力
-    writable: false
-    scale: 0.01
-    unit: MPa
+    label: 2#板换调节阀开度设定
+    writable: true
+    unit: '%'
+    min_value: 0
+    max_value: 100
+    min_interval: 1s
     stale_after: 2s
-  primary_out_pressure:
+  hx_2_valve_opening:
     kind: input_register
-    address: 11
+    address: 1
     dtype: uint16
-    label: 一次侧出口压力
+    label: 2#板换调节阀实际开度
     writable: false
-    scale: 0.01
-    unit: MPa
-    stale_after: 2s
-  secondary_in_pressure:
-    kind: input_register
-    address: 12
-    dtype: uint16
-    label: 二次侧进口压力
-    writable: false
-    scale: 0.01
-    unit: MPa
-    stale_after: 2s
-  secondary_out_pressure:
-    kind: input_register
-    address: 13
-    dtype: uint16
-    label: 二次侧出口压力
-    writable: false
-    scale: 0.01
-    unit: MPa
+    unit: '%'
     stale_after: 2s

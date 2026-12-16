@@ -53,7 +53,7 @@ describe('normalize', () => {
 
 describe('heatColor', () => {
   it('色阶两端固定，输入越界自动夹取', () => {
-    expect(heatColor(0)).toBe('rgb(253, 241, 231)')
+    expect(heatColor(0)).toBe('rgb(250, 228, 208)')
     expect(heatColor(1)).toBe('rgb(154, 52, 18)')
     expect(heatColor(-1)).toBe(heatColor(0))
     expect(heatColor(2)).toBe(heatColor(1))

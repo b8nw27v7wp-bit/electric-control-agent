@@ -49,7 +49,7 @@ def _weather_data(snapshot: WeatherSnapshot) -> dict[str, object]:
 class SetTemperatureArgs(BaseModel):
     target: str = Field(
         description=(
-            "温度设定点信号名，如 fresh_supply_air_temp_setpoint；"
+            "温度设定点信号名，如 fresh_air_unit_1_temp_setpoint；"
             "不确定时先调用 list_devices"
         )
     )

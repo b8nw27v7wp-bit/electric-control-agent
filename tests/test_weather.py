@@ -197,7 +197,7 @@ def test_shipped_weather_config_is_ningbo_haishu_mock_free() -> None:
     assert config.provider.kind is WeatherProviderKind.OPEN_METEO
     assert config.provider.latitude == pytest.approx(29.859)
     assert config.provider.longitude == pytest.approx(121.551)
-    assert config.target_signal == "fresh_supply_air_temp_setpoint"
+    assert config.target_signal == "fresh_air_unit_1_temp_setpoint"
     decision = compute_target_c(
         WeatherSnapshot(
             location_name=config.location_name,
@@ -447,9 +447,9 @@ async def test_shipped_config_wires_temperature_setpoint_weather_and_policy() ->
     assert rt.weather is not None
     assert rt.weather.config.location_name == "宁波市海曙区"
     signal = rt.weather.config.target_signal
-    assert signal == "fresh_supply_air_temp_setpoint"
+    assert signal == "fresh_air_unit_1_temp_setpoint"
     device, spec = rt.resolver.resolve(signal)
-    assert (device.id, spec.name) == ("fresh_air_plant", "supply_air_temp_setpoint")
+    assert (device.id, spec.name) == ("fresh_air_plant", "fresh_air_unit_1_temp_setpoint")
     assert spec.effective_writable and spec.unit == "°C"
     assert (spec.min_value, spec.max_value) == (18, 28)
     assert spec.emergency_stop is False
@@ -459,19 +459,19 @@ async def test_shipped_config_wires_temperature_setpoint_weather_and_policy() ->
     applied = await rt.gateway.write(
         DeviceCommand(
             device_id="fresh_air_plant",
-            point="supply_air_temp_setpoint",
+            point="fresh_air_unit_1_temp_setpoint",
             value=25.0,
             actor="test",
         ),
         risk=RiskLevel.LOW,
     )
     assert applied.status is ReceiptStatus.APPLIED
-    readback = await rt.gateway.read("fresh_air_plant", "supply_air_temp_setpoint")
+    readback = await rt.gateway.read("fresh_air_plant", "fresh_air_unit_1_temp_setpoint")
     assert float(readback.value) == 25.0
     rejected = await rt.gateway.write(
         DeviceCommand(
             device_id="fresh_air_plant",
-            point="supply_air_temp_setpoint",
+            point="fresh_air_unit_1_temp_setpoint",
             value=35.0,
             actor="test",
         ),
@@ -480,9 +480,9 @@ async def test_shipped_config_wires_temperature_setpoint_weather_and_policy() ->
     assert rejected.status is ReceiptStatus.REJECTED
     # 急停不会把这个温度设定点写成 0 或最小值（它是调节量，不是执行机构）
     receipts = await rt.gateway.emergency_stop(actor="test-estop")
-    assert not any(r.point == "supply_air_temp_setpoint" for r in receipts)
+    assert not any(r.point == "fresh_air_unit_1_temp_setpoint" for r in receipts)
     assert (
-        await rt.gateway.read("fresh_air_plant", "supply_air_temp_setpoint")
+        await rt.gateway.read("fresh_air_plant", "fresh_air_unit_1_temp_setpoint")
     ).value == 25.0
     await rt.stop()
 

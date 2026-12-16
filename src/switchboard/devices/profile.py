@@ -409,6 +409,13 @@ class DeviceProfile(BaseModel):
     transport: TransportConfig
     points: dict[str, PointSpec]
 
+    groups: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "设备分组：组键 → 显示名。点名以 `<组键>_<序号>_<角色>` 或 "
+            "`<组键>_<角色>` 命名；页面按组汇总台数与运行/故障数量。"
+        ),
+    )
     word_order: WordOrder = Field(
         default=WordOrder.BIG,
         description=(
@@ -440,6 +447,17 @@ class DeviceProfile(BaseModel):
     def _check_layout(self) -> Self:
         if not self.points:
             raise ValueError(f"{self.id}: 至少需要一个点定义")
+
+        # 分组信息：每个点名必须落在某个组键前缀下（<组键>_...），避免页面归属错乱。
+        if self.groups:
+            for key, label in self.groups.items():
+                if not key or not label:
+                    raise ValueError(f"{self.id}: 分组键与显示名不能为空")
+            for name in self.points:
+                if not any(name.startswith(f"{key}_") for key in self.groups):
+                    raise ValueError(
+                        f"{self.id}: 点 {name!r} 不属于任何分组（{sorted(self.groups)}）"
+                    )
 
         # 点名的唯一真源是字典键。YAML 里显式写一个不同的 `name:` 会让
         # 下游按 spec.name 寻址、`Device.spec()` 按键寻址，出现"没有点 X"。

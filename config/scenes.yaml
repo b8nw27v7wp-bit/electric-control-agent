@@ -4,43 +4,62 @@
 # - 每一步只能二选一：state（开关状态）或 percent（百分比）。
 # - 场景执行是尽力而为：被策略拒绝的步骤跳过，其余照做，summary 如实报告。
 #
-# 当前为医院机房场景：只组合不需要人工确认的新风/送风设定；
-# 锅炉、机组、水泵等设备的启停由 policy.yaml 的 require_confirm 拦住，需人工确认。
-
+# 当前为医院机房场景：只组合不需要人工确认的新风/送风设定（逐台）；
+# 锅炉、机组、水泵等用电设备的启停由 policy.yaml 的 require_confirm 拦住。
 scenes:
   outpatient_day:
     label: 门诊日间
-    description: 新风机房送风机与可调送风投入，新风阀 80%、送风量 80%
+    description: 1#/2# 新风机组与可调送风装置投入，电动风阀 80%、送风量 80%
     steps:
-      - signal: fresh_supply_fan_enable
+      - signal: fresh_air_unit_1_enable
         state: true
-      - signal: fresh_diffuser_enable
+      - signal: fresh_air_unit_2_enable
         state: true
-      - signal: fresh_air_valve_setpoint
+      - signal: diffuser_1_enable
+        state: true
+      - signal: diffuser_2_enable
+        state: true
+      - signal: air_valve_1_setpoint
         percent: 80
-      - signal: fresh_diffuser_airflow_setpoint
+      - signal: air_valve_2_setpoint
         percent: 80
-
+      - signal: diffuser_1_airflow_setpoint
+        percent: 80
+      - signal: diffuser_2_airflow_setpoint
+        percent: 80
   night_saving:
     label: 夜间节能
-    description: 关闭可调送风装置，新风阀与送风量降到 30%
+    description: 关闭可调送风装置，电动风阀与送风量降到 30%
     steps:
-      - signal: fresh_diffuser_enable
+      - signal: diffuser_1_enable
         state: false
-      - signal: fresh_air_valve_setpoint
+      - signal: diffuser_2_enable
+        state: false
+      - signal: air_valve_1_setpoint
         percent: 30
-      - signal: fresh_diffuser_airflow_setpoint
+      - signal: air_valve_2_setpoint
         percent: 30
-
+      - signal: diffuser_1_airflow_setpoint
+        percent: 30
+      - signal: diffuser_2_airflow_setpoint
+        percent: 30
   full_ventilation:
     label: 全面换气
-    description: 送风机与可调送风全开，新风阀 100%、送风量 100%
+    description: 新风机组与可调送风全开，电动风阀 100%、送风量 100%
     steps:
-      - signal: fresh_supply_fan_enable
+      - signal: fresh_air_unit_1_enable
         state: true
-      - signal: fresh_diffuser_enable
+      - signal: fresh_air_unit_2_enable
         state: true
-      - signal: fresh_air_valve_setpoint
+      - signal: diffuser_1_enable
+        state: true
+      - signal: diffuser_2_enable
+        state: true
+      - signal: air_valve_1_setpoint
         percent: 100
-      - signal: fresh_diffuser_airflow_setpoint
+      - signal: air_valve_2_setpoint
+        percent: 100
+      - signal: diffuser_1_airflow_setpoint
+        percent: 100
+      - signal: diffuser_2_airflow_setpoint
         percent: 100

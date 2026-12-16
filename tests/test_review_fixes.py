@@ -511,7 +511,9 @@ def test_trim_history_keeps_tool_pairing() -> None:
 # --------------------------------------------------------------------------- #
 
 
-async def test_state_endpoint_serializes_nan_without_500() -> None:
+async def test_state_endpoint_serializes_nan_without_500(tmp_path: Path) -> None:
+    import shutil
+
     import httpx
 
     from switchboard.server import create_app
@@ -522,21 +524,32 @@ async def test_state_endpoint_serializes_nan_without_500() -> None:
         StateRefreshSettings,
     )
 
+    # 默认机房档案只剩 16 位/位点；用临时配置里的一块 float32 测试表驱动 NaN 编码。
+    config_dir = tmp_path / "config"
+    shutil.copytree(Path(__file__).resolve().parent.parent / "config", config_dir)
+    (config_dir / "devices" / "nan_probe.yaml").write_text(
+        """
+id: nan_probe
+transport:
+  kind: mock
+points:
+  power: {kind: holding_register, address: 100, dtype: float32, unit: kW}
+""",
+        encoding="utf-8",
+    )
     settings = RuntimeSettings(
         state_refresh=StateRefreshSettings(mode="pull"),
         audit=AuditSettings(enabled=False),
     )
-    runtime = build_runtime("config", factory=MockTransportFactory(), settings=settings)
+    runtime = build_runtime(config_dir, factory=MockTransportFactory(), settings=settings)
     app = create_app(runtime, LLMConfig())
 
     async with app.router.lifespan_context(app):
-        transport = runtime.registry.get("power_distribution_room").transport
+        transport = runtime.registry.get("nan_probe").transport
         assert isinstance(transport, MockTransport)
         # float32 的 NaN 编码：0x7FC00000
-        transport.seed_words(
-            PointKind.HOLDING_REGISTER, 100, [0x7FC0, 0x0000]
-        )
-        await runtime.gateway.read("power_distribution_room", "power_total")
+        transport.seed_words(PointKind.HOLDING_REGISTER, 100, [0x7FC0, 0x0000])
+        await runtime.gateway.read("nan_probe", "power")
 
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://testserver"
@@ -546,9 +559,7 @@ async def test_state_endpoint_serializes_nan_without_500() -> None:
         assert response.status_code == 200
         devices = {device["id"]: device for device in response.json()["devices"]}
         power = next(
-            point
-            for point in devices["power_distribution_room"]["points"]
-            if point["name"] == "power_total"
+            point for point in devices["nan_probe"]["points"] if point["name"] == "power"
         )
         assert power["value"] is None
         assert power["quality"] == "error"
@@ -789,7 +800,7 @@ async def test_default_policy_requires_confirmation_for_pump() -> None:
         pending = await runtime.gateway.write(
             DeviceCommand(
                 device_id="dhw_plant",
-                point="dhw_pump_enable",
+                point="dhw_low_zone_pump_enable",
                 value=False,
                 actor="agent:test",
             )
@@ -802,7 +813,7 @@ async def test_default_policy_requires_confirmation_for_pump() -> None:
         allowed = await runtime.gateway.write(
             DeviceCommand(
                 device_id="fresh_air_plant",
-                point="supply_fan_enable",
+                point="fresh_air_unit_1_enable",
                 value=False,
                 actor="agent:test",
             )

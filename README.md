@@ -218,7 +218,7 @@ switchboard schedule cancel TASK_ID  # 取消任务并作废授权
 ```
 
 - 天气配置在 `config/weather.yaml`（地点固定宁波市海曙区；默认 Open-Meteo，可用 `provider.kind: mock` 离线演示）。
-- 温度设定点为 `fresh_air_plant.supply_air_temp_setpoint`（信号 `fresh_supply_air_temp_setpoint`，现场 18..28℃）。
+- 温度设定点为 `fresh_air_plant.fresh_air_unit_1_temp_setpoint`（信号 `fresh_air_unit_1_temp_setpoint`，现场 18..28℃）。
 - 调度器只在 `switchboard serve` 运行时执行；部署时应让 `serve` 作为后台服务常驻。
 - 无人值守授权绑定批准时的确认策略指纹与急停代次；策略确认规则变化或急停后自动失效，需要重新批准。
 - 新接口：`GET /api/schedules`、`GET /api/schedules/{id}/runs`、`POST /api/schedules/{id}/approve`、`DELETE /api/schedules/{id}`。

@@ -1,6 +1,6 @@
 """开关与调节类 Skill。
 
-参数一律是**信号名**（`fresh_supply_fan_enable`、`fresh_air_valve_setpoint`），
+参数一律是**信号名**（`fresh_air_unit_1_enable`、`air_valve_1_setpoint`），
 不是设备 id 或点名。信号到 `(device, point)` 的翻译由 `DeviceResolver` 完成。
 """
 
@@ -16,7 +16,7 @@ from switchboard.skills.builtin._helpers import summarize_receipts
 
 class SetSwitchArgs(BaseModel):
     target: str = Field(
-        description="信号名，如 fresh_supply_fan_enable。不确定时先调用 list_devices"
+        description="信号名，如 fresh_air_unit_1_enable。不确定时先调用 list_devices"
     )
     on: bool = Field(description="true 启动/打开，false 停止/关闭")
 
@@ -68,7 +68,7 @@ class SetSwitchSkill(Skill[SetSwitchArgs]):
 
 class SetLevelArgs(BaseModel):
     target: str = Field(
-        description="信号名，如 fresh_air_valve_setpoint。不确定时先调用 list_devices"
+        description="信号名，如 air_valve_1_setpoint。不确定时先调用 list_devices"
     )
     percent: float = Field(ge=0, le=100, description="目标百分比，0 为全关，100 为全开")
 

@@ -1,193 +1,270 @@
-# 医院机房档案：设备状态面板展示 + agent 可查询/可控制（演示点表）。
-# 依据 2026-12-14《机房类型 / 核心设备 / 部署核心内容》清单整理：
-#   - 运行/故障与关键参数按设备类别汇总（同型号多台用“台数”点），避免看板被数百个单机点淹没；
-#   - BIM 模型、摄像头、网关、巡检机器人等非 Modbus 内容不建点，只记在本注释里；
-#   - 全部点已加入 config/signals.yaml（监测点只读，可写控制点见 policy.yaml）；除保持型设定外纳入急停。
-# 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
-# 设备与部署范围：空调热水机组（锅炉）4 台、空调热水循环泵 3 台、克雷登蒸汽发生器 3 台；每台设备进出口温度/压力、电流电压功率、振动与声像；漏水检测；网关；1:1 BIM + 摄像头。
-
+# 医院机房用电设备档案（演示点表）：
+#   - 只建用电设备：逐台建点，每台「启停(写) + 运行状态(只读) + 故障(只读)」；
+#     带模拟量设定的设备另加设定点，设定点只有本身一个点（回读即设定值）。
+#   - 传感器检测数值（温度/压力/流量/振动/漏水/浓度等）与非 Modbus 内容（BIM、
+#     摄像头、网关、机器人）不再建点。
+#   - 六号楼 19 台热水泵统一为 1 个泵组总点；板换/板换阀、配电房按「各两台」模拟。
+#   - 全部点已加入 config/signals.yaml；可写控制点见 config/policy.yaml 与急停覆盖。
+#   - 点表数值为演示初值，地址/缩放以现场 PLC 点表为准。
+# 机房：中央空调热水机房
+# 设备与点位范围：空调热水机组（锅炉）4 台、空调热水循环泵 3 台、克雷登蒸汽发生器 3 台；只建用电设备的启停、运行状态、故障反馈三类点。
 id: heating_plant
 name: 中央空调热水机房
 transport:
   kind: mock
   initial:
-    boiler_run_count: 3
-    boiler_fault_count: 0
-    boiler_outlet_temp: 72.0
-    boiler_outlet_pressure: 0.6
-    circulator_run_count: 2
-    circulator_pressure: 0.45
-    steam_gen_run_count: 2
-    steam_pressure: 0.8
-    vibration_alarm: false
-    leak_alarm: false
-    boiler_enable: true
-    circulator_enable: true
-    steam_gen_enable: true
-    boiler_inlet_temp: 55.0
-    boiler_inlet_pressure: 0.35
-    boiler_current_a: 45.0
-    boiler_voltage_v: 380.0
-    boiler_power_kw: 28.5
-    boiler_vibration_mm_s: 2.4
+    boiler_1_enable: true
+    boiler_1_run: true
+    boiler_1_fault: false
+    boiler_2_enable: true
+    boiler_2_run: true
+    boiler_2_fault: false
+    boiler_3_enable: true
+    boiler_3_run: true
+    boiler_3_fault: false
+    boiler_4_enable: true
+    boiler_4_run: false
+    boiler_4_fault: false
+    circulator_1_enable: true
+    circulator_1_run: true
+    circulator_1_fault: false
+    circulator_2_enable: true
+    circulator_2_run: true
+    circulator_2_fault: false
+    circulator_3_enable: true
+    circulator_3_run: false
+    circulator_3_fault: false
+    steam_gen_1_enable: true
+    steam_gen_1_run: true
+    steam_gen_1_fault: false
+    steam_gen_2_enable: true
+    steam_gen_2_run: true
+    steam_gen_2_fault: false
+    steam_gen_3_enable: true
+    steam_gen_3_run: false
+    steam_gen_3_fault: false
+groups:
+  boiler: 锅炉
+  circulator: 热水循环泵
+  steam_gen: 蒸汽发生器
 points:
-  boiler_run_count:
-    kind: input_register
+  boiler_1_enable:
+    kind: coil
     address: 0
-    dtype: uint16
-    label: 锅炉运行台数
-    writable: false
-    unit: 台
+    dtype: bool
+    label: 1#锅炉启停
+    writable: true
+    min_interval: 1s
     stale_after: 2s
-  boiler_fault_count:
-    kind: input_register
+  boiler_1_run:
+    kind: discrete_input
+    address: 0
+    dtype: bool
+    label: 1#锅炉运行
+    writable: false
+    stale_after: 10s
+  boiler_1_fault:
+    kind: discrete_input
     address: 1
-    dtype: uint16
-    label: 锅炉故障台数
+    dtype: bool
+    label: 1#锅炉故障
     writable: false
-    unit: 台
+    stale_after: 10s
+  boiler_2_enable:
+    kind: coil
+    address: 1
+    dtype: bool
+    label: 2#锅炉启停
+    writable: true
+    min_interval: 1s
     stale_after: 2s
-  boiler_outlet_temp:
-    kind: input_register
+  boiler_2_run:
+    kind: discrete_input
     address: 2
-    dtype: uint16
-    label: 锅炉出口温度（平均）
+    dtype: bool
+    label: 2#锅炉运行
     writable: false
-    scale: 0.1
-    unit: °C
-    stale_after: 2s
-  boiler_outlet_pressure:
-    kind: input_register
+    stale_after: 10s
+  boiler_2_fault:
+    kind: discrete_input
     address: 3
-    dtype: uint16
-    label: 锅炉出口压力
-    writable: false
-    scale: 0.01
-    unit: MPa
-    stale_after: 2s
-  circulator_run_count:
-    kind: input_register
-    address: 4
-    dtype: uint16
-    label: 热水循环泵运行台数
-    writable: false
-    unit: 台
-    stale_after: 2s
-  circulator_pressure:
-    kind: input_register
-    address: 5
-    dtype: uint16
-    label: 循环泵出口压力
-    writable: false
-    scale: 0.01
-    unit: MPa
-    stale_after: 2s
-  steam_gen_run_count:
-    kind: input_register
-    address: 6
-    dtype: uint16
-    label: 蒸汽发生器运行台数
-    writable: false
-    unit: 台
-    stale_after: 2s
-  steam_pressure:
-    kind: input_register
-    address: 7
-    dtype: uint16
-    label: 蒸汽出口压力
-    writable: false
-    scale: 0.01
-    unit: MPa
-    stale_after: 2s
-  vibration_alarm:
-    kind: discrete_input
-    address: 0
     dtype: bool
-    label: 振动/声像异常
+    label: 2#锅炉故障
     writable: false
     stale_after: 10s
-  leak_alarm:
-    kind: discrete_input
-    address: 1
-    dtype: bool
-    label: 漏水报警
-    writable: false
-    stale_after: 10s
-  boiler_enable:
-    kind: coil
-    address: 0
-    dtype: bool
-    label: 锅炉机组启停
-    writable: true
-    min_interval: 1s
-    stale_after: 2s
-  circulator_enable:
-    kind: coil
-    address: 1
-    dtype: bool
-    label: 热水循环泵启停
-    writable: true
-    min_interval: 1s
-    stale_after: 2s
-  steam_gen_enable:
+  boiler_3_enable:
     kind: coil
     address: 2
     dtype: bool
-    label: 蒸汽发生器启停
+    label: 3#锅炉启停
     writable: true
     min_interval: 1s
     stale_after: 2s
-  boiler_inlet_temp:
-    kind: input_register
+  boiler_3_run:
+    kind: discrete_input
+    address: 4
+    dtype: bool
+    label: 3#锅炉运行
+    writable: false
+    stale_after: 10s
+  boiler_3_fault:
+    kind: discrete_input
+    address: 5
+    dtype: bool
+    label: 3#锅炉故障
+    writable: false
+    stale_after: 10s
+  boiler_4_enable:
+    kind: coil
+    address: 3
+    dtype: bool
+    label: 4#锅炉启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  boiler_4_run:
+    kind: discrete_input
+    address: 6
+    dtype: bool
+    label: 4#锅炉运行
+    writable: false
+    stale_after: 10s
+  boiler_4_fault:
+    kind: discrete_input
+    address: 7
+    dtype: bool
+    label: 4#锅炉故障
+    writable: false
+    stale_after: 10s
+  circulator_1_enable:
+    kind: coil
+    address: 4
+    dtype: bool
+    label: 1#热水循环泵启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  circulator_1_run:
+    kind: discrete_input
     address: 8
-    dtype: uint16
-    label: 锅炉进口温度（平均）
+    dtype: bool
+    label: 1#热水循环泵运行
     writable: false
-    scale: 0.1
-    unit: °C
-    stale_after: 2s
-  boiler_inlet_pressure:
-    kind: input_register
+    stale_after: 10s
+  circulator_1_fault:
+    kind: discrete_input
     address: 9
-    dtype: uint16
-    label: 锅炉进口压力（平均）
+    dtype: bool
+    label: 1#热水循环泵故障
     writable: false
-    scale: 0.01
-    unit: MPa
+    stale_after: 10s
+  circulator_2_enable:
+    kind: coil
+    address: 5
+    dtype: bool
+    label: 2#热水循环泵启停
+    writable: true
+    min_interval: 1s
     stale_after: 2s
-  boiler_current_a:
-    kind: input_register
+  circulator_2_run:
+    kind: discrete_input
     address: 10
-    dtype: uint16
-    label: 锅炉运行电流（平均）
+    dtype: bool
+    label: 2#热水循环泵运行
     writable: false
-    scale: 0.1
-    unit: A
-    stale_after: 2s
-  boiler_voltage_v:
-    kind: input_register
+    stale_after: 10s
+  circulator_2_fault:
+    kind: discrete_input
     address: 11
-    dtype: uint16
-    label: 锅炉运行电压（平均）
+    dtype: bool
+    label: 2#热水循环泵故障
     writable: false
-    scale: 0.1
-    unit: V
+    stale_after: 10s
+  circulator_3_enable:
+    kind: coil
+    address: 6
+    dtype: bool
+    label: 3#热水循环泵启停
+    writable: true
+    min_interval: 1s
     stale_after: 2s
-  boiler_power_kw:
-    kind: input_register
+  circulator_3_run:
+    kind: discrete_input
     address: 12
-    dtype: uint16
-    label: 锅炉运行功率（平均）
+    dtype: bool
+    label: 3#热水循环泵运行
     writable: false
-    scale: 0.1
-    unit: kW
-    stale_after: 2s
-  boiler_vibration_mm_s:
-    kind: input_register
+    stale_after: 10s
+  circulator_3_fault:
+    kind: discrete_input
     address: 13
-    dtype: uint16
-    label: 锅炉轴承振动烈度
+    dtype: bool
+    label: 3#热水循环泵故障
     writable: false
-    scale: 0.1
-    unit: mm/s
+    stale_after: 10s
+  steam_gen_1_enable:
+    kind: coil
+    address: 7
+    dtype: bool
+    label: 1#蒸汽发生器启停
+    writable: true
+    min_interval: 1s
     stale_after: 2s
+  steam_gen_1_run:
+    kind: discrete_input
+    address: 14
+    dtype: bool
+    label: 1#蒸汽发生器运行
+    writable: false
+    stale_after: 10s
+  steam_gen_1_fault:
+    kind: discrete_input
+    address: 15
+    dtype: bool
+    label: 1#蒸汽发生器故障
+    writable: false
+    stale_after: 10s
+  steam_gen_2_enable:
+    kind: coil
+    address: 8
+    dtype: bool
+    label: 2#蒸汽发生器启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  steam_gen_2_run:
+    kind: discrete_input
+    address: 16
+    dtype: bool
+    label: 2#蒸汽发生器运行
+    writable: false
+    stale_after: 10s
+  steam_gen_2_fault:
+    kind: discrete_input
+    address: 17
+    dtype: bool
+    label: 2#蒸汽发生器故障
+    writable: false
+    stale_after: 10s
+  steam_gen_3_enable:
+    kind: coil
+    address: 9
+    dtype: bool
+    label: 3#蒸汽发生器启停
+    writable: true
+    min_interval: 1s
+    stale_after: 2s
+  steam_gen_3_run:
+    kind: discrete_input
+    address: 18
+    dtype: bool
+    label: 3#蒸汽发生器运行
+    writable: false
+    stale_after: 10s
+  steam_gen_3_fault:
+    kind: discrete_input
+    address: 19
+    dtype: bool
+    label: 3#蒸汽发生器故障
+    writable: false
+    stale_after: 10s

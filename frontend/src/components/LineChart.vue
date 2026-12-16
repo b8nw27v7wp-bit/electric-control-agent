@@ -34,20 +34,28 @@ const box = ref<HTMLElement | null>(null)
 const width = ref(300)
 const marginLeft = computed(() => (props.compact ? 8 : MARGIN.left))
 let observer: ResizeObserver | null = null
+let frame = 0
 
 onMounted(() => {
   const measure = (): void => {
     if (box.value) width.value = Math.max(120, box.value.clientWidth)
   }
+  // ResizeObserver 回调里直接改尺寸会触发浏览器「undelivered notifications」循环警告；
+  // 放到下一帧测量，DOM 稳定后再更新图表宽度。
+  const schedule = (): void => {
+    cancelAnimationFrame(frame)
+    frame = requestAnimationFrame(measure)
+  }
   measure()
   if (typeof ResizeObserver !== 'undefined' && box.value) {
-    observer = new ResizeObserver(measure)
+    observer = new ResizeObserver(schedule)
     observer.observe(box.value)
   }
 })
 
 onBeforeUnmount(() => {
   observer?.disconnect()
+  cancelAnimationFrame(frame)
 })
 
 const current = computed<number | null>(() => {

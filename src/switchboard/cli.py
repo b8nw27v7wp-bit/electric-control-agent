@@ -555,18 +555,18 @@ async def _selftest(args: argparse.Namespace) -> int:
         checks.append((name, bool(condition), detail))
 
     # 1. 初始状态
-    initial = await rt.gateway.read("chiller_plant", "chilled_supply_temp")
+    initial = await rt.gateway.read("chiller_plant", "chiller_1_run")
     check(
         "读取初始状态",
-        abs(float(initial.value) - 7.0) < 1e-6 and initial.quality.value == "good",
-        f"冷冻水供水温度={initial.value}°C [{initial.quality.value}]",
+        initial.value is True and initial.quality.value == "good",
+        f"1#冷水机组运行={initial.value} [{initial.quality.value}]",
     )
 
     # 2. 写入并回读（板换二次侧调节阀设定）
     switched = await rt.gateway.write(
         DeviceCommand(
             device_id="heat_exchanger_plant",
-            point="valve_opening_setpoint",
+            point="hx_1_valve_setpoint",
             value=50,
             actor="selftest",
             reason="selftest 阀位设定",
@@ -582,7 +582,7 @@ async def _selftest(args: argparse.Namespace) -> int:
     over_range = await rt.gateway.write(
         DeviceCommand(
             device_id="heat_exchanger_plant",
-            point="valve_opening_setpoint",
+            point="hx_1_valve_setpoint",
             value=150,
             actor="selftest",
             reason="selftest 故意越界",
@@ -594,20 +594,20 @@ async def _selftest(args: argparse.Namespace) -> int:
         f"rule={over_range.decision.rule_id if over_range.decision else None}",
     )
 
-    # 4. 机房读数与缩放（配电房电压 + float32 功率）
-    voltage = await rt.gateway.read("power_distribution_room", "voltage_l_n")
-    power = await rt.gateway.read("power_distribution_room", "power_total")
+    # 4. 机房读数与缩放（送风温度设定点 scale 0.1 + 板换阀实际开度）
+    temp = await rt.gateway.read("fresh_air_plant", "fresh_air_unit_1_temp_setpoint")
+    opening = await rt.gateway.read("heat_exchanger_plant", "hx_1_valve_opening")
     check(
-        "配电房读数与缩放",
-        abs(float(voltage.value) - 220.0) < 1e-6 and abs(float(power.value) - 1267.25) < 1e-2,
-        f"电压={voltage.value}V 功率={power.value}kW",
+        "设定点读数与缩放",
+        abs(float(temp.value) - 24.0) < 1e-6 and float(opening.value) == 60.0,
+        f"送风温度设定={temp.value}°C 板换阀实际开度={opening.value}%",
     )
 
     # 5. 设备启停需人工确认：生活热水循环泵写入应停在待确认，不碰设备
     pending = await rt.gateway.write(
         DeviceCommand(
             device_id="dhw_plant",
-            point="dhw_pump_enable",
+            point="dhw_low_zone_pump_enable",
             value=False,
             actor="selftest",
             reason="selftest 确认拦截",
@@ -631,13 +631,13 @@ async def _selftest(args: argparse.Namespace) -> int:
         session_id="selftest",
     )
     scene = await SetSceneSkill().run(SetSceneArgs(scene="outpatient_day"), scene_ctx)
-    fan = await rt.gateway.read("fresh_air_plant", "supply_fan_enable")
-    valve = await rt.gateway.read("fresh_air_plant", "fresh_air_valve_setpoint")
-    airflow = await rt.gateway.read("fresh_air_plant", "diffuser_airflow_setpoint")
+    fan = await rt.gateway.read("fresh_air_plant", "fresh_air_unit_1_enable")
+    valve = await rt.gateway.read("fresh_air_plant", "air_valve_1_setpoint")
+    airflow = await rt.gateway.read("fresh_air_plant", "diffuser_1_airflow_setpoint")
     check(
         "场景批量执行",
         scene.ok
-        and scene.data.get("applied") == 4
+        and scene.data.get("applied") == 8
         and fan.value is True
         and float(valve.value) == 80.0
         and float(airflow.value) == 80.0,
@@ -647,8 +647,8 @@ async def _selftest(args: argparse.Namespace) -> int:
 
     # 7. 急停：跳过互锁与设备状态，断开全部可写输出（模拟量回到安全值）
     stops = await rt.gateway.emergency_stop(actor="selftest-estop")
-    pump_after = await rt.gateway.read("dhw_plant", "dhw_pump_enable")
-    valve_after = await rt.gateway.read("fresh_air_plant", "fresh_air_valve_setpoint")
+    pump_after = await rt.gateway.read("dhw_plant", "dhw_low_zone_pump_enable")
+    valve_after = await rt.gateway.read("fresh_air_plant", "air_valve_1_setpoint")
     check(
         "急停断开全部可写输出",
         bool(stops)

@@ -40,6 +40,36 @@ from switchboard.transport.mock import MockTransportFactory
 
 
 def history_runtime(tmp_path, *, chat_keep: int = 10):
+    """临时 config 副本 + 一块专门提供 kW/V/A 点的测试电表。
+
+    仓库默认配置只剩用电设备（没有功率/电压/电流传感器点）；用电历史采样
+    的口径回归用这块独立电表驱动，不再依赖某个机房的真实档案。
+    """
+    import shutil
+    from pathlib import Path
+
+    config_dir = tmp_path / "config"
+    if not config_dir.exists():
+        shutil.copytree(
+            Path(__file__).resolve().parent.parent / "config", config_dir
+        )
+        (config_dir / "devices" / "history_meter.yaml").write_text(
+            """
+id: history_meter
+name: 历史测试电表
+transport:
+  kind: mock
+  initial:
+    power_total: 1267.25
+    voltage_l_n: 220.0
+    current_a: 1915.0
+points:
+  power_total: {kind: holding_register, address: 100, dtype: float32, unit: kW, writable: false}
+  voltage_l_n: {kind: input_register, address: 0, dtype: uint16, scale: 0.1, unit: V}
+  current_a: {kind: input_register, address: 1, dtype: uint16, unit: A}
+            """,
+            encoding="utf-8",
+        )
     settings = RuntimeSettings(
         state_refresh=StateRefreshSettings(mode="pull"),
         audit=AuditSettings(enabled=False),
@@ -51,7 +81,9 @@ def history_runtime(tmp_path, *, chat_keep: int = 10):
         ),
         server=ServerSettings(),
     )
-    return build_runtime("config", factory=MockTransportFactory(), settings=settings)
+    return build_runtime(
+        config_dir, factory=MockTransportFactory(), settings=settings
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -145,13 +177,13 @@ async def test_telemetry_accumulates_and_reloads(tmp_path) -> None:
         first = store.record(runtime.shadow, runtime.registry, now=t0)
         assert first.power_kw == pytest.approx(1267.25)
         assert first.energy_kwh == 0.0
-        assert "power_distribution_room.power_total" in first.circuits
+        assert "history_meter.power_total" in first.circuits
 
         second = store.record(
             runtime.shadow, runtime.registry, now=t0 + timedelta(seconds=1)
         )
         assert second.energy_kwh == pytest.approx(1267.25 / 3600, rel=1e-3)
-        circuit = store.totals.circuits["power_distribution_room.power_total"]
+        circuit = store.totals.circuits["history_meter.power_total"]
         assert circuit.energy_kwh == pytest.approx(second.energy_kwh)
         assert len(store.recent(60)) >= 2
 
@@ -277,7 +309,7 @@ def test_telemetry_endpoint_reports_persisted_totals(tmp_path) -> None:
         assert body["peak_kw"] == pytest.approx(1267.25)
         assert body["samples"]
         assert isinstance(body["samples"][0]["t"], int)
-        assert "power_distribution_room.power_total" in body["circuits"]
+        assert "history_meter.power_total" in body["circuits"]
 
 
 def test_history_rename_and_delete_endpoints(tmp_path, monkeypatch) -> None:

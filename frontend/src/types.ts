@@ -136,6 +136,8 @@ export interface DeviceProfile {
   transport: string
   word_order: string
   exclusive_write: boolean
+  /** 设备分组：组键 → 显示名（逐台设备按它汇总台数）。档案缺省时为空。 */
+  groups?: Record<string, string>
   connected: boolean
   mock: boolean
   points: DevicePointSpec[]
@@ -379,4 +381,9 @@ export interface HeatRow {
   kind: HeatKind
   domain: [number, number] | null
   groupLabel?: string
+  /**
+   * 聚合行的取值函数：按样本计算「运行台数」「故障台数」或设定均值。
+   * 缺省时按 `key` 直接在 `sample.points` 里取原始点位（旧的逐点行）。
+   */
+  cell?: (sample: TelemetrySample) => PointCell | undefined
 }

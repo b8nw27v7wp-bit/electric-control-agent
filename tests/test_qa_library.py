@@ -313,16 +313,16 @@ async def test_run_case_verifies_device_state() -> None:
                 "calls": [
                     {
                         "tool": "set_switch",
-                        "args": {"target": "fresh_supply_fan_enable", "on": False},
+                        "args": {"target": "fresh_air_unit_1_enable", "on": False},
                     }
                 ],
-                "state": {"fresh_air_plant.supply_fan_enable": False},
+                "state": {"fresh_air_plant.fresh_air_unit_1_enable": False},
             },
         }
     )
     llm = ScriptedLLM(
         [
-            turn_call("set_switch", target="fresh_supply_fan_enable", on=False),
+            turn_call("set_switch", target="fresh_air_unit_1_enable", on=False),
             LLMTurn(text="送风机已关闭。"),
         ]
     )
@@ -339,12 +339,12 @@ async def test_run_case_fails_when_device_state_differs() -> None:
         {
             "id": "wrong-point",
             "question": "关闭新风机房的送风机",
-            "expect": {"state": {"fresh_air_plant.supply_fan_enable": True}},
+            "expect": {"state": {"fresh_air_plant.fresh_air_unit_1_enable": True}},
         }
     )
     llm = ScriptedLLM(
         [
-            turn_call("set_switch", target="fresh_supply_fan_enable", on=False),
+            turn_call("set_switch", target="fresh_air_unit_1_enable", on=False),
             LLMTurn(text="已关闭。"),
         ]
     )
@@ -352,7 +352,7 @@ async def test_run_case_fails_when_device_state_differs() -> None:
     result = await qa.run_case(case, config_dir=CONFIG, llm=llm)
 
     assert not result.passed
-    assert any("supply_fan_enable" in failure for failure in result.failures)
+    assert any("fresh_air_unit_1_enable" in failure for failure in result.failures)
 
 
 async def test_run_case_setup_seeds_mock_device() -> None:
@@ -361,16 +361,16 @@ async def test_run_case_setup_seeds_mock_device() -> None:
         {
             "id": "pump-confirm",
             "question": "把生活热水机房的热水循环泵打开",
-            "setup": {"dhw_plant.dhw_pump_enable": False},
+            "setup": {"dhw_plant.dhw_low_zone_pump_enable": False},
             "expect": {
                 "pending": 1,
-                "state": {"dhw_plant.dhw_pump_enable": False},
+                "state": {"dhw_plant.dhw_low_zone_pump_enable": False},
             },
         }
     )
     llm = ScriptedLLM(
         [
-            turn_call("set_switch", target="dhw_pump_enable", on=True),
+            turn_call("set_switch", target="dhw_low_zone_pump_enable", on=True),
             LLMTurn(text="需要人工确认。"),
         ]
     )

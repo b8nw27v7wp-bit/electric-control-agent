@@ -18,13 +18,13 @@
 
     # 写一个安全点并回读，然后急停
     .venv/Scripts/python scripts/hardware_check.py --config config \
-        --write fresh_air_plant.fresh_air_valve_setpoint=50 --estop
+        --write fresh_air_plant.air_valve_1_setpoint=50 --estop
 
     # 命中确认规则的写入：首次返回 confirm_pending，核对后用 --confirm-token 重放
     .venv/Scripts/python scripts/hardware_check.py --config config \
-        --write fresh_air_plant.fresh_air_valve_setpoint=50 --risk high
+        --write fresh_air_plant.air_valve_1_setpoint=50 --risk high
     .venv/Scripts/python scripts/hardware_check.py --config config \
-        --write fresh_air_plant.fresh_air_valve_setpoint=50 --risk high \
+        --write fresh_air_plant.air_valve_1_setpoint=50 --risk high \
         --confirm-token <token>
 
     # 机器可读报告

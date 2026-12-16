@@ -802,6 +802,7 @@ def create_app(
                     "transport": profile.transport.describe(),
                     "word_order": profile.word_order.value,
                     "exclusive_write": profile.exclusive_write,
+                    "groups": profile.groups,
                     "connected": device.connected,
                     "mock": isinstance(device.transport, MockTransport),
                     "points": [

@@ -122,8 +122,8 @@ describe('DevicePanel 点表', () => {
   })
 })
 
-describe('DevicePanel 模拟控制入口（回归）', () => {
-  it('机房 Mock 设备也显示并可触发模拟控制', () => {
+describe('DevicePanel 设备调试入口（回归）', () => {
+  it('机房设备也显示并可触发设备调试', () => {
     const roomDevice: Device = {
       id: 'fresh_air_plant',
       name: '新风机房',
@@ -144,7 +144,7 @@ describe('DevicePanel 模拟控制入口（回归）', () => {
     roomApp.mount(roomHost)
     const button = roomHost.querySelector('button[data-testid="open-mock"]') as HTMLButtonElement | null
     expect(button).not.toBeNull()
-    expect(button!.textContent).toContain('模拟控制')
+    expect(button!.textContent).toContain('设备调试')
     button!.click()
     expect(opened).toEqual(['fresh_air_plant'])
     roomApp.unmount()
