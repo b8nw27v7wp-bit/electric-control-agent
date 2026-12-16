@@ -110,8 +110,8 @@ class GetWeatherArgs(BaseModel):
 class GetWeatherSkill(Skill[GetWeatherArgs]):
     name = "get_weather"
     description = (
-        "读取配置地点（宁波市海曙区）的当前天气与当天最高/最低气温。"
-        "用户询问外面多少度、天气如何时使用；只读，不写任何设备。"
+        "读取配置地点（config/weather.yaml 的 location_name）的当前天气与"
+        "当天最高/最低气温。用户询问外面多少度、天气如何时使用；只读，不写任何设备。"
     )
     risk = RiskLevel.READ
     args_model = GetWeatherArgs
@@ -148,7 +148,8 @@ class ApplyWeatherSetpointArgs(BaseModel):
 class ApplyWeatherSetpointSkill(Skill[ApplyWeatherSetpointArgs]):
     name = "apply_weather_setpoint"
     description = (
-        "按配置地点（宁波市海曙区）的天气与规则表，自动计算并设置温度设定点。"
+        "按配置地点（config/weather.yaml 的 location_name）的天气与规则表，"
+        "自动计算并设置温度设定点。"
         "用户要求根据天气调温，或定时任务到点时使用；天气不可用或当前设定已满足时不会写入。"
     )
     risk = RiskLevel.LOW

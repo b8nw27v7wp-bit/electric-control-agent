@@ -37,12 +37,24 @@ def parse_duration(value: Any) -> timedelta:
     if isinstance(value, bool):
         raise ValueError(f"非法时长: {value!r}")
     if isinstance(value, (int, float)):
-        return timedelta(seconds=float(value))
+        seconds = float(value)
+        if not math.isfinite(seconds):
+            raise ValueError(f"时长必须是有限数值，收到 {value!r}")
+        try:
+            return timedelta(seconds=seconds)
+        except OverflowError as exc:
+            raise ValueError(f"时长超出可表示范围: {value!r}") from exc
     match = _DURATION_RE.match(str(value))
     if not match:
         raise ValueError(f"无法解析时长: {value!r}（示例: '500ms' / '5s' / '2m'）")
     number, unit = match.groups()
-    return timedelta(seconds=float(number) * _UNIT_SECONDS[unit or "s"])
+    seconds = float(number) * _UNIT_SECONDS[unit or "s"]
+    if not math.isfinite(seconds):
+        raise ValueError(f"时长必须是有限数值，收到 {value!r}")
+    try:
+        return timedelta(seconds=seconds)
+    except OverflowError as exc:
+        raise ValueError(f"时长超出可表示范围: {value!r}") from exc
 
 
 def _to_signed(word: int, bits: int) -> int:
@@ -120,6 +132,14 @@ class PointSpec(BaseModel):
             raise ValueError(f"{self.name}: scale 不能为 0")
         if not math.isfinite(self.scale) or not math.isfinite(self.offset):
             raise ValueError(f"{self.name}: scale / offset 必须是有限数值")
+        if self.kind.is_bit and (self.scale != 1.0 or self.offset != 0.0):
+            raise ValueError(
+                f"{self.name}: 位区点不支持 scale / offset（编码时会被忽略）"
+            )
+        if self.stale_after <= timedelta(0):
+            raise ValueError(
+                f"{self.name}: stale_after 必须大于 0，收到 {self.stale_after}"
+            )
         if self.address + self.register_count > 65536:
             raise ValueError(
                 f"{self.name}: 地址 {self.address} + {self.register_count} 个单元"
@@ -159,6 +179,11 @@ class PointSpec(BaseModel):
                 )
             if not self.kind.is_bit:
                 numeric = float(self.emergency_value)
+                if not math.isfinite(numeric):
+                    raise ValueError(
+                        f"{self.name}: emergency_value 必须是有限数值，"
+                        f"收到 {self.emergency_value!r}"
+                    )
                 if self.min_value is not None and numeric < self.min_value:
                     raise ValueError(
                         f"{self.name}: emergency_value({numeric}) 低于下限 {self.min_value}"
@@ -167,6 +192,15 @@ class PointSpec(BaseModel):
                     raise ValueError(
                         f"{self.name}: emergency_value({numeric}) 高于上限 {self.max_value}"
                     )
+                # 急停值必须能编码进目标寄存器：否则真正急停时该点才会
+                # 在 encode 阶段失败，等于没有安全目标值。
+                try:
+                    self._check_raw_representable(
+                        (numeric - self.offset) / self.scale,
+                        what=f"emergency_value({numeric})",
+                    )
+                except ProfileError as exc:
+                    raise ValueError(str(exc)) from None
         if not self.emergency_stop and self.emergency_value is not None:
             raise ValueError(
                 f"{self.name}: emergency_stop=false 时不应配置 emergency_value"
@@ -286,6 +320,10 @@ class PointSpec(BaseModel):
         `word_order=little` 时返回 `[低字, 高字]`；字内字节序不变。
         """
         if self.dtype is DataType.BOOL:
+            if not isinstance(value, bool):
+                raise ProfileError(
+                    f"{self.name}: 位区点只接受 bool 值，收到 {value!r}"
+                )
             return [1 if value else 0]
 
         if isinstance(value, bool):

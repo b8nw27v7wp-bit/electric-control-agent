@@ -61,7 +61,9 @@ def _parse_expected(raw: str, spec: PointSpec) -> PointValue:
         raise SystemExit(f"{spec.name}: 无法把 {raw!r} 解析为数值") from None
 
 
-def _values_equal(expected: PointValue, actual: PointValue) -> bool:
+def _values_equal(expected: PointValue | None, actual: PointValue | None) -> bool:
+    if expected is None or actual is None:
+        return False
     if isinstance(expected, bool) or isinstance(actual, bool):
         return bool(expected) == bool(actual)
     return math.isclose(float(expected), float(actual), rel_tol=1e-6, abs_tol=1e-9)

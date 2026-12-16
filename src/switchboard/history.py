@@ -25,6 +25,7 @@ import logging
 import math
 import re
 import sqlite3
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -76,7 +77,8 @@ CREATE INDEX IF NOT EXISTS idx_chat_sessions_updated
     ON chat_sessions(updated_at);
 
 CREATE TABLE IF NOT EXISTS telemetry_samples (
-    t_ms       INTEGER PRIMARY KEY,
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    t_ms       INTEGER NOT NULL,
     t_iso      TEXT NOT NULL,
     power_kw   REAL,
     voltage_v  REAL,
@@ -84,8 +86,6 @@ CREATE TABLE IF NOT EXISTS telemetry_samples (
     energy_kwh REAL NOT NULL,
     circuits   TEXT NOT NULL DEFAULT '{}'
 );
-
-CREATE INDEX IF NOT EXISTS idx_telemetry_t ON telemetry_samples(t_ms);
 
 CREATE TABLE IF NOT EXISTS telemetry_totals (
     id              INTEGER PRIMARY KEY CHECK (id = 1),
@@ -140,9 +140,16 @@ def _title(text: str) -> str:
 
 
 def _json_safe(value: Any) -> Any:
-    """把模型上下文转成严格 JSON 可编码的结构（NaN/Inf → null）。"""
+    """把模型上下文转成严格 JSON 可编码的结构（NaN/Inf → null）。
+
+    provider SDK 的 content block 可能是 pydantic 模型；转成 dict 再递归，
+    保证 transcript 可落库。仍不可编码的对象保持原样，由 `ChatStore.save`
+    统一捕获并转成 `HistoryError`。
+    """
     if isinstance(value, float):
         return value if math.isfinite(value) else None
+    if isinstance(value, BaseModel):
+        return _json_safe(value.model_dump(mode="json", exclude_none=True))
     if isinstance(value, dict):
         return {str(key): _json_safe(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -210,11 +217,21 @@ _FORBIDDEN_SQL: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"\bVACUUM\s+INTO\b", re.IGNORECASE),
         "不允许 VACUUM INTO：控制台不能写历史目录之外的文件",
     ),
-    (
-        re.compile(r"\bPRAGMA\s+(?:main\.)?WRITABLE_SCHEMA\b", re.IGNORECASE),
-        "不允许修改 writable_schema",
-    ),
 )
+
+#: SQLite 标识符 token：裸标识符或带引号/方括号/反引号/单引号的标识符。
+_IDENT = (
+    r'(?:"(?:[^"]|"")*"'
+    r"|\[[^\]]*\]"
+    r"|`(?:[^`]|``)*`"
+    r"|'(?:[^']|'')*'"
+    r"|[A-Za-z_][A-Za-z0-9_]*)"
+)
+_PRAGMA_HEAD_RE = re.compile(
+    rf"^\s*PRAGMA\s+(?:(?P<schema>{_IDENT})\s*\.\s*)?(?P<name>{_IDENT})(?P<rest>.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+_PRAGMA_WRITABLE_SCHEMA_REASON = "不允许修改 writable_schema"
 
 _READ_KEYWORDS = frozenset({"SELECT", "VALUES", "EXPLAIN"})
 
@@ -262,35 +279,127 @@ _VALUE_PRAGMAS = frozenset(
 )
 
 
-def _visible_sql(sql: str) -> str:
-    """去掉注释与字符串字面量，只留下会执行的关键字。
-
-    只用于语句分类与禁用词检查，不参与真正的执行——真正的执行交给 SQLite
-    自己的解析器，避免"自己写解析器再被绕过"。
-    """
+def _strip_comments(sql: str) -> str:
+    """去掉注释但保留引号内的原文（PRAGMA 头解析用）。"""
     out: list[str] = []
     index = 0
     quote: str | None = None
     while index < len(sql):
         char = sql[index]
         if quote is not None:
+            out.append(char)
             if char == quote:
-                if index + 1 < len(sql) and sql[index + 1] == quote:
+                if quote in {"'", '"', "`"} and index + 1 < len(sql) and sql[index + 1] == quote:
+                    out.append(sql[index + 1])
                     index += 2
                     continue
                 quote = None
             index += 1
             continue
-        if char in "'\"`":
+        if char in {"'", '"', "`"}:
             quote = char
+            out.append(char)
             index += 1
+            continue
+        if char == "[":
+            end = sql.find("]", index + 1)
+            stop = len(sql) if end == -1 else end + 1
+            out.append(sql[index:stop])
+            index = stop
             continue
         if char == "-" and sql.startswith("--", index):
             end = sql.find("\n", index)
+            out.append(" ")
             index = len(sql) if end == -1 else end + 1
             continue
         if char == "/" and sql.startswith("/*", index):
             end = sql.find("*/", index + 2)
+            out.append(" ")
+            index = len(sql) if end == -1 else end + 2
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
+def _unquote_identifier(token: str) -> str:
+    """去掉 SQLite 标识符的引号并还原转义；裸标识符原样返回。"""
+    token = token.strip()
+    if len(token) >= 2:
+        first, last = token[0], token[-1]
+        if first == '"' and last == '"':
+            return token[1:-1].replace('""', '"')
+        if first == "`" and last == "`":
+            return token[1:-1].replace("``", "`")
+        if first == "'" and last == "'":
+            return token[1:-1].replace("''", "'")
+        if first == "[" and last == "]":
+            return token[1:-1]
+    return token
+
+
+def _pragma_head(statement: str) -> tuple[str, str, str] | None:
+    """解析语句开头的 `PRAGMA [schema.]name`，返回 (schema, name, rest)。"""
+    cleaned = _strip_comments(statement).strip()
+    match = _PRAGMA_HEAD_RE.match(cleaned)
+    if match is None:
+        return None
+    schema = _unquote_identifier(match.group("schema") or "")
+    name = _unquote_identifier(match.group("name"))
+    return schema, name, match.group("rest") or ""
+
+
+def _visible_sql(sql: str) -> str:
+    """去掉注释、字符串字面量与带引号标识符，只留下会执行的关键字。
+
+    只用于语句分类与禁用词检查，不参与真正的执行——真正的执行交给 SQLite
+    自己的解析器，避免"自己写解析器再被绕过"。
+
+    单引号是字符串字面量（内容不可执行），双引号/反引号/方括号是标识符；
+    两类都整体剔除并替换成空格，避免相邻 token 被拼成禁用词。
+    """
+    out: list[str] = []
+    index = 0
+    while index < len(sql):
+        char = sql[index]
+        if char == "'":
+            index += 1
+            while index < len(sql):
+                if sql[index] == "'":
+                    if index + 1 < len(sql) and sql[index + 1] == "'":
+                        index += 2
+                        continue
+                    index += 1
+                    break
+                index += 1
+            out.append(" ")
+            continue
+        if char in {'"', "`"}:
+            delim = char
+            index += 1
+            while index < len(sql):
+                if sql[index] == delim:
+                    if index + 1 < len(sql) and sql[index + 1] == delim:
+                        index += 2
+                        continue
+                    index += 1
+                    break
+                index += 1
+            out.append(" ")
+            continue
+        if char == "[":
+            end = sql.find("]", index + 1)
+            index = len(sql) if end == -1 else end + 1
+            out.append(" ")
+            continue
+        if char == "-" and sql.startswith("--", index):
+            end = sql.find("\n", index)
+            out.append(" ")
+            index = len(sql) if end == -1 else end + 1
+            continue
+        if char == "/" and sql.startswith("/*", index):
+            end = sql.find("*/", index + 2)
+            out.append(" ")
             index = len(sql) if end == -1 else end + 2
             continue
         out.append(char)
@@ -333,6 +442,12 @@ def forbidden_reason(sql: str) -> str | None:
     for pattern, reason in _FORBIDDEN_SQL:
         if pattern.search(visible):
             return reason
+    # PRAGMA 的名字允许任意引号写法与任意 schema 前缀（temp./main./"temp". 等），
+    # 必须在原始 token 上按语句头解析，不能依赖剥离引号后的文本。
+    for statement in split_sql(sql):
+        head = _pragma_head(statement)
+        if head is not None and head[1].lower() == "writable_schema":
+            return _PRAGMA_WRITABLE_SCHEMA_REASON
     return None
 
 
@@ -346,20 +461,19 @@ def classify_sql(sql: str) -> Literal["read", "write"]:
         if keyword in _READ_KEYWORDS:
             continue
         if keyword == "PRAGMA":
-            visible = _visible_sql(statement)
-            if "=" in visible:
+            head = _pragma_head(statement)
+            if head is None:
                 return "write"
-            match = re.match(
-                r"\s*PRAGMA\s+(?:[A-Za-z_][\w]*\.)?([A-Za-z_]+)\s*(\(?)",
-                visible,
-                re.IGNORECASE,
-            )
-            name = match.group(1).lower() if match else ""
-            has_argument = bool(match and match.group(2))
+            _schema, name, rest = head
+            # 赋值写法（=）一律按写处理；带括号参数只有信息类 PRAGMA 是只读。
+            if "=" in _visible_sql(rest):
+                return "write"
+            has_argument = rest.lstrip().startswith("(")
+            lowered = name.lower()
             # 信息类 PRAGMA 带括号只读；设置类 PRAGMA 只允许无参数查询。
-            if name in _INFO_PRAGMAS:
+            if lowered in _INFO_PRAGMAS:
                 continue
-            if name in _VALUE_PRAGMAS and not has_argument:
+            if lowered in _VALUE_PRAGMAS and not has_argument:
                 continue
             return "write"
         return "write"
@@ -390,10 +504,51 @@ class HistoryDatabase:
         try:
             with self.connect() as conn:
                 conn.executescript(_SCHEMA)
+                self._migrate_telemetry_samples(conn)
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_telemetry_t"
+                    " ON telemetry_samples(t_ms, id)"
+                )
                 conn.execute("PRAGMA journal_mode = WAL")
                 conn.execute("PRAGMA synchronous = NORMAL")
         except sqlite3.Error as exc:
             raise HistoryError(f"历史数据库初始化失败: {exc}") from exc
+
+    @staticmethod
+    def _migrate_telemetry_samples(conn: sqlite3.Connection) -> None:
+        """旧库的 `telemetry_samples` 以 `t_ms` 为主键，同毫秒采样会互相覆盖。
+
+        迁移为自增 `id` 主键、`t_ms` 普通索引列；保留已有数据。
+        """
+        columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(telemetry_samples)")
+        }
+        if "id" in columns:
+            return
+        conn.executescript(
+            """
+            ALTER TABLE telemetry_samples RENAME TO telemetry_samples_old;
+
+            CREATE TABLE telemetry_samples (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                t_ms       INTEGER NOT NULL,
+                t_iso      TEXT NOT NULL,
+                power_kw   REAL,
+                voltage_v  REAL,
+                current_a  REAL,
+                energy_kwh REAL NOT NULL,
+                circuits   TEXT NOT NULL DEFAULT '{}'
+            );
+
+            INSERT INTO telemetry_samples
+                (t_ms, t_iso, power_kw, voltage_v, current_a, energy_kwh, circuits)
+            SELECT t_ms, t_iso, power_kw, voltage_v, current_a, energy_kwh, circuits
+            FROM telemetry_samples_old ORDER BY t_ms;
+
+            DROP TABLE telemetry_samples_old;
+            CREATE INDEX IF NOT EXISTS idx_telemetry_t ON telemetry_samples(t_ms, id);
+            """
+        )
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -586,9 +741,13 @@ class ChatStore:
         if len(record.messages) > _MAX_DISPLAY_MESSAGES:
             record.messages = record.messages[-_MAX_DISPLAY_MESSAGES:]
         transcript_items = [item for item in record.transcript if isinstance(item, dict)]
-        transcript = json.dumps(
-            _json_safe(transcript_items), ensure_ascii=False, separators=(",", ":")
-        )
+        try:
+            transcript = json.dumps(
+                _json_safe(transcript_items), ensure_ascii=False, separators=(",", ":"),
+                allow_nan=False,
+            )
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise HistoryError(f"对话记录 transcript 无法序列化：{exc}") from exc
         with self.db.connect() as conn:
             conn.execute(
                 "INSERT INTO chat_sessions"
@@ -681,18 +840,25 @@ class ChatStore:
         except HistoryError as exc:
             logger.warning("对话记录列表读取失败：%s", exc)
             return []
-        return [
-            ChatSessionSummary(
-                session_id=row["session_id"],
-                title=row["title"],
-                created_at=_parse_iso(row["created_at"]),
-                updated_at=_parse_iso(row["updated_at"]),
-                provider=row["provider"],
-                model=row["model"],
-                message_count=row["message_count"],
-            )
-            for row in rows
-        ]
+        sessions: list[ChatSessionSummary] = []
+        for row in rows:
+            try:
+                sessions.append(
+                    ChatSessionSummary(
+                        session_id=row["session_id"],
+                        title=row["title"],
+                        created_at=_parse_iso(row["created_at"]),
+                        updated_at=_parse_iso(row["updated_at"]),
+                        provider=row["provider"],
+                        model=row["model"],
+                        message_count=row["message_count"],
+                    )
+                )
+            except (TypeError, ValueError) as exc:
+                logger.warning(
+                    "对话记录 %s 时间戳损坏，已跳过：%s", row["session_id"], exc
+                )
+        return sessions
 
     def append_turn(
         self,
@@ -877,6 +1043,9 @@ class TelemetryStore:
         self.retention_days = max(retention_days, 1)
         #: 断档判定：错过多轮采样就不再补算。
         self.max_gap_s = max(self.interval_s * 4, 30.0)
+        #: 串行化采样写入，避免并发调用重复积分/互相覆盖累计量。
+        self._record_lock = threading.Lock()
+        self._last_prune = utcnow()
         self._totals = self._load_totals()
         self._prune_samples()
 
@@ -912,7 +1081,8 @@ class TelemetryStore:
             with self.db.connect() as conn:
                 rows = conn.execute(
                     "SELECT * FROM (SELECT * FROM telemetry_samples"
-                    f"{where} ORDER BY t_ms DESC LIMIT ?) ORDER BY t_ms ASC",
+                    f"{where} ORDER BY t_ms DESC, id DESC LIMIT ?)"
+                    " ORDER BY t_ms ASC, id ASC",
                     params,
                 ).fetchall()
         except HistoryError as exc:
@@ -1018,70 +1188,85 @@ class TelemetryStore:
         *,
         now: datetime | None = None,
     ) -> TelemetrySample:
-        """从影子状态取一次快照并落盘。返回本次样本（含累计电量）。"""
+        """从影子状态取一次快照并落盘。返回本次样本（含累计电量）。
+
+        累计量先在副本上推进，与样本在同一事务里提交成功后才替换内存状态：
+        落盘失败时内存累计量保持不变，不会领先数据库。
+        """
         now = now or utcnow()
-        circuits: dict[str, float] = {}
-        voltage: float | None = None
-        current: float | None = None
-        for device in registry.all():
-            for spec in device.profile.points.values():
-                item = _good_numeric(
-                    shadow, device.id, spec.name, spec.stale_after, now=now
-                )
-                if item is None:
-                    continue
-                value, unit = item
-                if unit == "kW":
-                    circuits[f"{device.id}.{spec.name}"] = value
-                elif unit == "V" and voltage is None:
-                    voltage = value
-                elif unit == "A" and current is None:
-                    current = value
+        with self._record_lock:
+            circuits: dict[str, float] = {}
+            voltage: float | None = None
+            current: float | None = None
+            for device in registry.all():
+                for spec in device.profile.points.values():
+                    item = _good_numeric(
+                        shadow, device.id, spec.name, spec.stale_after, now=now
+                    )
+                    if item is None:
+                        continue
+                    value, unit = item
+                    if unit == "kW":
+                        circuits[f"{device.id}.{spec.name}"] = value
+                    elif unit == "V" and voltage is None:
+                        voltage = value
+                    elif unit == "A" and current is None:
+                        current = value
 
-        power = _preferred(circuits, "power_total")
-        if power is None and circuits:
-            power = next(iter(circuits.values()))
+            power = _preferred(circuits, "power_total")
+            if power is None and circuits:
+                power = next(iter(circuits.values()))
 
-        totals = self._totals
-        seconds = (
-            (now - totals.last_t).total_seconds() if totals.last_t is not None else 0.0
-        )
-        totals.energy_kwh += _integrate(
-            totals.last_power_kw, power, seconds, self.max_gap_s
-        )
-        if power is not None and (totals.peak_kw is None or power > totals.peak_kw):
-            totals.peak_kw = power
-            totals.peak_at = now
-        for key, value in circuits.items():
-            circuit = totals.circuits.setdefault(key, CircuitTotals())
-            circuit.energy_kwh += _integrate(
-                circuit.last_kw, value, seconds, self.max_gap_s
+            totals = self._totals.model_copy(deep=True)
+            seconds = (
+                (now - totals.last_t).total_seconds()
+                if totals.last_t is not None
+                else 0.0
             )
-            circuit.last_kw = value
-            if circuit.peak_kw is None or value > circuit.peak_kw:
-                circuit.peak_kw = value
-                circuit.peak_at = now
-        totals.last_power_kw = power
-        totals.last_voltage_v = voltage if voltage is not None else totals.last_voltage_v
-        totals.last_current_a = current if current is not None else totals.last_current_a
-        totals.last_t = now
+            totals.energy_kwh += _integrate(
+                totals.last_power_kw, power, seconds, self.max_gap_s
+            )
+            if power is not None and (
+                totals.peak_kw is None or power > totals.peak_kw
+            ):
+                totals.peak_kw = power
+                totals.peak_at = now
+            for key, value in circuits.items():
+                circuit = totals.circuits.setdefault(key, CircuitTotals())
+                circuit.energy_kwh += _integrate(
+                    circuit.last_kw, value, seconds, self.max_gap_s
+                )
+                circuit.last_kw = value
+                if circuit.peak_kw is None or value > circuit.peak_kw:
+                    circuit.peak_kw = value
+                    circuit.peak_at = now
+            totals.last_power_kw = power
+            totals.last_voltage_v = (
+                voltage if voltage is not None else totals.last_voltage_v
+            )
+            totals.last_current_a = (
+                current if current is not None else totals.last_current_a
+            )
+            totals.last_t = now
 
-        sample = TelemetrySample(
-            t=now,
-            power_kw=power,
-            voltage_v=voltage,
-            current_a=current,
-            energy_kwh=totals.energy_kwh,
-            circuits=circuits,
-        )
-        with self.db.connect() as conn:
-            self._insert(conn, sample)
-            self._write_totals(conn)
-        return sample
+            sample = TelemetrySample(
+                t=now,
+                power_kw=power,
+                voltage_v=voltage,
+                current_a=current,
+                energy_kwh=totals.energy_kwh,
+                circuits=circuits,
+            )
+            with self.db.connect() as conn:
+                self._insert(conn, sample)
+                self._write_totals(conn, totals)
+            self._totals = totals
+            self._maybe_prune(now)
+            return sample
 
     def _insert(self, conn: sqlite3.Connection, sample: TelemetrySample) -> None:
         conn.execute(
-            "INSERT OR REPLACE INTO telemetry_samples"
+            "INSERT INTO telemetry_samples"
             " (t_ms, t_iso, power_kw, voltage_v, current_a, energy_kwh, circuits)"
             " VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
@@ -1095,6 +1280,7 @@ class TelemetryStore:
                     _json_safe(sample.circuits),
                     ensure_ascii=False,
                     separators=(",", ":"),
+                    allow_nan=False,
                 ),
             ),
         )
@@ -1121,19 +1307,34 @@ class TelemetryStore:
                     circuits[str(key)] = CircuitTotals.model_validate(value)
                 except (TypeError, ValueError):
                     continue
-        return TelemetryTotals(
-            energy_kwh=float(row["energy_kwh"] or 0.0),
-            peak_kw=row["peak_kw"],
-            peak_at=_parse_iso(row["peak_at"]) if row["peak_at"] else None,
-            last_power_kw=row["last_power_kw"],
-            last_voltage_v=row["last_voltage_v"],
-            last_current_a=row["last_current_a"],
-            last_t=_parse_iso(row["last_t"]) if row["last_t"] else None,
-            circuits=circuits,
-        )
+        try:
+            energy = float(row["energy_kwh"] or 0.0)
+            if not math.isfinite(energy):
+                raise ValueError("energy_kwh 不是有限数")
+            peak_kw = row["peak_kw"]
+            if peak_kw is not None and not math.isfinite(float(peak_kw)):
+                raise ValueError("peak_kw 不是有限数")
+            for label in ("last_power_kw", "last_voltage_v", "last_current_a"):
+                if row[label] is not None and not math.isfinite(float(row[label])):
+                    raise ValueError(f"{label} 不是有限数")
+            return TelemetryTotals(
+                energy_kwh=energy,
+                peak_kw=peak_kw,
+                peak_at=_parse_iso(row["peak_at"]) if row["peak_at"] else None,
+                last_power_kw=row["last_power_kw"],
+                last_voltage_v=row["last_voltage_v"],
+                last_current_a=row["last_current_a"],
+                last_t=_parse_iso(row["last_t"]) if row["last_t"] else None,
+                circuits=circuits,
+            )
+        except (TypeError, ValueError, OverflowError) as exc:
+            logger.warning("累计用电行损坏，从零开始：%s", exc)
+            return TelemetryTotals()
 
-    def _write_totals(self, conn: sqlite3.Connection) -> None:
-        totals = self._totals
+    def _write_totals(
+        self, conn: sqlite3.Connection, totals: TelemetryTotals | None = None
+    ) -> None:
+        totals = totals if totals is not None else self._totals
         conn.execute(
             "UPDATE telemetry_totals SET energy_kwh = ?, peak_kw = ?, peak_at = ?,"
             " last_power_kw = ?, last_voltage_v = ?, last_current_a = ?, last_t = ?,"
@@ -1155,14 +1356,23 @@ class TelemetryStore:
                     ),
                     ensure_ascii=False,
                     separators=(",", ":"),
+                    allow_nan=False,
                 ),
             ),
         )
 
-    def _prune_samples(self) -> None:
+    def _maybe_prune(self, now: datetime) -> None:
+        """周期性清理过期采样（默认每 6 小时一次），避免长期运行服务无界增长。"""
+        if now - self._last_prune < timedelta(hours=6):
+            return
+        self._last_prune = now
+        self._prune_samples(now=now)
+
+    def _prune_samples(self, *, now: datetime | None = None) -> None:
+        reference = (now or utcnow()).astimezone(UTC)
         cutoff_ms = int(
             (
-                datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+                reference.replace(hour=0, minute=0, second=0, microsecond=0)
                 - timedelta(days=self.retention_days)
             ).timestamp()
             * 1000

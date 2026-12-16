@@ -19,7 +19,11 @@ from collections.abc import Callable, Iterable
 from contextlib import suppress
 from typing import TYPE_CHECKING
 
-from switchboard.errors import ProtocolError
+from switchboard.errors import (
+    ProtocolError,
+    TransportTimeout,
+    TransportUnavailable,
+)
 from switchboard.models import Quality
 
 if TYPE_CHECKING:
@@ -116,7 +120,12 @@ class StatePoller:
 
     async def _run(self) -> None:
         while not self._stopping.is_set():
-            await self._tick()
+            try:
+                await self._tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - 单轮异常不能打死后台刷新
+                logger.exception("状态刷新周期异常，保留轮询继续运行")
             with suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._stopping.wait(), timeout=self._interval)
 
@@ -155,17 +164,28 @@ class StatePoller:
                 last_error = exc
                 point_errors[key] = point_errors.get(key, 0) + 1
                 continue
-            except Exception as exc:  # noqa: BLE001 - 单点配置错误不能打死轮询
+            except (TransportUnavailable, TransportTimeout) as exc:
+                # 链路级故障（掉线/超时）才触发整台设备退避。
                 errored += 1
                 last_error = exc
                 device_errors[device_id] = device_errors.get(device_id, 0) + 1
                 continue
+            except Exception as exc:  # noqa: BLE001 - 单点配置错误不能打死轮询
+                # 非链路异常（配置/解码/未知异常）只隔离该点，
+                # 不能连带同设备健康点一起被退避跳过。
+                errored += 1
+                last_error = exc
+                point_errors[key] = point_errors.get(key, 0) + 1
+                continue
             if reading.quality is Quality.ERROR:
                 errored += 1
-                if reading.error == ProtocolError.__name__:
-                    point_errors[key] = point_errors.get(key, 0) + 1
-                else:
+                if reading.error in {
+                    TransportUnavailable.__name__,
+                    TransportTimeout.__name__,
+                }:
                     device_errors[device_id] = device_errors.get(device_id, 0) + 1
+                else:
+                    point_errors[key] = point_errors.get(key, 0) + 1
                 continue
             point_seen[key] = True
 

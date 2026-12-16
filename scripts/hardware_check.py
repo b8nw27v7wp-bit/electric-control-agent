@@ -20,6 +20,13 @@
     .venv/Scripts/python scripts/hardware_check.py --config config \
         --write fresh_air_plant.fresh_air_valve_setpoint=50 --estop
 
+    # 命中确认规则的写入：首次返回 confirm_pending，核对后用 --confirm-token 重放
+    .venv/Scripts/python scripts/hardware_check.py --config config \
+        --write fresh_air_plant.fresh_air_valve_setpoint=50 --risk high
+    .venv/Scripts/python scripts/hardware_check.py --config config \
+        --write fresh_air_plant.fresh_air_valve_setpoint=50 --risk high \
+        --confirm-token <token>
+
     # 机器可读报告
     .venv/Scripts/python scripts/hardware_check.py --config config --json
 
@@ -44,6 +51,7 @@ from switchboard.models import (
     PointReading,
     PointValue,
     Quality,
+    ReceiptStatus,
     RiskLevel,
     utcnow,
 )
@@ -88,15 +96,22 @@ def _parse_raw_words(text: str) -> list[int]:
         if not token:
             continue
         try:
-            words.append(int(token, 0) & 0xFFFF)
+            word = int(token, 0)
         except ValueError:
             raise SystemExit(f"--expect-raw 的 {token!r} 不是合法整数（支持 0x1234）") from None
+        if not 0 <= word <= 0xFFFF:
+            raise SystemExit(
+                f"--expect-raw 的 {token!r} 超出 16 位无符号原始字范围（0..0xFFFF）"
+            )
+        words.append(word)
     if not words:
         raise SystemExit("--expect-raw 至少需要一个字")
     return words
 
 
-def _values_equal(expected: PointValue, actual: PointValue) -> bool:
+def _values_equal(expected: PointValue | None, actual: PointValue | None) -> bool:
+    if expected is None or actual is None:
+        return False
     if isinstance(expected, bool) or isinstance(actual, bool):
         return bool(expected) == bool(actual)
     return math.isclose(float(expected), float(actual), rel_tol=1e-6, abs_tol=1e-9)
@@ -192,27 +207,44 @@ async def _run_checks(runtime: Runtime, args: argparse.Namespace) -> int:
         )
 
     # --- 写入（可选）：一律走 gateway，写后回读 ------------------------- #
-    for assignment in args.write:
-        device_id, point, value_text = _parse_assignment(assignment, "--write")
-        spec = runtime.registry.get(device_id).spec(point)
-        value = _parse_scalar(value_text, spec)
-        receipt = await runtime.gateway.write(
-            DeviceCommand(
+    # 前置检查（连接/读点/原始字/工程值）任一失败即停止写入：现场验收不能
+    # 在读数不可信时继续对设备动手。急停仍可按显式参数执行。
+    if args.write and any(not item["ok"] for item in checks):
+        check(
+            "写入前置检查",
+            False,
+            "连接/读点/期望值核对存在失败，已跳过全部 --write",
+        )
+    else:
+        for assignment in args.write:
+            device_id, point, value_text = _parse_assignment(assignment, "--write")
+            spec = runtime.registry.get(device_id).spec(point)
+            value = _parse_scalar(value_text, spec)
+            command = DeviceCommand(
                 device_id=device_id,
                 point=point,
                 value=value,
                 actor="hardware_check",
                 reason="hardware_check 现场验收写入",
-            ),
-            risk=RiskLevel[args.risk.upper()],
-        )
-        writes.append(receipt.model_dump(mode="json"))
-        check(
-            f"写入 {device_id}.{point}",
-            receipt.ok and receipt.verified is True,
-            f"status={receipt.status.value} verified={receipt.verified} "
-            f"detail={receipt.detail or '-'} warning={receipt.warning or '-'}",
-        )
+            )
+            if args.confirm_token:
+                receipt = await runtime.gateway.confirm(command, args.confirm_token)
+            else:
+                receipt = await runtime.gateway.write(
+                    command, risk=RiskLevel[args.risk.upper()]
+                )
+            writes.append(receipt.model_dump(mode="json"))
+            detail = (
+                f"status={receipt.status.value} verified={receipt.verified} "
+                f"detail={receipt.detail or '-'} warning={receipt.warning or '-'}"
+            )
+            if receipt.status is ReceiptStatus.CONFIRM_PENDING:
+                detail += "；写入未执行：需人工确认后带 --confirm-token 重跑"
+            check(
+                f"写入 {device_id}.{point}",
+                receipt.ok and receipt.verified is True,
+                detail,
+            )
 
     # --- 急停（可选）：确定性路径，不经过策略确认 ----------------------- #
     if args.estop:
@@ -330,6 +362,12 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=["low", "medium", "high"],
         default="low",
         help="--write 的风险等级，影响确认规则（默认 low）",
+    )
+    parser.add_argument(
+        "--confirm-token",
+        default=None,
+        metavar="TOKEN",
+        help="重放上一次 confirm_pending 写入的确认 token（跨进程需共享确认密钥）",
     )
     parser.add_argument(
         "--estop", action="store_true", help="写完后执行急停（显式给出才会断输出）"

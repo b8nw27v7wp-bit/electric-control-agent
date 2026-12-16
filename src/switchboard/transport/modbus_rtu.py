@@ -92,8 +92,12 @@ class SerialBusPool:
         bus.refs -= 1
         if bus.refs > 0:
             return
-        self._buses.pop(bus.key, None)
-        self._port_key.pop(bus.port, None)
+        # 只移除自己这一条登记：close_all()/reset 之后同 key 可能已有新 bus，
+        # 释放陈旧 bus 不能把新 bus 的 _buses/_port_key 一起删掉。
+        if self._buses.get(bus.key) is bus:
+            del self._buses[bus.key]
+            if self._port_key.get(bus.port) == bus.key:
+                self._port_key.pop(bus.port, None)
         bus.disconnect()
 
     def close_all(self) -> None:

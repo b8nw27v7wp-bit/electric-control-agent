@@ -8,6 +8,9 @@
 - 心跳由 `stream()` 在空闲超时时产出 `None`，由端点翻译成 SSE 注释行；
 - `close()` 移除监听器、唤醒等待中的流并让它们退出，服务关闭时不能留下
   pending task（也不能等满一个心跳）。
+- 订阅在 `stream()` 调用时同步注册（保证"先订阅再取快照"无缝），但即使
+  调用方从未开始迭代就断开/丢弃，也必须在 `aclose()` 或对象回收时注销，
+  不能泄漏队列。
 """
 
 from __future__ import annotations
@@ -23,6 +26,49 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_QUEUE_MAX = 256
 _DEFAULT_HEARTBEAT_S = 15.0
+
+
+class _Subscription(AsyncIterator[ChangeEvent | None]):
+    """一次 SSE 订阅：持有队列，并在关闭/回收时从广播器注销。"""
+
+    def __init__(
+        self,
+        broadcaster: ShadowBroadcaster,
+        queue: asyncio.Queue[ChangeEvent | None],
+    ) -> None:
+        self._broadcaster = broadcaster
+        self._queue = queue
+        self._unsubscribed = False
+
+    def __aiter__(self) -> _Subscription:
+        return self
+
+    async def __anext__(self) -> ChangeEvent | None:
+        while not self._broadcaster.closed:
+            try:
+                event = await asyncio.wait_for(
+                    self._queue.get(), timeout=self._broadcaster._heartbeat_s
+                )
+            except TimeoutError:
+                return None
+            if self._broadcaster.closed:
+                break
+            return event
+        self._unsubscribe()
+        raise StopAsyncIteration
+
+    async def aclose(self) -> None:
+        self._unsubscribe()
+
+    def _unsubscribe(self) -> None:
+        if self._unsubscribed:
+            return
+        self._unsubscribed = True
+        self._broadcaster._unregister(self._queue)
+
+    def __del__(self) -> None:
+        with suppress(Exception):
+            self._unsubscribe()
 
 
 class ShadowBroadcaster:
@@ -77,6 +123,9 @@ class ShadowBroadcaster:
         with suppress(asyncio.QueueFull):
             queue.put_nowait(event)
 
+    def _unregister(self, queue: asyncio.Queue[ChangeEvent | None]) -> None:
+        self._queues.discard(queue)
+
     def stream(self) -> AsyncIterator[ChangeEvent | None]:
         """订阅变更。产出 `ChangeEvent`；空闲时产出 `None` 作为心跳。
 
@@ -84,32 +133,14 @@ class ShadowBroadcaster:
         同步代码里先订阅、再取快照，两者之间没有 await，事件循环不会插进
         来，因此快照之后不可能漏掉变更（也不会先拿到早于快照的旧事件）。
 
-        调用方必须在断开时退出迭代（取消/`aclose()` 均可），`finally`
-        会移除订阅队列。
+        调用方断开时应 `aclose()`（或让返回对象被回收）；`__del__`/关闭都会
+        同步注销队列，即使迭代器从未开始迭代也不会泄漏订阅。
         """
         queue: asyncio.Queue[ChangeEvent | None] = asyncio.Queue(
             maxsize=self._queue_max
         )
         self._queues.add(queue)
-        return self._consume(queue)
-
-    async def _consume(
-        self, queue: asyncio.Queue[ChangeEvent | None]
-    ) -> AsyncIterator[ChangeEvent | None]:
-        try:
-            while not self._closed:
-                try:
-                    event = await asyncio.wait_for(
-                        queue.get(), timeout=self._heartbeat_s
-                    )
-                except TimeoutError:
-                    yield None
-                else:
-                    if self._closed:
-                        break
-                    yield event
-        finally:
-            self._queues.discard(queue)
+        return _Subscription(self, queue)
 
     def close(self) -> None:
         """停止分发、移除监听器并唤醒等待中的流。可重复调用。"""

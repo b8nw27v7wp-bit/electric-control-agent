@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { formatNumber } from '../charts'
-import { isRoomDevice } from '../rooms'
 import type {
   Device,
   DevicePoint,
@@ -73,10 +72,8 @@ function domainFor(point: DevicePoint, values: number[]): [number, number] | nul
 
 const heatRows = computed<HeatRow[]>(() => {
   const rows: HeatRow[] = []
-  // 热力图保持原有演示回路（继电器板/电表）；医院机房只在设备状态模块展示
-  const rooms = props.devices.filter((device) => isRoomDevice(device.id))
-  const source = rooms.length === props.devices.length ? props.devices : props.devices.filter((d) => !isRoomDevice(d.id))
-  for (const device of source) {
+  // 热力图覆盖全部实时设备（包含医院 8 个机房），混合设备场景下也不丢机房点位。
+  for (const device of props.devices) {
     device.points.forEach((point, index) => {
       const key = `${device.id}.${point.name}`
       const isBool =

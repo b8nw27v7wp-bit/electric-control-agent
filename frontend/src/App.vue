@@ -33,6 +33,7 @@ const {
   connectionText,
   connectionState,
   toast,
+  chatBusy,
   selectProvider,
   reloadModels,
   refreshState,
@@ -102,6 +103,7 @@ onBeforeUnmount(stop)
         :model-label="modelLabel"
         :history="historySessions"
         :session-id="sessionId"
+        :busy="chatBusy"
         @send="sendChat"
         @new-session="newSession"
         @run-scene="runScene"

@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from switchboard.history import HistoryCatalog
+from switchboard.history import HistoryCatalog, HistoryError
 from switchboard.models import RiskLevel, SkillResult
 from switchboard.skills.base import Skill, SkillContext
 
@@ -208,7 +208,10 @@ class UpdateHistorySkill(Skill[UpdateHistoryArgs]):
         if args.action == "rename_session":
             if not args.title.strip():
                 return SkillResult.failure("rename_session 需要提供非空 title。")
-            updated = store.rename_session(session_id, args.title, actor=ctx.actor)
+            try:
+                updated = store.rename_session(session_id, args.title, actor=ctx.actor)
+            except HistoryError as exc:
+                return SkillResult.failure(str(exc))
             if updated is None:
                 return SkillResult.failure(f"没有找到会话 {session_id!r}。")
             return SkillResult.success(
@@ -226,7 +229,10 @@ class UpdateHistorySkill(Skill[UpdateHistoryArgs]):
                 f"删除会话 {session_id!r} 不可恢复。"
                 "请先向用户确认，得到明确同意后再用 confirm=true 重试；不要自行确认。"
             )
-        deleted = store.delete_session(session_id, actor=ctx.actor)
+        try:
+            deleted = store.delete_session(session_id, actor=ctx.actor)
+        except HistoryError as exc:
+            return SkillResult.failure(str(exc))
         if not deleted:
             return SkillResult.failure(f"没有找到会话 {session_id!r}。")
         return SkillResult.success(

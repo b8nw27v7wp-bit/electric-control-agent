@@ -16,7 +16,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
+import threading
 from collections import deque
 from collections.abc import Iterator, Mapping
 from contextlib import suppress
@@ -37,6 +39,17 @@ from switchboard.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _finite_json(value: Any) -> Any:
+    """递归把非有限浮点（NaN/Inf）换成 None，保证 JSONL 语法合法。"""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {str(key): _finite_json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite_json(item) for item in value]
+    return value
 
 #: 队列满了就标记降级，而不是无限占内存。
 _QUEUE_MAX = 10_000
@@ -90,8 +103,14 @@ class AuditRecord(BaseModel):
     )
 
     def to_jsonl(self) -> str:
+        payload = _finite_json(self.model_dump(mode="json"))
+        # allow_nan=False：任何漏网的非有限值都必须在这里失败，
+        # 绝不能写出带 NaN/Infinity 字面量的非法 JSON。
         return json.dumps(
-            self.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")
+            payload,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
         )
 
     @classmethod
@@ -273,6 +292,13 @@ class JsonlSink:
         self._size = 0
         self._degraded = False
         self._last_error = ""
+        #: 已从队列取出、正在退避重试的记录。停机时由 `_flush_pending`
+        #: 补写；写成功后由 `_append` 在锁内清空，避免取消竞态下重复写。
+        self._inflight: AuditRecord | None = None
+        #: 串行化工作线程里的文件操作：`_drain` 取消 writer 后，被取消的
+        #: `to_thread(_append)` 仍可能跑完，`_flush_pending` 必须等它释放锁
+        #: 再检查 `_inflight`，否则同一 handle 会被并发写。
+        self._io_lock = threading.RLock()
 
     @property
     def degraded(self) -> bool:
@@ -329,30 +355,39 @@ class JsonlSink:
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
-            # writer 被取消后队列里还剩的记录：同步补写一次，不留下"进程退出
-            # 前最后几条审计静默消失"的窗口。
-            await asyncio.to_thread(self._flush_pending)
+        # 无论 writer 是正常退出（退避中看到停机信号返回）还是被取消，
+        # 都要把队列与在途记录补写一次：不留下"进程退出前最后几条审计
+        # 静默消失"的窗口。
+        await asyncio.to_thread(self._flush_pending)
 
     def _flush_pending(self) -> None:
-        """把队列里剩下的记录直接写掉（stop 超时后的兜底；不重试）。"""
-        if self._handle is None:
-            try:
-                self._open()
-            except OSError as exc:
-                self._mark_degraded(f"停止时无法打开审计文件: {exc}")
-                return
-        while True:
-            try:
-                record = self._queue.get_nowait()
-            except asyncio.QueueEmpty:
-                return
-            if record is None:
-                continue
-            try:
-                self._append(record)
-            except OSError as exc:
-                self._mark_degraded(f"停止时补写审计记录失败: {exc}")
-                return
+        """把在途记录与队列里剩下的记录直接写掉（停机兜底；不重试）。"""
+        with self._io_lock:
+            if self._handle is None:
+                try:
+                    self._open()
+                except OSError as exc:
+                    self._mark_degraded(f"停止时无法打开审计文件: {exc}")
+                    return
+            inflight = self._inflight
+            if inflight is not None:
+                try:
+                    self._append(inflight)
+                except OSError as exc:
+                    self._mark_degraded(f"停止时补写审计记录失败: {exc}")
+                    return
+            while True:
+                try:
+                    record = self._queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    return
+                if record is None:
+                    continue
+                try:
+                    self._append(record)
+                except OSError as exc:
+                    self._mark_degraded(f"停止时补写审计记录失败: {exc}")
+                    return
 
     # -- 写入 -------------------------------------------------------------- #
 
@@ -379,14 +414,25 @@ class JsonlSink:
         否则审计停止落盘，直到队列满才暴露。捕获后标记降级并继续消费。
         """
         while True:
+            if self._stopping.is_set():
+                # 停机信号已置位：不再从队列取新记录，留在队列里的由
+                # `_drain` 的 `_flush_pending` 统一补写，避免多条退避记录
+                # 互相覆盖 `_inflight`。
+                return
+            record: AuditRecord | None = None
             try:
                 record = await self._queue.get()
                 if record is None:
                     return
+                self._inflight = record
                 await self._write_with_retry(record)
+                # 成功路径由 `_append` 清空 `_inflight`；退避中看到停机信号
+                # 返回时保留它，交给 `_drain` 的 `_flush_pending` 补写。
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - writer 不能因为单条记录退出
+                if record is not None and self._inflight is record:
+                    self._inflight = None
                 self._mark_degraded(f"审计 writer 异常: {type(exc).__name__}: {exc}")
                 logger.exception("审计 writer 处理记录时异常，已跳过该条")
 
@@ -394,15 +440,21 @@ class JsonlSink:
         """写一条；失败时按退避重开文件并补写，恢复后清除降级标记。
 
         只在 writer 协程里执行，因此阻塞写仍然留在 `asyncio.to_thread` 里。
+        若退避期间收到停机信号，记录保留在 `_inflight`，由 `_drain` 的
+        `_flush_pending` 补写，不能静默丢弃。
         """
         while True:
             try:
                 await asyncio.to_thread(self._append, record)
             except OSError as exc:
                 self._mark_degraded(f"写审计文件失败: {exc}")
-                await asyncio.sleep(self._delay)
-                if self._stopping.is_set():
+                try:
+                    # 等待停机信号或退避结束，谁先到算谁：停机时立刻把
+                    # 在途记录留给 _drain 补写，不白等完整退避。
+                    await asyncio.wait_for(self._stopping.wait(), timeout=self._delay)
                     return
+                except TimeoutError:
+                    pass
                 self._delay = min(self._delay * 2, _RETRY_MAX_S)
                 try:
                     await asyncio.to_thread(self._open)
@@ -419,30 +471,36 @@ class JsonlSink:
     # -- 文件操作（在线程里执行） ------------------------------------------ #
 
     def _open(self, path: Path | None = None) -> None:
-        if self._handle is not None:
-            with suppress(OSError):
-                self._handle.close()
-            self._handle = None
-        target = path or self._active or self.path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        # backslashreplace：记录里出现孤立代理字符（U+DC80 之类）时不能让
-        # UTF-8 编码抛异常打死 writer，也不能静默丢记录。
-        self._handle = target.open("a", encoding="utf-8", errors="backslashreplace")
-        self._active = target
-        self._size = self._handle.tell()
+        with self._io_lock:
+            if self._handle is not None:
+                with suppress(OSError):
+                    self._handle.close()
+                self._handle = None
+            target = path or self._active or self.path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # backslashreplace：记录里出现孤立代理字符（U+DC80 之类）时不能让
+            # UTF-8 编码抛异常打死 writer，也不能静默丢记录。
+            self._handle = target.open("a", encoding="utf-8", errors="backslashreplace")
+            self._active = target
+            self._size = self._handle.tell()
 
     def _append(self, record: AuditRecord) -> None:
-        if self._handle is None:
-            raise OSError("审计文件未打开")
-        line = record.to_jsonl() + "\n"
-        encoded = line.encode("utf-8", errors="backslashreplace")
-        if self._size + len(encoded) > self._rotate_bytes:
-            self._rotate()
+        with self._io_lock:
             if self._handle is None:
-                raise OSError("轮转后无法重新打开审计文件")
-        self._handle.write(line)
-        self._handle.flush()
-        self._size += len(encoded)
+                raise OSError("审计文件未打开")
+            line = record.to_jsonl() + "\n"
+            encoded = line.encode("utf-8", errors="backslashreplace")
+            if self._size + len(encoded) > self._rotate_bytes:
+                self._rotate()
+                if self._handle is None:
+                    raise OSError("轮转后无法重新打开审计文件")
+            self._handle.write(line)
+            self._handle.flush()
+            self._size += len(encoded)
+            # 以「确实已写盘」为准清除在途标记：被取消的 to_thread(_append)
+            # 跑完后，停机兜底不会再把同一条写第二遍。
+            if self._inflight is record:
+                self._inflight = None
 
     def _new_shard(self) -> Path:
         """新分片文件名。
@@ -481,9 +539,9 @@ class JsonlSink:
         except OSError as exc:
             logger.warning("审计轮转重命名失败（%s），改为直接写新分片：%s", exc, rotated)
             self._open(rotated)
-            self._prune()
+            self._prune(protect=rotated)
             return
-        self._prune()
+        self._prune(protect=rotated)
         if active == self.path:
             # 活动文件已被搬走，回到原路径继续写。
             self._open(self.path)
@@ -492,19 +550,24 @@ class JsonlSink:
             # （它已经超过阈值，回去会立刻再次触发轮转）。
             self._open(self._new_shard())
 
-    def _prune(self) -> None:
+    def _prune(self, *, protect: Path | None = None) -> None:
         pattern = f"{self.path.stem}-*{self.path.suffix}"
         files = sorted(self.path.parent.glob(pattern), key=_mtime)
         # 正在写的分片永远不删：删掉打开中的文件在 POSIX 上会静默丢记录。
+        # 数量上限按全部分片（含 protect）计算，但只从可删除分片里淘汰；
+        # 刚轮转出的分片即使 mtime 早于其它分片也不会被误删。
         files = [item for item in files if item != self._active]
-        for old in files[: max(len(files) - self._keep, 0)]:
+        excess = max(len(files) - self._keep, 0)
+        removable = [item for item in files if item != protect]
+        for old in removable[:excess]:
             with suppress(OSError):
                 os.remove(old)
 
     def _close(self) -> None:
-        if self._handle is not None:
-            self._handle.close()
-            self._handle = None
+        with self._io_lock:
+            if self._handle is not None:
+                self._handle.close()
+                self._handle = None
 
 
 # --------------------------------------------------------------------------- #

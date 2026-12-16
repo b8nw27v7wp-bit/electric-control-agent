@@ -33,6 +33,7 @@ PROFILE = {
             "dtype": "uint16",
             "min_value": 0,
             "max_value": 100,
+            "unit": "%",
         },
         "gate": {"kind": "coil", "address": 5, "dtype": "bool", "writable": False},
     },

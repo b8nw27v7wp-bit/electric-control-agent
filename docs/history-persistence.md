@@ -9,7 +9,7 @@ Web 页面刷新或服务重启后自动接上；也可以在会话里让智能�
 ```yaml
 # config/runtime.yaml
 history:
-  enabled: true          # 默认关闭；随仓库发布的配置显式打开
+  enabled: true          # 由配置开关控制；随仓库发布的配置显式打开
   dir: history           # 相对路径以项目根（config/ 的上一级）为基准
   sample_interval_s: 5.0 # 后台采样间隔
   chat_keep: 100         # 保留的会话数，超出删除最久未更新的

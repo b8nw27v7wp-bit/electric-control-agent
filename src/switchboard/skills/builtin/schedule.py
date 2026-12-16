@@ -229,11 +229,18 @@ class ListSchedulesSkill(Skill[ListSchedulesArgs]):
 
 class CancelScheduleArgs(BaseModel):
     task_id: str = Field(description="要取消的任务 id，可先用 list_schedules 查看")
+    confirm: bool = Field(
+        default=False,
+        description="取消不可恢复；必须先向用户确认并得到明确同意后设为 true",
+    )
 
 
 class CancelScheduleSkill(Skill[CancelScheduleArgs]):
     name = "cancel_schedule"
-    description = "取消一个定时任务并作废它的无人值守授权。取消不可恢复。"
+    description = (
+        "取消一个定时任务并作废它的无人值守授权。取消不可恢复；"
+        "必须先向用户确认，得到同意后再带 confirm=true 重试。"
+    )
     risk = RiskLevel.MEDIUM
     args_model = CancelScheduleArgs
 
@@ -242,7 +249,16 @@ class CancelScheduleSkill(Skill[CancelScheduleArgs]):
         store = ctx.schedules
         if store is None:
             return SkillResult.failure("定时任务未启用（检查 runtime.yaml 的 scheduler.enabled）。")
-        task = store.cancel_task(args.task_id.strip(), actor=ctx.actor, now=utcnow())
+        task_id = args.task_id.strip()
+        if not task_id:
+            return SkillResult.failure("cancel_schedule 需要提供 task_id。")
+        if not args.confirm:
+            return SkillResult.failure(
+                f"取消定时任务 {task_id!r} 不可恢复，且会作废无人值守授权。"
+                "请先向用户确认，得到明确同意后再用 confirm=true 重试；"
+                "也可以由运维在 Web 页面或 CLI `switchboard schedule cancel` 取消。"
+            )
+        task = store.cancel_task(task_id, actor=ctx.actor, now=utcnow())
         if task is None:
             return SkillResult.failure(f"没有找到定时任务 {args.task_id!r}。")
         return SkillResult.success(

@@ -44,6 +44,15 @@ class MockWeatherValues(BaseModel):
     humidity_percent: float = Field(default=65.0, ge=0, le=100)
     weather_code: int = 1
 
+    @field_validator(
+        "temperature_c", "today_max_c", "today_min_c", "humidity_percent"
+    )
+    @classmethod
+    def _finite(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("模拟天气数值必须是有限数")
+        return value
+
 
 class WeatherProviderConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -53,6 +62,13 @@ class WeatherProviderConfig(BaseModel):
     longitude: float = Field(default=121.551, ge=-180, le=180)
     timeout_s: float = Field(default=10.0, gt=0, le=60)
     mock: MockWeatherValues = Field(default_factory=MockWeatherValues)
+
+    @field_validator("latitude", "longitude", "timeout_s")
+    @classmethod
+    def _finite(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("天气提供方数值必须是有限数")
+        return value
 
 
 class WeatherRule(BaseModel):
@@ -91,6 +107,22 @@ class WeatherConfig(BaseModel):
 
     rules: list[WeatherRule] = Field(default_factory=list)
     default_target_c: float
+
+    @field_validator(
+        "cache_ttl_s",
+        "max_age_s",
+        "deadband_c",
+        "min_target_c",
+        "max_target_c",
+        "outdoor_min_c",
+        "outdoor_max_c",
+        "default_target_c",
+    )
+    @classmethod
+    def _finite(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("天气配置数值必须是有限数")
+        return value
 
     @field_validator("timezone")
     @classmethod

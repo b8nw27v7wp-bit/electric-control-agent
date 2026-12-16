@@ -54,7 +54,8 @@ class ListDevicesSkill(Skill[ListDevicesArgs]):
 
 class ReadMeterArgs(BaseModel):
     targets: list[str] = Field(
-        description="信号名列表，如 ['fresh_supply_air_temp', 'hx_heat_efficiency']"
+        max_length=32,
+        description="信号名列表，如 ['fresh_supply_air_temp', 'hx_heat_efficiency']",
     )
 
 

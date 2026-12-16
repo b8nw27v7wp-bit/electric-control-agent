@@ -108,6 +108,52 @@ class SessionState:
     pending: dict[str, PendingConfirmation] = field(default_factory=dict)
     #: 会话级锁：同一个会话的对话串行；不同会话可并发。
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    #: 配置变更时该会话正在处理对话：不立即关闭客户端，等本轮结束后回收。
+    retire_after_turn: bool = False
+
+
+#: 名称可能携带凭据的请求头；设置界面只返回掩码，绝不回显原值。
+_SENSITIVE_HEADER_HINTS = (
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "token",
+    "secret",
+    "key",
+    "password",
+    "credential",
+)
+_MASK = "***"
+
+
+def _is_sensitive_header(name: str) -> bool:
+    lowered = name.strip().lower()
+    return any(hint in lowered for hint in _SENSITIVE_HEADER_HINTS)
+
+
+def _mask_headers(headers: dict[str, str]) -> dict[str, str]:
+    """返回 extra_headers 的脱敏副本：敏感头的值替换为掩码，其余原样。"""
+    return {
+        key: (_MASK if _is_sensitive_header(key) else value)
+        for key, value in headers.items()
+    }
+
+
+def _same_origin(left: str | None, right: str | None) -> bool:
+    """比较两个 base_url 的 scheme/host/port 是否同源（缺省端口按协议补全）。"""
+    if not left or not right:
+        return False
+    a = urlsplit(left)
+    b = urlsplit(right)
+    if not a.hostname or not b.hostname:
+        return False
+    a_port = a.port or (443 if a.scheme == "https" else 80)
+    b_port = b.port or (443 if b.scheme == "https" else 80)
+    return (
+        a.scheme.lower() == b.scheme.lower()
+        and a.hostname.lower() == b.hostname.lower()
+        and a_port == b_port
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -273,6 +319,55 @@ def _reading(data: Any) -> dict[str, Any] | None:
     }
 
 
+def _transcript_protocol(messages: list[dict[str, Any]]) -> str | None:
+    """粗判 transcript 的 provider 协议形态。
+
+    - OpenAI 适配器写出的 assistant 消息带 `_openai_message` 标记块；
+    - Anthropic 原生 transcript 的 assistant content 是带 `type` 的块列表
+      （text/tool_use/thinking…）。
+    纯文本历史没有协议特征，两种 provider 都能接受。
+    """
+    saw_openai = False
+    saw_anthropic = False
+    for message in messages:
+        if message.get("role") != "assistant":
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("_openai_message"):
+                saw_openai = True
+            elif block.get("type") in {
+                "text",
+                "tool_use",
+                "thinking",
+                "redacted_thinking",
+            }:
+                saw_anthropic = True
+    if saw_openai and not saw_anthropic:
+        return "openai"
+    if saw_anthropic and not saw_openai:
+        return "anthropic"
+    if saw_openai and saw_anthropic:
+        return "mixed"
+    return None
+
+
+def _transcript_compatible(messages: list[dict[str, Any]], provider_kind: str) -> bool:
+    """历史 transcript 能否安全交给目标 provider，不把别家私有块塞进请求。"""
+    protocol = _transcript_protocol(messages)
+    if protocol is None:
+        return True
+    if provider_kind == "anthropic":
+        return protocol == "anthropic"
+    if provider_kind == "openai_compat":
+        return protocol == "openai"
+    return False
+
+
 def _reading_event(
     reading: PointReading, previous: PointReading | None = None
 ) -> dict[str, Any]:
@@ -311,14 +406,17 @@ def create_app(
     llm_config: LLMConfig,
     *,
     bind: str | None = None,
+    port: int | None = None,
 ) -> FastAPI:
     """构造 ASGI 应用。
 
     `bind` 是**实际**监听地址（CLI 的 `--host` 可能覆盖 `runtime.yaml` 的 `server.bind`）。
     鉴权与启动检查都以它为准——否则 `--host 0.0.0.0` 会在配置仍写 `127.0.0.1` 时
-    把服务暴露到局域网却完全不鉴权。
+    把服务暴露到局域网却完全不鉴权。`port` 同理：CLI 可用 `--port` 覆盖配置端口，
+    回环 Origin 校验按实际端口比较。
     """
     effective_bind = bind or runtime.settings.server.bind
+    effective_port = port if port is not None else runtime.settings.server.port
     #: 每个应用实例一个广播器；监听器在 lifespan 结束时移除。
     broadcaster = ShadowBroadcaster(runtime.shadow)
 
@@ -366,7 +464,9 @@ def create_app(
             )
         scheduler_runner: SchedulerRunner | None = None
         if runtime.scheduler_store is not None:
-            runtime.scheduler_store.recover_interrupted_runs(now=utcnow())
+            await asyncio.to_thread(
+                runtime.scheduler_store.recover_interrupted_runs, now=utcnow()
+            )
             scheduler_runner = SchedulerRunner(
                 store=runtime.scheduler_store,
                 gateway=runtime.gateway,
@@ -420,13 +520,39 @@ def create_app(
             return host[1:end] if end != -1 else host
         return host.rsplit(":", 1)[0] if ":" in host else host
 
-    def _origin_allowed(origin: str) -> bool:
+    def _host_port(host_header: str) -> int | None:
+        """从 Host 头解析显式端口（IPv6 `[::1]:8080` 与 `host:port`）。"""
+        host = host_header.strip()
+        if host.startswith("["):
+            end = host.find("]")
+            if end == -1:
+                return None
+            rest = host[end + 1 :]
+            if rest.startswith(":") and rest[1:].isdigit():
+                return int(rest[1:])
+            return None
+        if ":" in host:
+            tail = host.rsplit(":", 1)[1]
+            if tail.isdigit():
+                return int(tail)
+        return None
+
+    def _origin_allowed(origin: str, host_header: str = "") -> bool:
         parts = urlsplit(origin)
         if parts.scheme not in {"http", "https"} or not parts.hostname:
             return False
         if not loopback:
             return True  # 非回环监听由 token 兜底，Origin 不构成额外权限
-        return parts.hostname.lower() in {"127.0.0.1", "localhost", "::1"}
+        if parts.hostname.lower() not in {"127.0.0.1", "localhost", "::1"}:
+            return False
+        # 只接受本服务实际监听端口的页面：同机的其它 localhost 端口
+        # （如开发服务器上的页面）也是独立的来源，不能拿到写权限。
+        origin_port = parts.port or (443 if parts.scheme == "https" else 80)
+        allowed_ports = {effective_port}
+        host_port = _host_port(host_header)
+        if host_port is not None:
+            allowed_ports.add(host_port)
+        return origin_port in allowed_ports
 
     _STATE_CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
 
@@ -453,7 +579,9 @@ def create_app(
                 return JSONResponse({"detail": "不接受的 Host"}, status_code=400)
             if request.method in _STATE_CHANGING:
                 origin = request.headers.get("origin")
-                if origin is not None and not _origin_allowed(origin):
+                if origin is not None and not _origin_allowed(
+                    origin, request.headers.get("host", "")
+                ):
                     return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
                 if request.headers.get("sec-fetch-site") == "cross-site":
                     return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
@@ -481,19 +609,33 @@ def create_app(
             oldest = app.state.sessions.pop(victim_id)
             await oldest.session.aclose()
 
+    async def _retire_session(state: SessionState) -> None:
+        """丢弃一个会话：空闲则立即关闭；正在处理对话则等本轮结束后回收。
+
+        直接关闭使用中的 LLM 客户端会让进行中的请求失败，所以锁被占用时只做标记，
+        由 `/api/chat` 在释放会话锁后统一关闭。
+        """
+        sid = state.session.session_id
+        if state.lock.locked():
+            state.retire_after_turn = True
+            return
+        if app.state.sessions.get(sid) is state:
+            app.state.sessions.pop(sid, None)
+        await state.session.aclose()
+
     async def _drop_sessions(reason: str) -> None:
         """配置变更后丢弃全部会话。
 
         每个会话的模型客户端是构造时固化的快照（key、base_url、能力开关都在里面）。
         不丢弃的话，界面上刚保存的新 key 对已开的会话无效，用户看到的现象是「保存没生效」。
         「会话中途不换厂商」本来就要求配置变化后新开会话，这里就是那条规则的执行点。
+        正在处理对话的会话延迟到本轮结束再关闭，避免打断在用请求。
         """
         dropped = len(app.state.sessions)
         if not dropped:
             return
         for state in list(app.state.sessions.values()):
-            await state.session.aclose()
-        app.state.sessions.clear()
+            await _retire_session(state)
         logger.info("配置变更（%s）：已丢弃 %d 个会话，下一条消息按新配置新开", reason, dropped)
 
     def build_session(
@@ -556,6 +698,15 @@ def create_app(
         recorded_model = record.model if name == record.provider else None
         # 存档可能被手工改坏；只接受对象元素，避免把非法结构塞给 provider。
         transcript = [item for item in record.transcript if isinstance(item, dict)]
+        target_kind = config.providers[name].kind
+        if transcript and not _transcript_compatible(transcript, target_kind):
+            logger.warning(
+                "历史会话 %s 的 transcript 与目标 provider 协议不兼容（%s），"
+                "丢弃上下文并从空历史开始",
+                record.session_id,
+                target_kind,
+            )
+            transcript = []
         state = build_session(
             config,
             name,
@@ -569,6 +720,9 @@ def create_app(
 
     async def session_for(body: ChatRequest) -> tuple[SessionState, bool]:
         current = app.state.sessions.get(body.session_id) if body.session_id else None
+        if current is not None and current.retire_after_turn:
+            # 旧会话已被新配置淘汰、正在收尾；不要再往它上面派新请求。
+            current = None
         switched = current is not None and (
             (body.provider is not None and body.provider != current.provider)
             or (body.model is not None and body.model != current.model)
@@ -580,9 +734,15 @@ def create_app(
                 return restored, False
             return await new_session(body.provider, body.model), False
         if switched:
-            app.state.sessions.pop(current.session.session_id, None)
-            await current.session.aclose()
-            return await new_session(body.provider, body.model), True
+            # 先构造并校验新会话（provider/model 可能非法、缺 key），成功后再替换；
+            # 构造失败时旧会话保持原样，不会因切换失败丢掉上下文。
+            config: LLMConfig = app.state.llm_config
+            name = config.resolve_name(body.provider)
+            replacement = build_session(config, name, body.model)
+            await _retire_session(current)
+            app.state.sessions[replacement.session.session_id] = replacement
+            await _evict_sessions()
+            return replacement, True
         return current, False
 
     async def record_chat(
@@ -711,7 +871,9 @@ def create_app(
             "temperature": spec.temperature,
             "timeout_s": spec.timeout_s,
             "effort": spec.effort,
-            "extra_headers": spec.extra_headers,
+            # 敏感头（Authorization/api-key/token 等）只回掩码：GET 与 PUT
+            # 响应都不得回显用户写进 extra_headers 的凭据明文。
+            "extra_headers": _mask_headers(spec.extra_headers),
             "origin": origin,
             # 只有纯本地覆盖的才能从界面删除；基线项删了会“复活”
             "removable": origin == "local",
@@ -795,7 +957,29 @@ def create_app(
 
         draft = body.draft
         if draft is not None:
-            merged.update(draft.patch_fields())
+            patch = draft.patch_fields()
+            # 防密钥外泄：草稿改 base_url 但沿用已保存密钥时，目标必须与
+            # 已保存的 base_url 同源（scheme/host/port 一致）。否则诱导探测
+            # 就能让服务端把真实 key 发到攻击者地址；显式提供新 api_key 时
+            # 用的是调用方自己的草稿密钥，不涉及已存凭据。
+            uses_stored_key = draft.api_key is None and not draft.clear_api_key
+            new_base_url = patch.get("base_url")
+            if (
+                uses_stored_key
+                and api_key
+                and new_base_url is not None
+                and new_base_url != spec.base_url
+                and not _same_origin(new_base_url, spec.base_url)
+            ):
+                return {
+                    "ok": False,
+                    "error": (
+                        "草稿修改了 base_url，但沿用已保存密钥；"
+                        "只允许探测与已保存地址同源的目标，请显式提供新 api_key"
+                    ),
+                    "latency_ms": 0,
+                }
+            merged.update(patch)
             if draft.clear_api_key:
                 api_key = None
             elif draft.api_key is not None:
@@ -900,6 +1084,7 @@ def create_app(
             resolver=runtime.resolver,
             scenes=runtime.scenes,
             session_id="web-scene",
+            actor="web",
         )
         result = await skill.run(SetSceneArgs(scene=name), ctx)
         return {
@@ -1035,6 +1220,8 @@ def create_app(
                 "recent_runs": [],
             }
         runner: SchedulerRunner | None = getattr(app.state, "scheduler_runner", None)
+        tasks = await asyncio.to_thread(store.list_tasks)
+        runs = await asyncio.to_thread(store.list_runs, limit=30)
         return {
             "enabled": True,
             "running": runner is not None,
@@ -1042,11 +1229,9 @@ def create_app(
             "approval_ttl_days": store.approval_ttl_days,
             "tasks": [
                 ScheduleView.from_task(task).model_dump(mode="json")
-                for task in store.list_tasks()
+                for task in tasks
             ],
-            "recent_runs": [
-                run.model_dump(mode="json") for run in store.list_runs(limit=30)
-            ],
+            "recent_runs": [run.model_dump(mode="json") for run in runs],
         }
 
     @app.get("/api/schedules/{task_id}/runs")
@@ -1054,11 +1239,12 @@ def create_app(
         store = runtime.scheduler_store
         if store is None:
             raise HTTPException(status_code=404, detail="定时任务未启用")
-        if store.get_task(task_id) is None:
+        if await asyncio.to_thread(store.get_task, task_id) is None:
             raise HTTPException(status_code=404, detail="没有这个定时任务")
+        runs = await asyncio.to_thread(store.list_runs, task_id, limit=limit)
         return {
             "task_id": task_id,
-            "runs": [run.model_dump(mode="json") for run in store.list_runs(task_id, limit=limit)],
+            "runs": [run.model_dump(mode="json") for run in runs],
         }
 
     @app.post("/api/schedules/{task_id}/approve")
@@ -1074,7 +1260,8 @@ def create_app(
             raise HTTPException(status_code=409, detail="急停闩锁生效中，不能批准定时任务")
         now = utcnow()
         try:
-            task = store.approve_task(
+            task = await asyncio.to_thread(
+                store.approve_task,
                 task_id,
                 approved_by=requester.approved_by,
                 policy_confirm_hash=runtime.policy.confirm_policy_fingerprint(),
@@ -1099,7 +1286,9 @@ def create_app(
         store = runtime.scheduler_store
         if store is None:
             raise HTTPException(status_code=404, detail="定时任务未启用")
-        task = store.cancel_task(task_id, actor="web", now=utcnow())
+        task = await asyncio.to_thread(
+            store.cancel_task, task_id, actor="web", now=utcnow()
+        )
         if task is None:
             raise HTTPException(status_code=404, detail="没有这个定时任务")
         runtime.audit.record_event(
@@ -1117,55 +1306,66 @@ def create_app(
         try:
             state_obj, reset = await session_for(body)
         except SettingsError as exc:
-            # 缺 key / 未知 provider 是配置问题，不是服务器故障。
+            # 未知 provider / 模型配置非法属于配置问题（400）；缺 key 由
+            # build_llm 抛 LLMError，按上游故障映射为 502。
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except LLMError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         except (RuntimeError, ImportError) as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
-        if body.reset:
-            state_obj.session.reset()
-            reset = True
 
-        async with app.state.chat_semaphore, state_obj.lock:
-            try:
-                reply = await state_obj.session.send(body.message)
-            except LLMError as exc:
-                await record_chat(
-                    state_obj,
-                    body.message,
-                    str(exc),
-                    role="error",
-                    reset_transcript=reset,
-                )
-                raise HTTPException(status_code=502, detail=str(exc)) from exc
-            except Exception as exc:  # noqa: BLE001 - 返回给界面而不是崩服务
-                await record_chat(
-                    state_obj,
-                    body.message,
-                    f"{type(exc).__name__}: {exc}",
-                    role="error",
-                    reset_transcript=reset,
-                )
-                raise HTTPException(
-                    status_code=500, detail=f"{type(exc).__name__}: {exc}"
-                ) from exc
+        try:
+            async with app.state.chat_semaphore, state_obj.lock:
+                # reset 必须在会话锁内执行：并发请求正在轮次中时清空
+                # deps.transcript（同一个 list 对象）会破坏本轮上下文。
+                if body.reset:
+                    state_obj.session.reset()
+                    reset = True
+                try:
+                    reply = await state_obj.session.send(body.message)
+                except LLMError as exc:
+                    await record_chat(
+                        state_obj,
+                        body.message,
+                        str(exc),
+                        role="error",
+                        reset_transcript=reset,
+                    )
+                    raise HTTPException(status_code=502, detail=str(exc)) from exc
+                except Exception as exc:  # noqa: BLE001 - 返回给界面而不是崩服务
+                    await record_chat(
+                        state_obj,
+                        body.message,
+                        f"{type(exc).__name__}: {exc}",
+                        role="error",
+                        reset_transcript=reset,
+                    )
+                    raise HTTPException(
+                        status_code=500, detail=f"{type(exc).__name__}: {exc}"
+                    ) from exc
 
-            await record_chat(
-                state_obj, body.message, reply, reset_transcript=reset
-            )
-            pending = state_obj.session.pending_confirmations
-            for item in pending:
-                state_obj.pending[item.token] = item
-            return {
-                "session_id": state_obj.session.session_id,
-                "provider": state_obj.provider,
-                "model": state_obj.model,
-                "reset": reset,
-                "reply": reply,
-                "pending": [_pending(item) for item in pending],
-                "audit_degraded": runtime.audit.degraded,
-            }
+                await record_chat(
+                    state_obj, body.message, reply, reset_transcript=reset
+                )
+                pending = state_obj.session.pending_confirmations
+                for item in pending:
+                    state_obj.pending[item.token] = item
+                return {
+                    "session_id": state_obj.session.session_id,
+                    "provider": state_obj.provider,
+                    "model": state_obj.model,
+                    "reset": reset,
+                    "reply": reply,
+                    "pending": [_pending(item) for item in pending],
+                    "audit_degraded": runtime.audit.degraded,
+                }
+        finally:
+            if state_obj.retire_after_turn:
+                sid = state_obj.session.session_id
+                if app.state.sessions.get(sid) is state_obj:
+                    app.state.sessions.pop(sid, None)
+                with contextlib.suppress(Exception):
+                    await state_obj.session.aclose()
 
     @app.post("/api/confirm")
     async def confirm(body: ConfirmRequest) -> dict[str, Any]:
@@ -1186,17 +1386,13 @@ def create_app(
             receipts = await runtime.gateway.emergency_stop(actor="web:estop")
         finally:
             runtime.resume_refresh()
-        # 急停作废所有会话里待确认的操作：确认弹窗还开着时点急停，
-        # 之后点"确认执行"不该把负载重新合闸。
-        for state_obj in app.state.sessions.values():
-            state_obj.pending.clear()
-            state_obj.session.clear_pending()
-        # 无人值守授权一并作废并推进共享急停代次：解除急停后必须人工重新批准，
-        # 不能自动续跑写设备；跨进程 CLI 重新批准时读取的是同一代次。
-        if runtime.scheduler_store is not None:
-            runtime.scheduler_store.register_estop(
-                actor="web:estop", reason="急停触发，任务授权已失效"
-            )
+            # 无论急停命令执行结果如何（含抛出异常），待确认操作都必须作废：
+            # 确认弹窗还开着时点急停，之后点"确认执行"不该把负载重新合闸。
+            for state_obj in app.state.sessions.values():
+                state_obj.pending.clear()
+                state_obj.session.clear_pending()
+        # 无人值守授权与共享急停代次由 gateway.emergency_stop() 的运行时钩子
+        # 统一推进（任何调用入口都生效），这里不再重复登记，避免双重递增。
         return {
             "count": len(receipts),
             "receipts": [_receipt(receipt) for receipt in receipts],
@@ -1205,9 +1401,17 @@ def create_app(
 
     @app.post("/api/resume")
     async def resume() -> dict[str, Any]:
-        """复位急停闩锁。调用前操作员必须确认现场安全。"""
+        """复位急停闩锁。调用前操作员必须确认现场安全；复位动作记审计事件。"""
+        was_halted = runtime.gateway.halted
         runtime.reset_estop()
-        return {"halted": runtime.gateway.halted}
+        halted = runtime.gateway.halted
+        runtime.audit.record_event(
+            "estop_reset",
+            actor="web:resume",
+            detail="复位急停闩锁（操作员确认现场安全后解除）",
+            data={"was_halted": was_halted, "halted": halted, "source": "web"},
+        )
+        return {"halted": halted}
 
     # -- 审计 -------------------------------------------------------------- #
 

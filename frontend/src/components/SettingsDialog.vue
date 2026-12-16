@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { useSettings } from '../composables/useSettings'
-import { diffFromForm, emptyForm, formFromProvider } from '../settingsForm'
+import { diffFromForm, emptyForm, formFromProvider, validateProviderForm } from '../settingsForm'
 import type { ProviderFormState } from '../settingsForm'
 import type { ProviderDraft, ProviderSettings } from '../types'
 
@@ -14,6 +14,8 @@ const emit = defineEmits<{
 const settings = useSettings()
 const forms = reactive<Record<string, ProviderFormState>>({})
 const clearKey = reactive<Record<string, boolean>>({})
+/** 哪些 provider 已在服务端存在；新建但未保存的不能调用 /probe（后端会 404）。 */
+const persisted = reactive<Record<string, boolean>>({})
 const expanded = ref<string | null>(null)
 const newName = ref('')
 const localError = ref('')
@@ -22,6 +24,7 @@ onMounted(async () => {
   await settings.load()
   for (const provider of settings.providers.value) {
     forms[provider.name] = formFromProvider(provider)
+    persisted[provider.name] = true
   }
   expanded.value = settings.providers.value[0]?.name ?? null
 })
@@ -70,6 +73,7 @@ function addProvider(): void {
   }
   forms[name] = emptyForm()
   clearKey[name] = false
+  persisted[name] = false
   // 占位条目：保存成功后服务端返回的真实数据会替换它
   settings.providers.value.push({
     name,
@@ -101,12 +105,9 @@ function buildDraft(provider: ProviderSettings): ProviderDraft | null {
   localError.value = ''
   try {
     const current = form(provider.name)
-    if (!current.model.trim()) {
-      localError.value = 'model 不能为空'
-      return null
-    }
-    if (!current.baseUrl.trim()) {
-      localError.value = 'OpenAI 兼容 provider 必须填 Base URL（含 /v1）'
+    const invalid = validateProviderForm(current.kind, current.model, current.baseUrl)
+    if (invalid) {
+      localError.value = invalid
       return null
     }
     // 只提交差异：全量提交会把所有字段固化进覆盖层，之后改 llm.yaml 就不生效
@@ -118,6 +119,10 @@ function buildDraft(provider: ProviderSettings): ProviderDraft | null {
 }
 
 async function onProbe(provider: ProviderSettings): Promise<void> {
+  if (!persisted[provider.name]) {
+    emit('toast', '新建 provider 请先保存，再测试连接', true)
+    return
+  }
   const draft = buildDraft(provider)
   if (!draft) return
   // 用当前表单的差异去探：未改动字段由后端补已保存的值，草稿不落盘
@@ -136,15 +141,21 @@ async function onSave(provider: ProviderSettings): Promise<void> {
       settings.providers.value.find((item) => item.name === provider.name) ?? provider,
     )
     clearKey[provider.name] = false
+    persisted[provider.name] = true
     emit('changed')
     emit('toast', `${provider.name} 已保存，下一条消息按新配置新开会话`)
   }
 }
 
 async function onDelete(provider: ProviderSettings): Promise<void> {
+  const confirmed = window.confirm(
+    `删除 provider ${provider.name}？本地覆盖与已存密钥都会清除，不可恢复。`,
+  )
+  if (!confirmed) return
   if (await settings.deleteProvider(provider.name)) {
     delete forms[provider.name]
     delete clearKey[provider.name]
+    delete persisted[provider.name]
     emit('changed')
     emit('toast', `${provider.name} 已删除`)
   }
@@ -283,7 +294,12 @@ function probeOf(name: string) {
             </label>
 
             <div class="settings-actions">
-              <button class="ghost" :disabled="settings.probing.value === item.name" @click="onProbe(item)">
+              <button
+                class="ghost"
+                :disabled="settings.probing.value === item.name || !persisted[item.name]"
+                :title="persisted[item.name] ? '' : '新建 provider 请先保存，再测试连接'"
+                @click="onProbe(item)"
+              >
                 {{ settings.probing.value === item.name ? '测试中…' : '测试连接' }}
               </button>
               <button :disabled="settings.busy.value === item.name" @click="onSave(item)">保存</button>
@@ -293,7 +309,12 @@ function probeOf(name: string) {
               >
                 <input v-model="clearKey[item.name]" type="checkbox" />清除已存密钥
               </label>
-              <button v-if="item.removable" class="ghost settings-danger" @click="onDelete(item)">
+              <button
+                v-if="item.removable"
+                class="ghost settings-danger"
+                :disabled="settings.busy.value === item.name"
+                @click="onDelete(item)"
+              >
                 删除
               </button>
             </div>

@@ -5,6 +5,7 @@ import {
   emptyForm,
   formFromProvider,
   parseHeaders,
+  validateProviderForm,
 } from '../src/settingsForm'
 import type { ProviderSettings } from '../src/types'
 
@@ -149,5 +150,14 @@ describe('diffFromForm', () => {
       api_key: 'sk-x',
       clear_api_key: true,
     })
+  })
+})
+
+describe('validateProviderForm', () => {
+  it('只有 openai_compat 强制要求 Base URL', () => {
+    expect(validateProviderForm('openai_compat', 'm', '')).toContain('Base URL')
+    expect(validateProviderForm('anthropic', 'm', '')).toBeNull()
+    expect(validateProviderForm('anthropic', '  ', '')).toBe('model 不能为空')
+    expect(validateProviderForm('openai_compat', 'm', ' https://x/v1 ')).toBeNull()
   })
 })

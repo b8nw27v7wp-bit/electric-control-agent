@@ -36,7 +36,35 @@ from switchboard.models import (
 
 PointKey = tuple[str, str]
 
+
+@dataclass(frozen=True)
+class TokenInfo:
+    """已签名确认 token 的载荷。`issued` 为签发时刻的 Unix 秒（微秒精度）。"""
+
+    rule_id: str
+    risk: RiskLevel
+    issued: float
+    expires: int
+
 # ---- 规则 ------------------------------------------------------------------ #
+
+
+#: 网关/策略内部使用的判定 rule_id。策略规则不得与之重名，否则审计无法区分
+#: 「命中了配置的规则」与「被内建检查拒绝」。
+_RESERVED_RULE_IDS = frozenset(
+    {
+        "static",
+        "range",
+        "device_state",
+        "estop_latch",
+        "estop_abort",
+        "batch_size",
+        "min_interval",
+        "risk_threshold",
+        "duplicate_point",
+        "confirm_token",
+    }
+)
 
 
 def _parse_risk(value: Any) -> Any:
@@ -49,6 +77,14 @@ def _parse_risk(value: Any) -> Any:
     return value
 
 
+def _require_finite_float(value: float, label: str) -> float:
+    """配置里的阈值/时长必须是有限数值：NaN/Inf 会让比较恒 False（fail-open）。"""
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        raise ValueError(f"{label} 必须是有限数值，收到 {value!r}")
+    return numeric
+
+
 class RuleBase(BaseModel):
     #: extra="forbid"：`risk_at_leat` 之类拼错的安全字段不能静默失效。
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -59,8 +95,14 @@ class RuleBase(BaseModel):
     @field_validator("id")
     @classmethod
     def _no_dots(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("规则 id 不能为空")
+        if value != value.strip():
+            raise ValueError("规则 id 不能包含首尾空白")
         if "." in value or "|" in value:
             raise ValueError("规则 id 不得包含 '.' 或 '|'（会破坏确认 token 编码）")
+        if value in _RESERVED_RULE_IDS:
+            raise ValueError(f"规则 id {value!r} 是内建判定保留名，请换一个 id")
         return value
 
 
@@ -81,6 +123,21 @@ class RangeRule(ScopedRule):
     min: float | None = None
     max: float | None = None
 
+    @field_validator("min", "max")
+    @classmethod
+    def _finite_bounds(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        return _require_finite_float(value, "量程阈值")
+
+    @model_validator(mode="after")
+    def _ordered_bounds(self) -> Self:
+        if self.min is not None and self.max is not None and self.min > self.max:
+            raise ValueError(
+                f"range 规则 {self.id!r}: min({self.min}) 不能大于 max({self.max})"
+            )
+        return self
+
 
 class InterlockCondition(BaseModel):
     """互锁的触发条件：`当 <device>.<point> 满足 <比较> 时`。"""
@@ -94,6 +151,32 @@ class InterlockCondition(BaseModel):
     above: float | None = None
     below: float | None = None
     in_: tuple[PointValue, ...] | None = Field(default=None, alias="in")
+
+    @field_validator("above", "below")
+    @classmethod
+    def _finite_thresholds(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        return _require_finite_float(value, "互锁阈值")
+
+    @field_validator("equals")
+    @classmethod
+    def _finite_equals(cls, value: PointValue | None) -> PointValue | None:
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(f"互锁条件 equals 必须是有限数值，收到 {value!r}")
+        return value
+
+    @field_validator("in_")
+    @classmethod
+    def _finite_in(
+        cls, value: tuple[PointValue, ...] | None
+    ) -> tuple[PointValue, ...] | None:
+        if value is None:
+            return None
+        for item in value:
+            if isinstance(item, float) and not math.isfinite(item):
+                raise ValueError(f"互锁条件 in 含非有限数值 {item!r}")
+        return value
 
     @model_validator(mode="after")
     def _exactly_one(self) -> Self:
@@ -170,6 +253,16 @@ class MinIntervalRule(ScopedRule):
             return parse_duration(value).total_seconds()
         return value
 
+    @field_validator("seconds")
+    @classmethod
+    def _finite_seconds(cls, value: float) -> float:
+        numeric = _require_finite_float(value, "min_interval.seconds")
+        if numeric > 86400 * 365:
+            raise ValueError(
+                f"min_interval.seconds 过大（{numeric}），最多一年（31536000s）"
+            )
+        return numeric
+
     @property
     def interval(self) -> timedelta:
         return timedelta(seconds=self.seconds)
@@ -209,6 +302,16 @@ class PolicyConfig(BaseModel):
     @classmethod
     def _threshold(cls, value: Any) -> Any:
         return _parse_risk(value)
+
+    @field_validator("confirm_ttl_s")
+    @classmethod
+    def _finite_ttl(cls, value: float) -> float:
+        numeric = _require_finite_float(value, "confirm_ttl_s")
+        if numeric > 86400 * 365:
+            raise ValueError(
+                f"confirm_ttl_s 过大（{numeric}），最多一年（31536000s）"
+            )
+        return numeric
 
     @model_validator(mode="after")
     def _unique_ids(self) -> Self:
@@ -292,6 +395,7 @@ class PolicyEngine:
         *,
         ignore_confirm_rule: str | None = None,
         skip_confirm: bool = False,
+        preview: bool = False,
     ) -> PolicyDecision:
         """单条判定。
 
@@ -300,6 +404,9 @@ class PolicyEngine:
 
         `skip_confirm` 只由网关在核验了有效的无人值守任务授权后传入。它跳过确认
         环节，其余规则（量程、互锁、设备状态、写入间隔等）照常执行。
+
+        `preview=True` 时签发的确认 token 标记为不可执行：只供 `--dry-run`
+        展示，`verify_token_details()` / `confirm()` 一律拒绝。
         """
         return self._evaluate(
             command,
@@ -307,6 +414,7 @@ class PolicyEngine:
             batch_size=ctx.batch_size,
             ignore_confirm_rule=ignore_confirm_rule,
             skip_confirm=skip_confirm,
+            token_purpose="preview" if preview else "confirm",
         )
 
     def evaluate_batch(
@@ -371,6 +479,7 @@ class PolicyEngine:
         batch_size: int,
         ignore_confirm_rule: str | None = None,
         skip_confirm: bool = False,
+        token_purpose: str = "confirm",
     ) -> PolicyDecision:
         # 1. 静态检查：设备/点存在、可写、值类型正确
         try:
@@ -485,7 +594,9 @@ class PolicyEngine:
             return PolicyDecision.confirm(
                 "risk_threshold",
                 f"{ctx.risk.label}操作需要二次确认",
-                self.make_token(command, "risk_threshold"),
+                self.make_token(
+                    command, "risk_threshold", risk=ctx.risk, purpose=token_purpose
+                ),
             )
         for rule in self._rules(RequireConfirmRule):
             if rule.id == ignore_confirm_rule:
@@ -496,43 +607,122 @@ class PolicyEngine:
                 return PolicyDecision.confirm(
                     rule.id,
                     rule.reason or f"{ctx.risk.label}操作需要二次确认",
-                    self.make_token(command, rule.id),
+                    self.make_token(
+                        command, rule.id, risk=ctx.risk, purpose=token_purpose
+                    ),
                 )
 
         return PolicyDecision.allow()
 
     # -- 确认 token -------------------------------------------------------- #
 
-    def make_token(self, command: DeviceCommand, rule_id: str) -> str:
-        """签发确认 token。绑定 `设备|点|值|规则|过期时刻`，任一变化即失效。"""
-        expires = int(utcnow().timestamp() + self._config.confirm_ttl_s)
-        payload = f"{command.fingerprint()}|{rule_id}|{expires}"
-        sig = hmac.new(self._secret, payload.encode(), hashlib.sha256).hexdigest()[:32]
-        return f"{rule_id}.{expires}.{sig}"
+    @staticmethod
+    def _actor_digest(command: DeviceCommand) -> str:
+        return hashlib.sha256(command.actor.encode("utf-8")).hexdigest()[:16]
 
-    def verify_token(self, token: str, command: DeviceCommand) -> str | None:
-        """校验 token。通过返回 rule_id，失败返回 None。
+    @staticmethod
+    def _reason_digest(command: DeviceCommand) -> str:
+        return hashlib.sha256(command.reason.encode("utf-8")).hexdigest()[:16]
+
+    def make_token(
+        self,
+        command: DeviceCommand,
+        rule_id: str,
+        *,
+        risk: RiskLevel = RiskLevel.LOW,
+        purpose: str = "confirm",
+    ) -> str:
+        """签发确认 token。
+
+        载荷绑定 `设备|点|值|规则|签发时刻|风险等级|签发人|理由|用途|过期时刻`，
+        任一变化即失效。签发时刻、原始风险等级、actor/reason 摘要显式签名保存：
+        确认复核必须按签发时的风险等级重新判定（否则热更新新增的
+        `risk_at_least >= medium` 确认规则会被以 LOW 复核的旧 token 绕过），
+        急停前 token 的判定也不能依赖当前 `confirm_ttl_s`（热更新改 TTL 会让
+        旧 token 复活），且同一 `设备|点|值` 的 token 不能换个 actor/reason 重放。
+        `purpose="preview"` 用于写前预演：签名有效但任何校验入口都拒绝。
+        """
+        if purpose not in {"confirm", "preview"}:
+            raise ValueError(f"未知 token 用途: {purpose!r}")
+        created = utcnow().timestamp()
+        issued_us = int(created * 1_000_000)
+        expires = int(created + self._config.confirm_ttl_s)
+        if expires <= int(created):
+            expires = int(created) + 1
+        actor_digest = self._actor_digest(command)
+        reason_digest = self._reason_digest(command)
+        payload = (
+            f"{command.fingerprint()}|{rule_id}|{expires}|{issued_us}|{int(risk)}"
+            f"|{actor_digest}|{reason_digest}|{purpose}"
+        )
+        sig = hmac.new(self._secret, payload.encode(), hashlib.sha256).hexdigest()[:32]
+        return (
+            f"{rule_id}.{expires}.{issued_us}.{int(risk)}"
+            f".{actor_digest}.{reason_digest}.{purpose}.{sig}"
+        )
+
+    def verify_token_details(
+        self, token: str, command: DeviceCommand
+    ) -> TokenInfo | None:
+        """校验 token 并还原签名保护的全部载荷；失败返回 None。
 
         过期边界与 `_prune_used_tokens` 一致：`int(now) >= expires` 即拒绝，
         不留"已过期但签名仍有效"的一秒窗口。签名必须是 32 位十六进制——
         `hmac.compare_digest` 对非 ASCII 字符串会抛 `TypeError`，
-        任意客户端传一个含中文的 token 不应该变成 500。
+        任意客户端传一个含中文的 token 不应该变成 500。旧格式一律按无效处理。
+        预演 token（`purpose=preview`）签名可验但一律拒绝，不能用于确认执行。
+        actor 必须与签发时一致；reason 也必须一致——只有 Agent 待确认通道
+        以「人工确认：…」改写确认说明时允许例外。
         """
         parts = token.split(".")
-        if len(parts) != 3:
+        if len(parts) != 8:
             return None
-        rule_id, expires_raw, sig = parts
+        (
+            rule_id,
+            expires_raw,
+            issued_raw,
+            risk_raw,
+            actor_digest,
+            reason_digest,
+            purpose,
+            sig,
+        ) = parts
+        if purpose != "confirm":
+            return None
         try:
             expires = int(expires_raw)
+            issued_us = int(issued_raw)
+            risk = RiskLevel(int(risk_raw))
         except ValueError:
             return None
-        if int(utcnow().timestamp()) >= expires:
+        if not rule_id or int(utcnow().timestamp()) >= expires:
             return None
         if len(sig) != 32 or any(char not in _string.hexdigits for char in sig):
             return None
-        payload = f"{command.fingerprint()}|{rule_id}|{expires}"
+        payload = (
+            f"{command.fingerprint()}|{rule_id}|{expires}|{issued_us}|{int(risk)}"
+            f"|{actor_digest}|{reason_digest}|{purpose}"
+        )
         expected = hmac.new(self._secret, payload.encode(), hashlib.sha256).hexdigest()[:32]
-        return rule_id if hmac.compare_digest(sig, expected) else None
+        if not hmac.compare_digest(sig, expected):
+            return None
+        if actor_digest != self._actor_digest(command):
+            return None
+        if reason_digest != self._reason_digest(command) and not command.reason.startswith(
+            "人工确认："
+        ):
+            return None
+        return TokenInfo(
+            rule_id=rule_id,
+            risk=risk,
+            issued=issued_us / 1_000_000,
+            expires=expires,
+        )
+
+    def verify_token(self, token: str, command: DeviceCommand) -> str | None:
+        """校验 token。通过返回 rule_id，失败返回 None（兼容旧调用方）。"""
+        details = self.verify_token_details(token, command)
+        return details.rule_id if details is not None else None
 
     # -- 内部 -------------------------------------------------------------- #
 

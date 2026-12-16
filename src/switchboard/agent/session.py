@@ -21,7 +21,8 @@ if TYPE_CHECKING:
     from switchboard.scheduling.store import ScheduleStore
     from switchboard.weather.service import WeatherService
 
-#: 保留的最大消息条数。历史只追加不裁剪，超上下文后该会话会永久失败。
+#: 保留的最大消息条数。每次 `send()` 前从最老的整轮开始裁剪（保留
+#: tool_use/tool_result 配对），避免长会话把上下文撑爆。
 MAX_HISTORY_MESSAGES = 200
 
 #: provider 报"上下文超限"时的典型措辞。命中后清空历史重试一次。

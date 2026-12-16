@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -19,6 +21,7 @@ from switchboard.devices.profile import DeviceProfile
 from switchboard.devices.registry import DeviceRegistry
 from switchboard.devices.resolver import DeviceResolver, SignalConfig, empty_resolver
 from switchboard.errors import PolicyConfigError, ProfileError, SettingsError, SignalError
+from switchboard.estop_state import SqliteEstopState
 from switchboard.gateway import CommandGateway
 from switchboard.history import HistoryError, HistoryStore
 from switchboard.models import SceneConfig, TransportKind
@@ -27,6 +30,7 @@ from switchboard.policy.engine import (
     InterlockRule,
     PolicyConfig,
     PolicyEngine,
+    RangeRule,
     RuleBase,
     ScopedRule,
 )
@@ -95,6 +99,7 @@ class Runtime:
     #: 定时任务存储；调度器未启用或初始化失败时为 None。
     scheduler_store: ScheduleStore | None = None
     _started: bool = field(default=False, repr=False)
+    _prewarmed: bool = field(default=False, repr=False)
     _start_results: dict[str, str | None] = field(default_factory=dict, repr=False)
     _start_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
@@ -106,10 +111,18 @@ class Runtime:
 
         `prewarm=False` 是**急停专用**启动路径：只连接设备，不读全部点、
         不起后台轮询。总线慢或有设备离线时，全量预热能让 `switchboard stop`
-        等几十秒才发出第一条断开命令，与"急停不排队"冲突。
+        等几十秒才发出第一条断开命令，与"急停不排队"冲突。之后若同一
+        Runtime 再以 `prewarm=True` 调用 `start()`，会补做预热并启动 poller，
+        而不是因为已连接过就直接跳过。
         """
         async with self._start_lock:
             if self._started:
+                if prewarm and not self._prewarmed:
+                    results = dict(self._start_results)
+                    await self._prewarm(results)
+                    if self.poller is not None:
+                        await self.poller.start()
+                    self._prewarmed = True
                 return dict(self._start_results)
             results = await self.registry.connect_all()
             for device_id, error in results.items():
@@ -122,6 +135,7 @@ class Runtime:
                 if self.poller is not None:
                     await self.poller.start()
             self._started = True
+            self._prewarmed = prewarm
             self._start_results = dict(results)
             return results
 
@@ -156,6 +170,7 @@ class Runtime:
             if not self._started:
                 return
             self._started = False
+            self._prewarmed = False
             if self.poller is not None:
                 await self.poller.stop()
             await self.audit.stop()
@@ -414,8 +429,32 @@ def validate_policy(config: PolicyConfig, registry: DeviceRegistry) -> None:
                 _check_point(registry, rule.deny.device, point, rule.id)
         elif isinstance(rule, ScopedRule):
             _check_scope(rule, registry)
+            if isinstance(rule, RangeRule):
+                _check_range_targets_numeric(rule, registry)
         elif isinstance(rule, RuleBase):  # pragma: no cover - 当前类型已穷尽
             raise PolicyConfigError(f"未知策略规则类型: {type(rule).__name__}")
+
+
+def _check_range_targets_numeric(rule: RangeRule, registry: DeviceRegistry) -> None:
+    """range 规则只作用于数值点：位点没有大小比较，静默忽略等于保护失效。"""
+    bit_targets: list[str] = []
+    if rule.device is not None:
+        device = registry.get(rule.device)
+        names = rule.points or list(device.profile.points)
+        for name in names:
+            if device.spec(name).kind.is_bit:
+                bit_targets.append(f"{device.id}.{name}")
+    else:
+        for device in registry.all():
+            for name, spec in device.profile.points.items():
+                if (not rule.points or name in rule.points) and spec.kind.is_bit:
+                    bit_targets.append(f"{device.id}.{name}")
+    if bit_targets:
+        preview = "、".join(sorted(bit_targets)[:5])
+        raise PolicyConfigError(
+            f"策略规则 {rule.id!r} 是 range 规则，但指向了位点 {preview}；"
+            "位点只有开/关，不支持数值量程规则"
+        )
 
 
 def load_scenes(path: Path) -> SceneConfig:
@@ -501,6 +540,40 @@ def default_skills() -> list[Skill[Any]]:
     ]
 
 
+def _estop_hook(store: ScheduleStore) -> Callable[[str, str], None]:
+    """急停时推进调度库共享代次并作废所有已批准任务（从任何入口）。"""
+
+    def hook(actor: str, reason: str) -> None:
+        store.register_estop(
+            actor=actor, reason=reason or "急停触发，任务授权已失效"
+        )
+
+    return hook
+
+
+def _schedule_estop_generation_reader(
+    path: Path,
+) -> Callable[[], int | None]:
+    """读取调度库里的当前共享急停代次；查询失败返回 None（fail-closed）。"""
+
+    def read() -> int | None:
+        conn = sqlite3.connect(path, timeout=5.0)
+        try:
+            row = conn.execute(
+                "SELECT value FROM schedule_meta WHERE key = 'estop_generation'"
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            return None
+        try:
+            return int(row[0])
+        except (TypeError, ValueError):
+            return None
+
+    return read
+
+
 def build_runtime(
     config_dir: str | Path = "config",
     *,
@@ -577,7 +650,15 @@ def build_runtime(
                 approval_ttl_days=scheduler_settings.approval_ttl_days,
                 default_catch_up_grace_s=scheduler_settings.default_catch_up_grace_s,
             )
+            # 急停闩锁/代次跨进程共享：CLI `stop` 与运行中的 serve 读写同一份状态。
+            # 存储落在调度库同目录的共享 SQLite 文件；调度未启用时退回进程内状态。
+            estop_state = SqliteEstopState(schedule_path.parent / "estop_state.db")
+            gateway.set_estop_state(estop_state)
+            gateway.set_estop_hook(_estop_hook(scheduler_store))
             gateway.set_grant_verifier(scheduler_store.get_write_grant)
+            gateway.set_grant_generation_provider(
+                _schedule_estop_generation_reader(schedule_path)
+            )
         except Exception as exc:  # noqa: BLE001 - 调度存储故障不能拖垮设备读写
             logger.warning("定时任务存储不可用，已降级为关闭：%s", exc)
             scheduler_store = None

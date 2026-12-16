@@ -666,3 +666,88 @@ describe('useSwitchboard', () => {
     }
   })
 })
+
+describe('对话互斥与模型选择保持（回归）', () => {
+  it('对话请求在途时拒绝重复发送与切换模型', async () => {
+    const board = useSwitchboard()
+    board.providers.value = [
+      { name: 'deepseek', kind: 'openai_compat', model: 'deepseek-chat', key_set: true },
+      { name: 'other', kind: 'openai_compat', model: 'model-x', key_set: true },
+    ]
+    board.provider.value = 'deepseek'
+    board.model.value = 'deepseek-chat'
+    let release: (() => void) | undefined
+    fetchMock.mockImplementation((path: string) => {
+      if (path === '/api/chat') {
+        return new Promise((resolve) => {
+          release = () =>
+            resolve(
+              response({
+                session_id: 's-1',
+                provider: 'deepseek',
+                model: 'deepseek-chat',
+                reset: false,
+                reply: '完成',
+                pending: [],
+              }),
+            )
+        })
+      }
+      if (path === '/api/state') return Promise.resolve(response(emptyState))
+      if (path.startsWith('/api/audit')) return Promise.resolve(response({ records: [] }))
+      return Promise.resolve(response({}, 500))
+    })
+
+    const first = board.sendChat('第一条')
+    expect(board.chatBusy.value).toBe(true)
+    const chatCalls = fetchMock.mock.calls.filter(([path]) => path === '/api/chat').length
+
+    await board.sendChat('第二条')
+    board.selectProvider('other')
+
+    expect(fetchMock.mock.calls.filter(([path]) => path === '/api/chat').length).toBe(chatCalls)
+    expect(board.messages.value.filter((item) => item.role === 'user').map((item) => item.text)).toEqual([
+      '第一条',
+    ])
+    expect(board.provider.value).toBe('deepseek')
+    expect(board.toast.value.bad).toBe(true)
+
+    release!()
+    await first
+    expect(board.chatBusy.value).toBe(false)
+    board.stop()
+  })
+
+  it('设置保存后刷新模型列表时保留仍存在的当前 provider 选择', async () => {
+    const board = useSwitchboard()
+    board.provider.value = 'other'
+    board.model.value = 'model-x'
+    fetchMock.mockResolvedValue(
+      response({
+        default: 'deepseek',
+        providers: [
+          { name: 'deepseek', kind: 'openai_compat', model: 'deepseek-chat', key_set: true },
+          { name: 'other', kind: 'openai_compat', model: 'model-x', key_set: true },
+        ],
+      }),
+    )
+
+    await board.reloadModels()
+
+    expect(board.provider.value).toBe('other')
+    expect(board.modelLabel.value).toBe('model-x')
+    board.stop()
+  })
+
+  it('审计为空时清空旧计数文案', async () => {
+    const board = useSwitchboard()
+    board.auditInfo.value = '3 条 · 最新在上'
+    fetchMock.mockResolvedValue(response({ records: [] }))
+
+    await board.refreshAudit()
+
+    expect(board.auditEmpty.value).toBe(true)
+    expect(board.auditInfo.value).toBe('')
+    board.stop()
+  })
+})

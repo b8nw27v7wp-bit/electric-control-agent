@@ -73,7 +73,9 @@ def _common() -> argparse.ArgumentParser:
         "--config", default="config", help="配置目录（默认 ./config）"
     )
     parser.add_argument(
-        "--no-verify", action="store_true", help="跳过写后回读校验（不推荐）"
+        "--no-verify",
+        action="store_true",
+        help="跳过写后回读校验（不推荐；回执为 unverified，set 退出码 1）",
     )
     return parser
 
@@ -109,7 +111,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="操作风险等级，影响确认规则（默认 low）",
     )
     p_set.add_argument(
-        "--dry-run", action="store_true", help="只预演策略判定，不写硬件、不写审计"
+        "--dry-run",
+        action="store_true",
+        help="只预演策略判定，不写硬件、不写审计（ALLOW 退出码 0，DENY/CONFIRM 为 1）",
     )
 
     p_stop = sub.add_parser("stop", parents=[common], help="急停")
@@ -331,11 +335,8 @@ async def _stop(args: argparse.Namespace) -> int:
         if error:
             print(f"[warn] {device_id} 连接失败：{error}", file=sys.stderr)
     receipts = await rt.gateway.emergency_stop(device_id=args.device, actor="cli-estop")
-    if rt.scheduler_store is not None:
-        # 共享任务库：推进急停代次并作废旧授权，复位后需人工重新批准。
-        rt.scheduler_store.register_estop(
-            actor="cli-estop", reason="急停触发，任务授权已失效"
-        )
+    # 共享任务库的急停代次推进与授权作废由 gateway 的运行时钩子在急停时完成，
+    # 这里不再重复调用 register_estop（否则会双重递增代次）。
     if not receipts:
         print("没有可断开的开关点。")
         await rt.stop()
@@ -390,11 +391,9 @@ async def _audit(args: argparse.Namespace) -> int:
             print(f"无法读取审计文件 {source}：{exc}", file=sys.stderr)
             return 1
     else:
-        rt = await _prepare(args)
-        records = rt.audit.since(since) if since is not None else list(rt.audit)
-        degraded = rt.audit.degraded
-        degraded_reason = rt.audit.last_error
-        await rt.stop()
+        # CLI 每个进程都是全新内存，没有历史文件就没有可显示的记录；
+        # 不为此装配运行时/连接设备（设备离线时也能立即返回空结果）。
+        records = []
     args.file = source
 
     for problem in problems:
@@ -690,27 +689,28 @@ async def _selftest(args: argparse.Namespace) -> int:
 
 async def _chat(args: argparse.Namespace) -> int:
     rt = await _prepare(args)
-    llm_config = load_llm_config(args.config)
-
-    llm: LLMClient = build_llm(llm_config, provider=args.provider, model=args.model)
-    mode = describe_llm(llm_config, provider=args.provider, model=args.model)
-
-    session = AgentSession(
-        llm=llm,
-        skills=rt.skills,
-        registry=rt.registry,
-        resolver=rt.resolver,
-        gateway=rt.gateway,
-        shadow=rt.shadow,
-        scenes=rt.scenes,
-        history=rt.history.catalog if rt.history is not None else None,
-        weather=rt.weather,
-        schedules=rt.scheduler_store,
-        schedule_timezone=rt.settings.scheduler.timezone,
-    )
-
-    print(f"switchboard chat（{mode}，会话 {session.session_id}）。输入 exit 退出。")
+    session: AgentSession | None = None
     try:
+        llm_config = load_llm_config(args.config)
+
+        llm: LLMClient = build_llm(llm_config, provider=args.provider, model=args.model)
+        mode = describe_llm(llm_config, provider=args.provider, model=args.model)
+
+        session = AgentSession(
+            llm=llm,
+            skills=rt.skills,
+            registry=rt.registry,
+            resolver=rt.resolver,
+            gateway=rt.gateway,
+            shadow=rt.shadow,
+            scenes=rt.scenes,
+            history=rt.history.catalog if rt.history is not None else None,
+            weather=rt.weather,
+            schedules=rt.scheduler_store,
+            schedule_timezone=rt.settings.scheduler.timezone,
+        )
+
+        print(f"switchboard chat（{mode}，会话 {session.session_id}）。输入 exit 退出。")
         while True:
             try:
                 # 不要直接在事件循环里阻塞 input()：poll 模式的后台刷新与审计
@@ -730,7 +730,10 @@ async def _chat(args: argparse.Namespace) -> int:
             print(reply)
             await _chat_pending(session, rt)
     finally:
-        await session.aclose()
+        # build_llm 抛配置/密钥错误时 session 还没建好，也必须停止 runtime
+        #（刷新 poller、把审计队列刷盘）。
+        if session is not None:
+            await session.aclose()
         await rt.stop()
     return 0
 
@@ -800,7 +803,7 @@ async def _serve(args: argparse.Namespace) -> int:
         print("需要 fastapi 与 uvicorn：pip install -e '.[http]'", file=sys.stderr)
         raise SettingsError(str(exc)) from exc
 
-    app = create_app(runtime, llm_config, bind=host)
+    app = create_app(runtime, llm_config, bind=host, port=port)
     print(f"switchboard Web：http://{host}:{port}/  （Ctrl+C 退出）")
     server = uvicorn.Server(
         uvicorn.Config(app, host=host, port=port, log_level="info")

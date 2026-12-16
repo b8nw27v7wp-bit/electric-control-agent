@@ -57,8 +57,9 @@ function scaleText(point: DevicePointSpec): string {
           </div>
           <div class="device-actions">
             <button
-              v-if="row.device.mock && !isRoomDevice(row.device.id)"
+              v-if="row.device.mock"
               class="ghost"
+              data-testid="open-mock"
               @click="emit('openMock', row.device)"
             >
               模拟控制

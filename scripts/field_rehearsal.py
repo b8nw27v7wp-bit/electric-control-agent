@@ -153,6 +153,29 @@ def _markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+async def _stop_simulator(
+    proc: asyncio.subprocess.Process, *, timeout: float = 5.0
+) -> str | None:
+    """终止模拟器并等待退出；超时则强杀。返回非 None 表示清理异常。"""
+    if proc.returncode is not None:
+        return None
+    with suppress_errors():
+        proc.terminate()
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=timeout)
+    except TimeoutError:
+        with suppress_errors():
+            proc.kill()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=timeout)
+        except TimeoutError:
+            return f"模拟器进程未能终止（PID {proc.pid}）"
+        return f"模拟器未在 {timeout:g}s 内正常退出，已强制终止"
+    except Exception as exc:  # noqa: BLE001 - 清理失败要写进报告而非覆盖原异常
+        return f"停止模拟器失败：{type(exc).__name__}: {exc}"
+    return None
+
+
 async def _run_rehearsal(args: argparse.Namespace) -> dict[str, Any]:
     source = Path(args.config)
     profiles = load_devices(source / DEVICES_DIRNAME)
@@ -187,6 +210,7 @@ async def _run_rehearsal(args: argparse.Namespace) -> dict[str, Any]:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+        cleanup_warning: str | None = None
         try:
             try:
                 ready = await _wait_ready(ready_path, sim, args.start_timeout)
@@ -265,10 +289,7 @@ async def _run_rehearsal(args: argparse.Namespace) -> dict[str, Any]:
                 result["command"] = command
                 steps.append(result)
         finally:
-            with suppress_errors():
-                sim.terminate()
-            with suppress_errors():
-                await asyncio.wait_for(sim.wait(), timeout=5)
+            cleanup_warning = await _stop_simulator(sim)
 
     finished = datetime.now(UTC)
     report = {
@@ -278,8 +299,9 @@ async def _run_rehearsal(args: argparse.Namespace) -> dict[str, Any]:
         "started_at": started.isoformat(),
         "finished_at": finished.isoformat(),
         "simulator": ready,
+        "cleanup_warning": cleanup_warning,
         "steps": steps,
-        "ok": bool(steps) and all(step["ok"] for step in steps),
+        "ok": bool(steps) and all(step["ok"] for step in steps) and cleanup_warning is None,
     }
     return report
 

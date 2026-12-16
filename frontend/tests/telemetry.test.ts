@@ -169,3 +169,46 @@ describe('useTelemetry', () => {
     telemetry.stop()
   })
 })
+
+describe('useTelemetry 历史合并（回归）', () => {
+  it('本地已有实时样本时只补更早历史，同一时刻不以服务端口径重复占位', async () => {
+    let clock = 10_000
+    const devices = ref<Device[]>([])
+    const fetchMock = vi.fn().mockResolvedValue(
+      response({
+        enabled: true,
+        sample_interval_s: 5,
+        energy_kwh: 2.0,
+        peak_kw: 3,
+        peak_at: new Date(9_000).toISOString(),
+        voltage_v: 220,
+        current_a: 10,
+        circuits: {},
+        samples: [
+          { t: 7_000, power_kw: 1, voltage_v: 220, current_a: 10, energy_kwh: 1.0, circuits: {} },
+          { t: 9_000, power_kw: 1, voltage_v: 220, current_a: 10, energy_kwh: 1.2, circuits: {} },
+          { t: 10_500, power_kw: 1, voltage_v: 220, current_a: 10, energy_kwh: 2.0, circuits: {} },
+        ],
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const telemetry = useTelemetry(devices, { now: () => clock, windowMs: 120_000 })
+    devices.value = [meter(5)]
+    expect(telemetry.samples.value[0].t).toBe(10_000)
+    expect(telemetry.peak.value?.v).toBe(5)
+
+    await telemetry.restore()
+
+    // 本地 10_000 之后的服务端样本不混入；更早历史补进来且无重复时间戳。
+    const times = telemetry.samples.value.map((s) => s.t)
+    expect(new Set(times).size).toBe(times.length)
+    expect(times).toEqual([7_000, 9_000, 10_000])
+    expect(telemetry.samples.value.at(-1)?.points['energy_meter.power_total']).toEqual({
+      value: 5,
+      quality: 'good',
+    })
+    // 本地峰值 5 kW 高于服务端 3 kW，不被覆盖。
+    expect(telemetry.peak.value?.v).toBe(5)
+    telemetry.stop()
+  })
+})

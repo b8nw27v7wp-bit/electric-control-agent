@@ -42,6 +42,8 @@ class ChangeEvent:
 
     只包含 `value` 或 `quality` 发生变化（或首次出现）的更新；
     同一读数被后台 poller 反复刷新不会产生事件。
+    `removed=True` 表示该设备读数被 `forget()` 清空：`current` 是带
+    `quality=error`/`error="forgotten"` 的占位读数，供 SSE 订阅者感知失效。
     """
 
     device_id: str
@@ -49,6 +51,7 @@ class ChangeEvent:
     previous: PointReading | None
     current: PointReading
     changed_at: datetime
+    removed: bool = False
 
 
 class ShadowState:
@@ -58,6 +61,8 @@ class ShadowState:
         *,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        if capacity <= 0:
+            raise ValueError("capacity 必须为正")
         self._readings: dict[PointKey, PointReading] = {}
         self._capacity = capacity
         #: 单调时钟。陈旧判定必须用它：墙钟会被 NTP 步进/VM 快照恢复拉回，
@@ -187,9 +192,26 @@ class ShadowState:
     # -- 辅助 -------------------------------------------------------------- #
 
     def forget(self, device_id: str) -> None:
-        """设备被移除或确认离线时清空其读数。"""
+        """设备被移除或确认离线时清空其读数，并通知订阅者这些点已失效。"""
+        events: list[ChangeEvent] = []
+        changed_at = utcnow()
         for key in [k for k in self._readings if k[0] == device_id]:
-            del self._readings[key]
+            previous = self._readings.pop(key)
+            current = previous.with_quality(Quality.ERROR).model_copy(
+                update={"error": "forgotten"}
+            )
+            events.append(
+                ChangeEvent(
+                    device_id=previous.device_id,
+                    point=previous.point,
+                    previous=previous,
+                    current=current,
+                    changed_at=changed_at,
+                    removed=True,
+                )
+            )
+        for event in events:
+            self._notify(event)
 
     def __len__(self) -> int:
         return len(self._readings)

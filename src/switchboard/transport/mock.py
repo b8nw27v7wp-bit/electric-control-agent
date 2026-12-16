@@ -17,6 +17,7 @@ import asyncio
 
 from switchboard.errors import ProtocolError, TransportUnavailable
 from switchboard.models import PointKind
+from switchboard.transport._modbus import _MAX_BIT_COUNT, _MAX_REGISTER_COUNT
 from switchboard.transport.base import TransportConfig
 
 
@@ -92,6 +93,9 @@ class MockTransport:
             self._ensure()
             if count <= 0:
                 raise ValueError("count 必须为正")
+            limit = _MAX_BIT_COUNT if kind.is_bit else _MAX_REGISTER_COUNT
+            if count > limit:
+                raise ValueError(f"{kind} 单次最多读 {limit} 个单元，收到 {count}")
             self._check_address(kind, address, count)
             if kind.is_bit:
                 return [self._bits.get((kind, address + i), 0) for i in range(count)]

@@ -135,7 +135,10 @@ def parse_open_meteo(
     if code_raw is not None:
         if isinstance(code_raw, bool) or not isinstance(code_raw, (int, float)):
             raise WeatherError("天气响应 weather_code 不是整数")
-        code = int(code_raw)
+        code_number = float(code_raw)
+        if not math.isfinite(code_number) or not code_number.is_integer():
+            raise WeatherError("天气响应 weather_code 不是有限整数")
+        code = int(code_number)
     provider = config.provider
     coordinates = (
         f"{format_coordinate(provider.latitude, positive='N', negative='S')},"

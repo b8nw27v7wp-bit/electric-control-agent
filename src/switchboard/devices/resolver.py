@@ -62,6 +62,11 @@ class SignalConfig(BaseModel):
         # 所以每个绑定只贡献「name + aliases」这一组候选。
         seen: set[str] = set()
         for key, binding in self.signals.items():
+            if binding.name != key:
+                raise ValueError(
+                    f"信号键 {key!r} 与 name {binding.name!r} 不一致；"
+                    "信号名以字典键为准，不要在绑定里另写 name"
+                )
             for name in {binding.name or key, *binding.aliases}:
                 if name in seen:
                     raise ValueError(f"信号名重复: {name}")

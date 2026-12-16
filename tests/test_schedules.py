@@ -892,7 +892,9 @@ async def test_create_list_cancel_schedule_skills(tmp_path) -> None:
     assert not bad_when.ok
     assert len(store.list_tasks()) == 1
 
-    cancelled = await CancelScheduleSkill().run(CancelScheduleArgs(task_id=task_id), ctx)
+    cancelled = await CancelScheduleSkill().run(
+        CancelScheduleArgs(task_id=task_id, confirm=True), ctx
+    )
     assert cancelled.ok
     assert store.get_task(task_id) is not None
     after = store.get_task(task_id)

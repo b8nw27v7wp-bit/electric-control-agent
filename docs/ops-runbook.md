@@ -214,9 +214,11 @@ switchboard audit --file audit/audit.jsonl --export audit/export.jsonl
 - 所有写入必须经过 `CommandGateway`：策略 → 下发 → 回读 → 审计。
   不要为“快”关闭 `verify_readback`。
 - 急停三条路径：物理按钮、`switchboard stop`、`POST /api/estop`；
-  都不经过模型、不排队、不要求确认。急停覆盖全部可写输出：开关断开，
+  都不经过模型、不排在普通写入批次之后、不要求确认。急停覆盖全部可写输出：开关断开，
   模拟量写档案的 `emergency_value`（默认 `min_value`/0）；
-  `emergency_stop: false` 的点不参与。
+  `emergency_stop: false` 的点不参与。启用调度时急停闩锁与代次持久化在
+  `schedules/estop_state.db`，各进程共享；复位统一走页面/`POST /api/resume`
+  （记 `estop_reset` 审计），复位后已批准的定时任务需要重新批准。
 - 信号白名单（`signals.yaml`）是模型能力的边界；不要给模型开放未确认的点。
 
 ## 6. 常见故障
@@ -245,7 +247,8 @@ switchboard audit --file audit/audit.jsonl --export audit/export.jsonl
 python scripts/archive_release.py --include-audit
 ```
 
-归档包含配置、文档、审计样例、构建产物与带 SHA256 的 `manifest.json`。
+归档包含配置、文档、审计样例、构建产物与带 SHA256 的 `manifest.json`；
+`config/*.local.yaml`（含 `llm.local.yaml`）与 `.env*` 不进入归档。
 
 ## 8. 交付检查
 

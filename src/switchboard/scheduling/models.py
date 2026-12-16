@@ -70,6 +70,7 @@ class ScheduledTask(BaseModel):
     approval_revoked_at: datetime | None = None
     approval_reason: str = ""
     running_since: datetime | None = None
+    running_owner: str | None = None
 
 
 class ScheduleRun(BaseModel):

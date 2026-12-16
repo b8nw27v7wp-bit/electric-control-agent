@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
+import { parseMockSeedValue } from '../mockForm'
 import type { Device, MockState } from '../types'
 import ModalDialog from './ModalDialog.vue'
 
@@ -34,24 +35,22 @@ async function refreshMock(): Promise<void> {
   }
 }
 
+const seedError = ref('')
+
 async function seed(): Promise<void> {
   const point = writable.value.find((item) => item.name === selectedPoint.value)
   if (!point) return
-  let value: boolean | number
-  const raw = valueInput.value.trim()
-  if (point.kind === 'coil' || point.kind === 'discrete_input') {
-    value = ['1', 'true', 'on', '开', '是'].includes(raw.toLowerCase())
-  } else {
-    value = Number(raw)
-    if (Number.isNaN(value)) {
-      emit('toast', '请输入数字', true)
-      return
-    }
+  const parsed = parseMockSeedValue(point.kind, valueInput.value)
+  if (!parsed.ok) {
+    seedError.value = parsed.error
+    emit('toast', parsed.error, true)
+    return
   }
+  seedError.value = ''
   try {
     await api('/api/mock/seed', {
       method: 'POST',
-      body: JSON.stringify({ device: props.device.id, point: point.name, value }),
+      body: JSON.stringify({ device: props.device.id, point: point.name, value: parsed.value }),
     })
     emit('toast', '初值已写入')
     emit('refresh')
@@ -139,8 +138,9 @@ onMounted(() => {
     </div>
     <div class="form-row">
       <label>值</label>
-      <input v-model="valueInput" placeholder="true/false 或数字" />
+      <input v-model="valueInput" placeholder="true/false 或数字" @input="seedError = ''" />
     </div>
+    <p v-if="seedError" class="settings-error">{{ seedError }}</p>
     <button type="button" @click="seed">写入初值</button>
     <div class="faults">
       <button type="button" class="ghost" @click="toggleOffline">切换离线</button>

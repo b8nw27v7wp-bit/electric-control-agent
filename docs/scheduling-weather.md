@@ -41,7 +41,7 @@
 | `apply_weather_setpoint` | 读取天气 → 规则计算 → 检查死区 → 经网关写设定点；失败/越界不写 |
 | `create_schedule` | 创建**待人工批准**的定时任务，支持 `apply_weather_setpoint` / `set_temperature` / `set_switch` / `set_level` / `set_scene` |
 | `list_schedules` | 查看计划、下次执行时间、批准状态和最近结果 |
-| `cancel_schedule` | 取消任务并作废授权 |
+| `cancel_schedule` | 取消任务并作废授权；需用户同意后带 `confirm=true`（未确认会被拒绝） |
 
 Agent 工具会看到注入的当前时间（`Asia/Shanghai`）。系统提示明确要求：`create_schedule` 成功只代表待批准，不能声称已经生效。
 
@@ -50,8 +50,8 @@ Agent 工具会看到注入的当前时间（`Asia/Shanghai`）。系统提示�
 1. Agent 创建任务 → 状态 `pending_approval`，调度器不执行。
 2. 人工批准（调用 `POST /api/schedules/{id}/approve`，或 CLI `switchboard schedule approve ID`）：
    - 记录当前确认策略指纹 `confirm_policy_fingerprint()`；
-   - 记录任务库中共享的当前急停代次（`schedule_meta`，跨进程一致，不受调用方进程内存影响）；
-   - 校验任务未取消/未过期，计算下一次执行时间；
+   - 记录任务库中共享的当前急停代次（跨进程一致，不受调用方进程内存影响）；
+   - 校验任务未取消/未过期（授权到期或 `needs_reapproval` 可重新批准，已取消任务拒绝），计算下一次执行时间；
    - 授权有效期取 `approval_expires_at` 与任务 `expires_at` 较早者（默认 30 天）。
 3. 到点执行：
    - 调度器用保存的 Skill 参数执行，不调用 LLM，`actor = scheduler:<task_id>`；
@@ -68,12 +68,12 @@ Agent 工具会看到注入的当前时间（`Asia/Shanghai`）。系统提示�
 ## 调度与可靠性
 
 - 调度器只在 `switchboard serve` 运行时启动；部署时应把 `serve` 注册为后台服务（Windows 服务/开机启动项），否则到点不会执行。
-- 支持 5 字段 cron（分 时 日 月 周，`*`、列表、范围、步长，周字段 0/7 为周日）与单次 ISO 8601 时间；全部按 `runtime.yaml` 的 `scheduler.timezone`（默认 `Asia/Shanghai`）计算。
-- 任务与执行记录落 SQLite（默认 `schedules/schedules.db`，相对项目根、已 gitignore）。
-- 到点前先原子领取并推进 `next_run_at`，多进程/重启不重复执行同一计划时刻；执行中标记 `running_since`，上一次未结束时跳过本次。
+- 支持 5 字段 cron（分 时 日 月 周，`*`、列表、范围、步长，周字段 0/7 为周日）与单次 ISO 8601 时间；全部按 `runtime.yaml` 的 `scheduler.timezone`（默认 `Asia/Shanghai`）计算。夏令时跳变按绝对时间处理（重复时刻只执行一次、不存在的本地时刻跳过），闰日任务按日历搜索。
+- 任务与执行记录落 SQLite（默认 `schedules/schedules.db`，相对项目根、已 gitignore）；急停闩锁与代次在启用调度时共享持久化于同目录 `estop_state.db`，`serve`/CLI 各进程一致。
+- 到点前先原子领取并推进 `next_run_at`，多进程/重启不重复执行同一计划时刻；执行中标记 `running_since` 与实例 owner/心跳，其他实例不抢占仍存活的运行；上一次未结束时本次记为 `skipped` 并推进下次。
 - 服务停机错过时刻：宽限期内（默认 30 分钟，可逐任务设置）补跑一次；超过宽限期记 `missed` 并推进到下一次；单次任务标记错过并停用。
-- 启动时把上次中断遗留的 `running` 记失败并清占位，**不重放**可能已经发出的写入。
-- 急停期间调度器不启动任何任务。
+- 启动时只回收本实例、遗留或失联（心跳超时/本机进程已退出）的 `running` 记失败并清占位，**不重放**可能已经发出的写入。
+- 急停期间调度器不启动任何任务；任意入口触发急停（Web/CLI/Skill）都会推进共享代次并作废已批准授权，复位后需人工重新批准。
 
 ## 配置
 

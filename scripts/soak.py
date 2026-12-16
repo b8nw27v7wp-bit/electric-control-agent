@@ -90,6 +90,8 @@ async def _run(args: argparse.Namespace) -> int:
         if not args.write_target:
             raise SystemExit("--write-every 需要同时给 --write-target DEVICE.POINT")
         write_target = _split_target(args.write_target)
+    elif args.write_target:
+        raise SystemExit("--write-target 需要配合大于 0 的 --write-every")
 
     runtime = build_runtime(args.config, settings=settings)
     before = set(asyncio.all_tasks())
@@ -140,7 +142,9 @@ async def _run(args: argparse.Namespace) -> int:
                 )
                 writes += 1
                 receipts[receipt.status.value] += 1
-                next_write += args.write_every
+                # 基于当前时刻重新排下一次写入：写入耗时超过周期时
+                # 不再用 `next_write += write_every` 追赶造成突发写入。
+                next_write = monotonic() + args.write_every
 
             if now >= next_sample:
                 current, peak = tracemalloc.get_traced_memory()

@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import fnmatch
 import json
 import shutil
 from contextlib import suppress
@@ -45,6 +46,10 @@ import yaml
 from switchboard.config import DEVICES_DIRNAME, load_devices
 from switchboard.devices.profile import DeviceProfile, PointSpec
 from switchboard.models import PointKind, PointValue
+
+ROOT = Path(__file__).resolve().parent.parent
+#: 复制配置时绝不带走的本地/敏感文件。
+_IGNORED_PATTERNS = ("*.local.yaml", "*.local.yml", ".env", ".env.*")
 
 #: pymodbus 是可选依赖；导入失败时给可执行提示，而不是 traceback。
 ServerModbusTcpServer: Any
@@ -220,6 +225,60 @@ def build_devices(
     return devices
 
 
+def _copy_ignore(directory: str, names: list[str]) -> set[str]:
+    """copytree 过滤：本地覆盖/敏感文件与符号链接不进入生成配置。"""
+    ignored: set[str] = set()
+    base = Path(directory)
+    for name in names:
+        if any(fnmatch.fnmatch(name, pattern) for pattern in _IGNORED_PATTERNS):
+            ignored.add(name)
+            continue
+        if (base / name).is_symlink():
+            ignored.add(name)
+    return ignored
+
+
+def _check_emit_target(source: Path, target: Path, *, force: bool) -> None:
+    """校验 --emit-config 目标，避免 --force 删除仓库/家目录/任意目录。"""
+    src = source.resolve()
+    dst = target.resolve()
+    if dst == src:
+        raise SystemExit("--emit-config 不能覆盖源配置目录")
+    if dst.is_relative_to(src) or src.is_relative_to(dst):
+        raise SystemExit(
+            f"--emit-config 目标 {target} 不能与源配置目录 {source} 互相包含"
+        )
+    protected = {
+        Path(dst.anchor),
+        Path.home().resolve(),
+        Path.cwd().resolve(),
+        ROOT.resolve(),
+        src,
+    }
+    for item in protected:
+        if dst == item or item.is_relative_to(dst):
+            raise SystemExit(
+                f"拒绝使用 {target} 作为 --emit-config 目标："
+                "它是文件系统根、家目录、项目根、当前目录或源配置目录及其上级"
+            )
+    if not target.exists():
+        return
+    if target.is_symlink() or not target.is_dir():
+        raise SystemExit(f"--emit-config 目标 {target} 已存在且不是普通目录")
+    if not force:
+        raise SystemExit(f"{target} 已存在；加 --force 覆盖")
+    # 只允许覆盖空目录或此前由 sim_device 生成的配置目录，防止误删无关文件。
+    is_empty = not any(target.iterdir())
+    looks_emitted = (target / DEVICES_DIRNAME).is_dir() and (
+        target / "runtime.yaml"
+    ).is_file()
+    if not is_empty and not looks_emitted:
+        raise SystemExit(
+            f"拒绝 --force 覆盖 {target}：它不是空目录，也不像 --emit-config "
+            "生成的配置目录（缺少 devices/ 与 runtime.yaml）"
+        )
+
+
 def emit_config(
     source: Path,
     target: Path,
@@ -229,14 +288,15 @@ def emit_config(
     units: dict[str, int],
     force: bool,
 ) -> None:
-    """复制配置，把每台设备的 transport 改成本机 TCP 模拟器。"""
-    if target.resolve() == source.resolve():
-        raise SystemExit("--emit-config 不能覆盖源配置目录")
+    """复制配置，把每台设备的 transport 改成本机 TCP 模拟器。
+
+    `force=True` 仅允许覆盖空目录或此前生成过的模拟器配置目录；
+    复制时跳过 `*.local.yaml`、`.env*` 与符号链接。
+    """
+    _check_emit_target(source, target, force=force)
     if target.exists():
-        if not force:
-            raise SystemExit(f"{target} 已存在；加 --force 覆盖")
         shutil.rmtree(target)
-    shutil.copytree(source, target)
+    shutil.copytree(source, target, ignore=_copy_ignore)
 
     connect_host = "127.0.0.1" if host in {"0.0.0.0", "::", ""} else host
     for path in sorted((target / DEVICES_DIRNAME).glob("*.y*ml")):
@@ -261,10 +321,37 @@ def emit_config(
     if runtime_path.exists():
         runtime = yaml.safe_load(runtime_path.read_text(encoding="utf-8")) or {}
         runtime.setdefault("state_refresh", {})["mode"] = "pull"
+        # 模拟/演练配置不启用调度器：共享急停状态绑定在调度库上，
+        # 演练里 hardware_check --estop 后的 soak 不应被上一个进程的闩锁拒绝。
+        runtime.setdefault("scheduler", {})["enabled"] = False
         runtime_path.write_text(
             yaml.safe_dump(runtime, allow_unicode=True, sort_keys=False),
             encoding="utf-8",
         )
+
+
+def _server_port(server: Any) -> int:
+    """读取实际监听端口；优先使用 asyncio.Server 的公开 `sockets` 属性。"""
+    transport = getattr(server, "transport", None)
+    sockets: Any = None
+    if isinstance(transport, asyncio.Server):
+        sockets = transport.sockets
+    elif transport is not None:
+        get_extra = getattr(transport, "get_extra_info", None)
+        if callable(get_extra):
+            name = get_extra("sockname")
+            if isinstance(name, tuple) and len(name) >= 2:
+                return int(name[1])
+        sockets = getattr(transport, "sockets", None)
+    if sockets:
+        for sock in sockets:
+            try:
+                name = sock.getsockname()
+            except OSError:
+                continue
+            if isinstance(name, tuple) and len(name) >= 2:
+                return int(name[1])
+    raise SystemExit("无法从 pymodbus 服务端获取实际监听端口（请显式指定非 0 端口）")
 
 
 def _write_ready(path: Path, payload: dict[str, Any]) -> None:
@@ -299,7 +386,7 @@ async def _run(args: argparse.Namespace) -> int:
     if not server.is_active():
         raise SystemExit("模拟从站未能启动")
 
-    actual_port = server.transport.sockets[0].getsockname()[1]
+    actual_port = _server_port(server)
     emitted: str | None = None
     if args.emit_config:
         target = Path(args.emit_config)
@@ -392,7 +479,11 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help="写一份指向本模拟器的配置副本（实际端口写入 transport）",
     )
-    parser.add_argument("--force", action="store_true", help="--emit-config 覆盖已存在目录")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="--emit-config 覆盖已存在的空目录或此前生成的模拟器配置目录（拒绝仓库根/家目录等）",
+    )
     parser.add_argument(
         "--ready-file",
         default=None,

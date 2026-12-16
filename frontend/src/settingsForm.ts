@@ -54,6 +54,22 @@ export function formFromProvider(provider: ProviderSettings): ProviderFormState 
 }
 
 /** 新 provider 的默认表单：保守但可直接用。 */
+/**
+ * 表单级校验：只检查保存/探测前必须填对的字段。
+ * 与后端一致：只有 openai_compat 强制要求 base_url，anthropic 允许留空。
+ */
+export function validateProviderForm(
+  kind: string,
+  model: string,
+  baseUrl: string,
+): string | null {
+  if (!model.trim()) return 'model 不能为空'
+  if (asKind(kind) === 'openai_compat' && !baseUrl.trim()) {
+    return 'openai_compat 必须填 Base URL（含 /v1）'
+  }
+  return null
+}
+
 export function emptyForm(): ProviderFormState {
   return {
     kind: 'openai_compat',

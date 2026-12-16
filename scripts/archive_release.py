@@ -22,6 +22,7 @@ import json
 import subprocess
 import sys
 import zipfile
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,10 @@ EXCLUDE_DIRS = {
     ".ruff_cache",
     "audit",
 }
+#: 本地覆盖层/敏感文件绝不进发布包。`config/llm.local.yaml` 在凭据库不可用
+#: 时含明文 API key（见 settings.py）；按文件名后缀一并兜住同类本地覆盖。
+EXCLUDE_RELATIVE_PATHS = frozenset({Path("config/llm.local.yaml")})
+LOCAL_OVERRIDE_SUFFIXES = (".local.yaml", ".local.yml")
 
 
 def _git(*args: str) -> str:
@@ -78,35 +83,58 @@ def _has_symlink_component(path: Path) -> bool:
     return False
 
 
-def _iter_files(include_audit: bool, include_dist: bool):
+def _is_excluded(path: Path) -> bool:
+    """按仓库相对路径判断是否排除（目录名、本地覆盖/敏感文件）。"""
+    rel = path.relative_to(ROOT)
+    if any(part in EXCLUDE_DIRS for part in rel.parts):
+        return True
+    if rel in EXCLUDE_RELATIVE_PATHS:
+        return True
+    name = rel.name.lower()
+    return bool(
+        rel.parts and rel.parts[0] == "config" and name.endswith(LOCAL_OVERRIDE_SUFFIXES)
+    )
+
+
+def _is_safe_file(path: Path) -> bool:
+    """普通文件、路径上无符号链接，且解析后仍在仓库根内。"""
+    if _has_symlink_component(path) or path.is_symlink() or not path.is_file():
+        return False
+    try:
+        path.resolve().relative_to(ROOT.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def _iter_files(include_audit: bool, include_dist: bool) -> Iterator[Path]:
     for name in INCLUDE_DIRS:
         base = ROOT / name
-        if not base.exists():
+        if not base.exists() or base.is_symlink():
             continue
         for path in sorted(base.rglob("*")):
-            if _has_symlink_component(path):
+            if not _is_safe_file(path):
                 continue
-            if not path.is_file():
-                continue
-            if any(part in EXCLUDE_DIRS for part in path.relative_to(ROOT).parts):
+            if _is_excluded(path):
                 continue
             yield path
     for name in INCLUDE_FILES:
         path = ROOT / name
-        if path.is_file() and not path.is_symlink():
+        if _is_safe_file(path) and not _is_excluded(path):
             yield path
     if include_audit:
         audit_dir = ROOT / "audit"
-        if audit_dir.exists():
+        if audit_dir.exists() and not _has_symlink_component(audit_dir):
             for path in sorted(audit_dir.glob("*.jsonl")):
-                yield path
+                if _is_safe_file(path):
+                    yield path
     if include_dist:
         dist_dir = ROOT / "dist"
-        if dist_dir.exists():
-            for path in sorted(dist_dir.glob("switchboard-*.whl")):
-                yield path
-            for path in sorted(dist_dir.glob("switchboard-*.tar.gz")):
-                yield path
+        if dist_dir.exists() and not _has_symlink_component(dist_dir):
+            for pattern in ("switchboard-*.whl", "switchboard-*.tar.gz"):
+                for path in sorted(dist_dir.glob(pattern)):
+                    if _is_safe_file(path):
+                        yield path
 
 
 def build_archive(output: Path, *, include_audit: bool, include_dist: bool) -> dict[str, Any]:

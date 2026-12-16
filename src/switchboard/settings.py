@@ -63,7 +63,7 @@ EDITABLE_PROVIDER_FIELDS = frozenset(
 class ProviderConfig(BaseModel):
     """一个模型提供方。`kind` 决定用哪个适配器。"""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal["anthropic", "openai_compat"] = "openai_compat"
     model: str = ""
@@ -107,7 +107,7 @@ class ProviderConfig(BaseModel):
 class LLMConfig(BaseModel):
     """`config/llm.yaml` + `config/llm.local.yaml` 合并后的模型配置。"""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     #: 空字符串只在「一个 provider 都没有」时合法；调用模型前必须配置。
     default: str = ""
@@ -256,13 +256,23 @@ class RuntimeSettings(BaseModel):
 def _read_yaml(path: Path) -> dict[str, Any]:
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
-        raise SettingsError(f"{path.name} YAML 解析失败: {exc}") from exc
+    except (yaml.YAMLError, UnicodeDecodeError, OSError) as exc:
+        raise SettingsError(f"{path.name} 读取或解析失败: {exc}") from exc
     if raw is None:
         return {}
     if not isinstance(raw, dict):
         raise SettingsError(f"{path.name} 顶层必须是映射（mapping）")
     return raw
+
+
+def _providers_mapping(raw: dict[str, Any], source: str) -> dict[str, Any]:
+    """取 `providers` 段并确认它是映射；格式不对统一抛 SettingsError。"""
+    providers = raw.get("providers")
+    if providers is None:
+        return {}
+    if not isinstance(providers, dict):
+        raise SettingsError(f"{source}: providers 必须是映射")
+    return providers
 
 
 def list_provider_origins(config_dir: str | Path) -> dict[str, Literal["base", "local", "both"]]:
@@ -274,8 +284,8 @@ def list_provider_origins(config_dir: str | Path) -> dict[str, Literal["base", "
     base_path = root / LLM_FILENAME
     base: dict[str, Any] = _read_yaml(base_path) if base_path.exists() else {}
     local = _read_local_raw(config_dir)
-    base_names = set((base.get("providers") or {}).keys())
-    local_names = set((local.get("providers") or {}).keys())
+    base_names = set(_providers_mapping(base, LLM_FILENAME))
+    local_names = set(_providers_mapping(local, LOCAL_LLM_FILENAME))
     origins: dict[str, Literal["base", "local", "both"]] = {}
     for name in base_names | local_names:
         if name in base_names and name in local_names:
@@ -299,16 +309,18 @@ def _merge_llm(
     if not local:
         return base, {}
 
-    local_providers = local.get("providers") or {}
-    if not isinstance(local_providers, dict):
-        raise SettingsError(f"{LOCAL_LLM_FILENAME}: providers 必须是映射")
+    local_providers = _providers_mapping(local, LOCAL_LLM_FILENAME)
+    base_providers = _providers_mapping(base, LLM_FILENAME)
 
-    providers: dict[str, Any] = dict(base.get("providers") or {})
+    providers: dict[str, Any] = dict(base_providers)
     api_keys: dict[str, str] = {}
     for name, overlay in local_providers.items():
         if not isinstance(overlay, dict):
             raise SettingsError(f"{LOCAL_LLM_FILENAME}: providers.{name} 必须是映射")
-        current: dict[str, Any] = dict(providers.get(name) or {})
+        existing = providers.get(name)
+        if existing is not None and not isinstance(existing, dict):
+            raise SettingsError(f"{LLM_FILENAME}: providers.{name} 必须是映射")
+        current: dict[str, Any] = dict(existing or {})
         for field_name, value in overlay.items():
             if field_name == "api_key":
                 if isinstance(value, str) and value.strip():
@@ -403,20 +415,26 @@ def _write_local(config_dir: str | Path, local: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def _validate_local(config_dir: str | Path, local: dict[str, Any]) -> None:
+    """只做校验、不写文件：失败抛 SettingsError，供凭据库变更前预演。"""
+    root = Path(config_dir)
+    base_path = root / LLM_FILENAME
+    base: dict[str, Any] = _read_yaml(base_path) if base_path.exists() else {}
+    try:
+        merged, api_keys = _merge_llm(base, local)
+        LLMConfig.model_validate({**merged, "api_keys": api_keys})
+    except SettingsError:
+        raise
+    except Exception as exc:
+        raise SettingsError(f"配置未通过校验，未写入: {exc}") from exc
+
+
 def _commit_local(config_dir: str | Path, local: dict[str, Any]) -> LLMConfig:
     """写前校验 → 原子写 → 回读校验；回读失败则恢复旧文件内容。
 
     与设备写入同一条纪律：改配置也要能证实结果，不能「写进去就算成功」。
     """
-    root = Path(config_dir)
-    base_path = root / LLM_FILENAME
-    base: dict[str, Any] = _read_yaml(base_path) if base_path.exists() else {}
-
-    merged, api_keys = _merge_llm(base, local)
-    try:
-        LLMConfig.model_validate({**merged, "api_keys": api_keys})
-    except Exception as exc:
-        raise SettingsError(f"配置未通过校验，未写入: {exc}") from exc
+    _validate_local(config_dir, local)
 
     path = local_settings_path(config_dir)
     previous = path.read_text(encoding="utf-8") if path.exists() else None
@@ -462,18 +480,21 @@ def save_provider(
         raise SettingsError(f"不可编辑的字段: {', '.join(sorted(unknown))}")
 
     local = _read_local_raw(config_dir)
-    providers = dict(local.get("providers") or {})
-    overlay: dict[str, Any] = dict(providers.get(name) or {})
+    providers = dict(_providers_mapping(local, LOCAL_LLM_FILENAME))
+    existing_overlay = providers.get(name)
+    if existing_overlay is not None and not isinstance(existing_overlay, dict):
+        raise SettingsError(f"{LOCAL_LLM_FILENAME}: providers.{name} 必须是映射")
+    overlay: dict[str, Any] = dict(existing_overlay or {})
     overlay.update(patch)
+
+    store = secret_store()
+    key_op: tuple[str, str] | None = None
     if api_key is not None:
         value = api_key.strip()
-        if secret_store().kind == "keyring":
-            # 凭据库可用时明文绝不落文件：写库成功才把文件里的旧明文字段删掉
-            if value:
-                secret_store().set(name, value)
-            else:
-                secret_store().delete(name)
+        if store.kind == "keyring":
+            # 凭据库可用时明文绝不落文件；先记录操作，等配置校验通过再执行。
             overlay.pop("api_key", None)
+            key_op = ("set", value) if value else ("delete", "")
         elif value:
             overlay["api_key"] = value
         else:
@@ -486,7 +507,28 @@ def save_provider(
         local["providers"] = providers
     else:
         local.pop("providers", None)
-    return _commit_local(config_dir, local)
+
+    # 1) 先预校验：配置非法时绝不动凭据库，也不写文件
+    _validate_local(config_dir, local)
+
+    # 2) 配置合法后才改凭据库；落盘失败时恢复原密钥
+    previous_key: str | None = None
+    if key_op is not None:
+        previous_key = store.get(name)
+        if key_op[0] == "set":
+            store.set(name, key_op[1])
+        else:
+            store.delete(name)
+    try:
+        return _commit_local(config_dir, local)
+    except Exception:
+        if key_op is not None:
+            with contextlib.suppress(Exception):
+                if previous_key is None:
+                    store.delete(name)
+                else:
+                    store.set(name, previous_key)
+        raise
 
 
 def migrate_plaintext_keys(config_dir: str | Path) -> list[str]:
@@ -528,13 +570,13 @@ def delete_provider(config_dir: str | Path, name: str) -> LLMConfig:
     root = Path(config_dir)
     base_path = root / LLM_FILENAME
     base: dict[str, Any] = _read_yaml(base_path) if base_path.exists() else {}
-    if name in (base.get("providers") or {}):
+    if name in _providers_mapping(base, LLM_FILENAME):
         raise SettingsError(
             f"{name!r} 定义在 {LLM_FILENAME} 基线上，界面无法删除；请编辑该文件"
         )
 
     local = _read_local_raw(config_dir)
-    providers = dict(local.get("providers") or {})
+    providers = dict(_providers_mapping(local, LOCAL_LLM_FILENAME))
     if name not in providers:
         raise SettingsError(f"没有可删除的 provider {name!r}")
     providers.pop(name)
@@ -544,10 +586,22 @@ def delete_provider(config_dir: str | Path, name: str) -> LLMConfig:
         local.pop("providers", None)
     if local.get("default") == name:
         local.pop("default", None)
-    # 顺手清掉凭据库里的条目，避免删除后密钥继续留在系统里
-    if secret_store().kind == "keyring":
-        secret_store().delete(name)
-    return _commit_local(config_dir, local)
+
+    # 校验删除后的配置仍然合法；失败时既不改文件也不删凭据库
+    _validate_local(config_dir, local)
+
+    store = secret_store()
+    removed_key: str | None = None
+    if store.kind == "keyring":
+        removed_key = store.get(name)
+        store.delete(name)
+    try:
+        return _commit_local(config_dir, local)
+    except Exception:
+        if store.kind == "keyring" and removed_key is not None:
+            with contextlib.suppress(Exception):
+                store.set(name, removed_key)
+        raise
 
 
 def save_default(config_dir: str | Path, name: str) -> LLMConfig:

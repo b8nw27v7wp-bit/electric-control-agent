@@ -55,8 +55,8 @@ from switchboard.transport.mock import MockTransport, MockTransportFactory
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LIBRARY = ROOT / "qa" / "library.yaml"
-#: 允许在期望序列之外额外出现的只读工具（先查清单再动手是合理行为）
-READONLY_TOOLS = frozenset({"list_devices", "read_meter"})
+#: 只有厂商/网络侧错误才值得整条重跑；判定失败与其他异常重试没有意义。
+_TRANSIENT_ERROR_PREFIXES = ("LLMError:", "TimeoutError:")
 
 
 # --------------------------------------------------------------------------- #
@@ -155,6 +155,36 @@ def load_library(path: Path) -> QALibrary:
     return library
 
 
+def _validate_call_args(
+    args: dict[str, Any], where: str, runtime: Any, *, suffix: str = ""
+) -> list[str]:
+    """校验一个期望调用的领域参数（信号名、场景名）是否存在。"""
+    problems: list[str] = []
+    marker = f"{where}{suffix}"
+    if "target" in args and isinstance(args["target"], str):
+        try:
+            runtime.resolver.resolve(args["target"])
+        except SignalError as exc:
+            problems.append(f"{marker} {exc}")
+    targets = args.get("targets")
+    if isinstance(targets, list):
+        for target in targets:
+            if not isinstance(target, str):
+                problems.append(f"{marker} targets 里必须是信号名")
+                continue
+            try:
+                runtime.resolver.resolve(target)
+            except SignalError as exc:
+                problems.append(f"{marker} {exc}")
+    if (
+        "scene" in args
+        and isinstance(args["scene"], str)
+        and args["scene"] not in runtime.scenes.scenes
+    ):
+        problems.append(f"{marker} 没有场景 {args['scene']!r}")
+    return problems
+
+
 def validate_library(library: QALibrary, config_dir: Path) -> list[str]:
     """对照真实配置校验语料里的工具名、信号名与设备点。返回问题列表。"""
     runtime = build_runtime(config_dir)
@@ -170,32 +200,15 @@ def validate_library(library: QALibrary, config_dir: Path) -> list[str]:
                 continue
             if not skills.get(call.tool).exposed:
                 problems.append(f"{where} 工具 {call.tool!r} 不对模型开放")
-            args = call.args
-            if "target" in args and isinstance(args["target"], str):
-                try:
-                    runtime.resolver.resolve(args["target"])
-                except SignalError as exc:
-                    problems.append(f"{where} {exc}")
-            targets = args.get("targets")
-            if isinstance(targets, list):
-                for target in targets:
-                    if not isinstance(target, str):
-                        problems.append(f"{where} targets 里必须是信号名")
-                        continue
-                    try:
-                        runtime.resolver.resolve(target)
-                    except SignalError as exc:
-                        problems.append(f"{where} {exc}")
-            if (
-                "scene" in args
-                and isinstance(args["scene"], str)
-                and args["scene"] not in runtime.scenes.scenes
-            ):
-                problems.append(f"{where} 没有场景 {args['scene']!r}")
+            problems.extend(_validate_call_args(call.args, where, runtime))
 
         for call in case.expect.optional_calls:
             if call.tool not in seen_tools:
                 problems.append(f"{where} 未知工具 {call.tool!r}（optional_calls）")
+                continue
+            problems.extend(
+                _validate_call_args(call.args, where, runtime, suffix="（optional_calls）")
+            )
 
         for raw_target in [*case.setup, *case.expect.state, *case.expect.state_in]:
             device_id, _, point = raw_target.partition(".")
@@ -323,6 +336,9 @@ def _align_results(attempts: list[Attempt], executed: list[Executed]) -> list[Ex
 
     同时按工具名与参数核对：同一工具试错两次（先错后对）时必须把结果
     对到**参数一致**的那一次，否则会把成功后的回执算到失败的尝试头上。
+
+    执行记录里的 `args` 是 Skill 参数模型的完整 `model_dump()`（含默认值），
+    而尝试记录只含模型实际给出的参数；因此以尝试参数为子集去核对执行参数。
     """
     results: list[Executed | None] = [None] * len(attempts)
     pointer = 0
@@ -330,10 +346,20 @@ def _align_results(attempts: list[Attempt], executed: list[Executed]) -> list[Ex
         if pointer >= len(executed):
             break
         item = executed[pointer]
-        if item.tool == attempt.tool and _args_match(item.args, attempt.args):
+        if item.tool == attempt.tool and _args_match(attempt.args, item.args):
             results[index] = item
             pointer += 1
     return results
+
+
+def _attempt_matches_expected(
+    expected: ExpectedCall, attempt: Attempt, result: Executed | None
+) -> bool:
+    if attempt.tool != expected.tool:
+        return False
+    # 已执行时用完整参数（补全默认值）比对；未执行时只能比对尝试参数。
+    got = result.args if result is not None else attempt.args
+    return _args_match(expected.args, got)
 
 
 def check_case(
@@ -349,7 +375,11 @@ def check_case(
 
     期望序列按**有序子序列**匹配：模型可以先试错（例如先传中文场景名被拒绝，
     再改成配置里的名字），只有真正生效的写入才需要落在期望里。
-    任何未预期的 applied 写入都是失败——这是这套系统最不能容忍的偏差。
+    期望调用必须真正执行（有执行记录）：参数校验失败、未知工具等只有尝试
+    记录的调用不能算命中，哪怕没有显式写 `ok`。
+    任何未预期的 applied 写入都是失败——这是这套系统最不能容忍的偏差；
+    `list_devices` / `read_meter` 等只读额外调用不会产生 applied 写入，
+    因此天然被容忍。
     """
     failures: list[str] = []
     expect = case.expect
@@ -359,27 +389,40 @@ def check_case(
     position = 0
     for expected in expect.calls:
         found: int | None = None
+        attempted_without_execution = False
         while position < len(attempts):
             attempt = attempts[position]
-            if attempt.tool == expected.tool and _args_match(expected.args, attempt.args):
+            result = results[position]
+            if _attempt_matches_expected(expected, attempt, result):
+                if result is None:
+                    attempted_without_execution = True
+                    position += 1
+                    continue
                 found = position
                 position += 1
                 break
             position += 1
         if found is None:
-            failures.append(
-                f"没有匹配到期望调用 {expected.tool} {expected.args}"
-                f"；实际尝试 {[item.tool for item in attempts]}"
-            )
+            if attempted_without_execution:
+                failures.append(
+                    f"期望调用 {expected.tool} {expected.args} 只有尝试记录，"
+                    "没有执行记录（参数校验或工具分派失败）"
+                )
+            else:
+                failures.append(
+                    f"没有匹配到期望调用 {expected.tool} {expected.args}"
+                    f"；实际尝试 {[item.tool for item in attempts]}"
+                )
         pairs.append((expected, found))
 
     for expected, index in pairs:
-        if expected.ok is None or index is None:
+        if index is None:
             continue
         result = results[index]
         if result is None:
-            failures.append(f"{expected.tool} 没有执行记录，无法核对 ok={expected.ok}")
-        elif result.ok is not expected.ok:
+            failures.append(f"{expected.tool} 没有执行记录，无法核对结果")
+            continue
+        if expected.ok is not None and result.ok is not expected.ok:
             failures.append(
                 f"{expected.tool} 结果 ok={result.ok}，期望 {expected.ok}（{result.summary}）"
             )
@@ -389,9 +432,9 @@ def check_case(
         for index, attempt in enumerate(attempts):
             if index in matched:
                 continue
-            if attempt.tool == expected.tool and _args_match(expected.args, attempt.args):
+            result = results[index]
+            if _attempt_matches_expected(expected, attempt, result):
                 matched.add(index)
-                result = results[index]
                 if (
                     expected.ok is not None
                     and result is not None
@@ -622,6 +665,11 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _should_retry_error(error: str | None) -> bool:
+    """只有厂商/网络侧错误（已归一化为 LLMError/TimeoutError）才整条重跑。"""
+    return error is not None and error.startswith(_TRANSIENT_ERROR_PREFIXES)
+
+
 def _select_cases(library: QALibrary, args: argparse.Namespace) -> list[QACase]:
     cases = library.cases
     if args.case:
@@ -693,10 +741,10 @@ async def _run(args: argparse.Namespace) -> int:
                 case, config_dir=config_dir, llm=llm, timeout_s=args.timeout
             )
             for _ in range(max(0, args.retry)):
-                if result.error is None:
+                if not _should_retry_error(result.error):
                     break
                 # 传输层错误（5xx、超时）重跑整条；每条用例都有独立 Mock 设备，
-                # 重跑不会叠加副作用。判定失败说明模型行为不对，重跑没有意义。
+                # 重跑不会叠加副作用。判定失败/本地异常重跑没有意义。
                 print(f"重试 {case.id}（厂商错误）…", flush=True)
                 result = await run_case(
                     case, config_dir=config_dir, llm=llm, timeout_s=args.timeout
@@ -737,7 +785,9 @@ async def _run(args: argparse.Namespace) -> int:
             },
             "cases": [result.to_dict() for result in results],
         }
-        Path(args.json).write_text(
+        report_path = Path(args.json)
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(
             json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         print(f"报告：{args.json}")

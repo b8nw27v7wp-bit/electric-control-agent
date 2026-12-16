@@ -99,7 +99,14 @@ def _check_write_request(kind: PointKind, values: list[int]) -> None:
     if len(values) > limit:
         raise ValueError(f"{kind} 单次最多写 {limit} 个单元，收到 {len(values)}")
     for value in values:
-        if not 0 <= value <= 0xFFFF:
+        if kind.is_bit:
+            if isinstance(value, bool):
+                continue
+            if not isinstance(value, int) or value not in (0, 1):
+                raise ValueError(f"位区写值必须是 0/1，收到 {value!r}")
+        elif not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError(f"寄存器写值必须是整数，收到 {value!r}")
+        elif not 0 <= value <= 0xFFFF:
             raise ValueError(f"值 {value} 超出 16 位范围")
 
 

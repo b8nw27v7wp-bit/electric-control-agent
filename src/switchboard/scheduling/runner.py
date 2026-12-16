@@ -11,7 +11,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import ValidationError
@@ -111,25 +111,111 @@ class SchedulerRunner:
         """处理一次到期任务（测试可直接调用）。返回本次实际执行/尝试的记录。"""
         moment = now or self._now()
         if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=utcnow().tzinfo)
+            moment = moment.replace(tzinfo=UTC)
+        # 所有 SQLite 访问放到线程里，避免调度循环阻塞事件循环（Web/SSE/急停）。
+        try:
+            await asyncio.to_thread(self.store.heartbeat, moment)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 心跳失败不能停掉调度
+            logger.warning("刷新调度实例心跳失败: %s", exc)
         if self.gateway.halted:
             # 急停期间不启动任何任务；已有授权全部作废，复位后需要人工重新批准。
-            self.store.require_reapproval_for_all(
-                actor="scheduler", reason="急停触发，任务授权已失效", now=moment
-            )
+            try:
+                await asyncio.to_thread(
+                    self.store.require_reapproval_for_all,
+                    actor="scheduler",
+                    reason="急停触发，任务授权已失效",
+                    now=moment,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("急停时标记待重新批准失败: %s", exc)
             return []
-        claimed = self.store.claim_due_tasks(moment)
+        claimed = await asyncio.to_thread(self.store.claim_due_tasks, moment)
         runs: list[ScheduleRun] = []
         for task, run in claimed:
-            finished = await self._execute(task, run, moment)
+            try:
+                finished = await self._execute(task, run, moment)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 单个任务异常不能中断其余已领取任务
+                logger.exception("定时任务 %s 执行器异常: %s", task.id, exc)
+                detail = f"调度执行器异常：{type(exc).__name__}: {exc}"[:2000]
+                await self._finish_run_safely(
+                    task, run, RunStatus.FAILED, detail, {}, moment
+                )
+                finished = run.model_copy(
+                    update={
+                        "status": RunStatus.FAILED,
+                        "detail": detail,
+                        "finished_at": moment,
+                    }
+                )
             runs.append(finished)
         return runs
+
+    async def _audit_event(
+        self,
+        event: str,
+        *,
+        actor: str,
+        detail: str,
+        data: dict[str, Any],
+    ) -> None:
+        """写调度审计事件；任何异常只记录日志，不影响任务收尾与其余任务。"""
+        try:
+            await asyncio.to_thread(
+                self.audit.record_event,
+                event,
+                actor=actor,
+                detail=detail,
+                data=data,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("写定时任务审计事件 %s 失败: %s", event, exc)
+
+    async def _finish_run_safely(
+        self,
+        task: ScheduledTask,
+        run: ScheduleRun,
+        status: RunStatus,
+        detail: str,
+        result_payload: dict[str, Any],
+        moment: datetime,
+    ) -> bool:
+        """尽力把执行结果落库；短暂失败会重试，最终失败只记日志不抛异常。"""
+        for attempt in range(3):
+            try:
+                await asyncio.to_thread(
+                    self.store.finish_run,
+                    run.id,
+                    task.id,
+                    status=status,
+                    detail=detail,
+                    result=result_payload,
+                    now=moment,
+                )
+                return True
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "定时任务 %s 结果落库失败（第 %s 次）: %s", task.id, attempt + 1, exc
+                )
+                if attempt < 2:
+                    await asyncio.sleep(0.05 * (attempt + 1))
+        logger.error("定时任务 %s 结果落库最终失败，run=%s", task.id, run.id)
+        return False
 
     async def _execute(
         self, task: ScheduledTask, run: ScheduleRun, moment: datetime
     ) -> ScheduleRun:
         actor = f"scheduler:{task.id}"
-        self.audit.record_event(
+        await self._audit_event(
             "schedule_fired",
             actor=actor,
             detail=f"执行定时任务「{task.name}」：{task.action_skill}",
@@ -140,8 +226,8 @@ class SchedulerRunner:
                 "scheduled_for": run.scheduled_for.isoformat(),
             },
         )
-        status: RunStatus
-        detail: str
+        status: RunStatus = RunStatus.FAILED
+        detail = "执行被中断"
         result_payload: dict[str, Any] = {}
         try:
             if task.action_skill not in SCHEDULABLE_SKILLS:
@@ -181,6 +267,10 @@ class SchedulerRunner:
                 status = RunStatus.FAILED
                 detail = outcome.summary[:2000]
         except asyncio.CancelledError:
+            detail = "调度器停止，任务执行被取消；不自动重放写入"
+            await self._finish_run_safely(
+                task, run, RunStatus.FAILED, detail, result_payload, moment
+            )
             raise
         except (ScheduleError, ValidationError) as exc:
             status = RunStatus.FAILED
@@ -190,14 +280,8 @@ class SchedulerRunner:
             detail = f"执行异常：{type(exc).__name__}: {exc}"[:2000]
             logger.exception("定时任务 %s 执行异常", task.id)
 
-        await asyncio.to_thread(
-            self.store.finish_run,
-            run.id,
-            task.id,
-            status=status,
-            detail=detail,
-            result=result_payload,
-            now=moment,
+        await self._finish_run_safely(
+            task, run, status, detail, result_payload, moment
         )
         event = {
             RunStatus.SUCCEEDED: "schedule_succeeded",
@@ -205,7 +289,7 @@ class SchedulerRunner:
             RunStatus.NEEDS_REAPPROVAL: "schedule_needs_reapproval",
             RunStatus.SKIPPED: "schedule_skipped",
         }.get(status, "schedule_finished")
-        self.audit.record_event(
+        await self._audit_event(
             event,
             actor=actor,
             detail=detail,

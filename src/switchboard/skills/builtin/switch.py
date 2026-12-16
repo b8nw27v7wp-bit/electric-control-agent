@@ -94,10 +94,21 @@ class SetLevelSkill(Skill[SetLevelArgs]):
             return SkillResult.failure(
                 f"{args.target} 是开关量而不是数值量，请改用 set_switch。"
             )
+        # 百分比只能用于真正的百分比调节量（开度/风量/调光/调速）：
+        # 必须带 '%' 单位与完整量程；温度设定点（°C）等其它工程值请用
+        # set_temperature 等专用 Skill，避免把 50% 误写成 23℃。
+        if spec.unit != "%":
+            return SkillResult.failure(
+                f"{args.target} 的单位是 {spec.unit!r} 而不是 '%'，不能用百分比设定；"
+                "温度设定点请用 set_temperature。"
+            )
+        if spec.min_value is None or spec.max_value is None:
+            return SkillResult.failure(
+                f"{args.target} 没有配置 min/max 量程，无法把百分比换算成工程值。"
+            )
 
-        # 百分比 → 工程值。档案没写量程时按 0..100 理解。
-        low = spec.min_value if spec.min_value is not None else 0.0
-        high = spec.max_value if spec.max_value is not None else 100.0
+        low = spec.min_value
+        high = spec.max_value
         target_value = round(low + (high - low) * (args.percent / 100.0), 3)
 
         receipt = await ctx.write(

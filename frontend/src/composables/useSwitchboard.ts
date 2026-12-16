@@ -34,6 +34,19 @@ export const STATE_POLL_MS = 1000
 export const SSE_RECONCILE_MS = 5000
 /** SSE 断开后的重连退避上限（毫秒）。 */
 const EVENT_RETRY_MAX_MS = 30000
+/**
+ * SSE 正常时驱动遥测采样（重新替换 `devices` 引用）的周期（毫秒）。
+ *
+ * SSE 只在值/质量变化时推事件，读数稳定时没有事件；如果只靠事件驱动，
+ * 遥测样本间隔会被拉长到 5s 对账周期，电量积分与折线连续性都会失真。
+ * 因此 SSE 存活期间单独保持 1s 采样节拍，但**不**额外请求 `/api/state`。
+ */
+export const TELEMETRY_SAMPLE_MS = 1000
+/**
+ * SSE 心跳（服务端 15s 无事件时发送）允许的最大静默时长（毫秒）。
+ * 超过后认为流已失联，停止按旧读数采样，避免断网期间凭空累计电量。
+ */
+const STREAM_LIVENESS_MS = 20000
 
 export function useSwitchboard() {
   const sessionId = ref<string | null>(null)
@@ -57,6 +70,8 @@ export function useSwitchboard() {
   const bannerText = ref('')
   const connectionText = ref('连接中')
   const connectionState = ref<'idle' | 'ok' | 'bad'>('idle')
+  // Token 明文保存在本机 localStorage（仅当前浏览器可读，无过期策略）；
+  // 不随页面发送到服务端以外的地方。若日后改为 HttpOnly Cookie 需同步迁移。
   const token = ref(localStorage.getItem('switchboard.token') || '')
   const toast = ref<ToastState>({ text: '', bad: false, visible: false })
   /** 有对话请求在途。此时切换/新建/删除当前会话会让展示与会话 id 错位。 */
@@ -72,6 +87,11 @@ export function useSwitchboard() {
   let eventRetry: number | undefined
   /** 下一次 SSE 重连的等待时长；连上后复位，避免一直高频重试。 */
   let eventRetryDelayMs = 3000
+  let sampleTimer: number | undefined
+  /** SSE 流当前是否处于已连接状态。 */
+  let sseActive = false
+  /** 最近一次从 SSE 流读到数据的本机时刻（含心跳注释帧）。 */
+  let lastStreamActivity = 0
 
   setApiToken(token.value)
 
@@ -102,9 +122,21 @@ export function useSwitchboard() {
     connectionState.value = state
   }
 
-  async function loadModels(): Promise<void> {
+  /**
+   * 读取 provider 列表。`preserveSelection` 为真时（设置保存后的刷新），
+   * 当前选中的 provider 仍存在就保留它，而不是被重置为默认 provider。
+   */
+  async function loadModels(preserveSelection = false): Promise<void> {
     const data = await api<ModelsResponse>('/api/models')
     providers.value = data.providers
+    if (preserveSelection && provider.value) {
+      const kept = providers.value.find((item) => item.name === provider.value)
+      if (kept) {
+        provider.value = kept.name
+        model.value = kept.model
+        return
+      }
+    }
     const first =
       providers.value.find((item) => item.name === data.default) || providers.value[0]
     if (first) {
@@ -114,6 +146,10 @@ export function useSwitchboard() {
   }
 
   function selectProvider(name: string): void {
+    if (chatBusy.value) {
+      showToast('正在等待模型回复，完成后再切换模型', true)
+      return
+    }
     const picked = providers.value.find((item) => item.name === name)
     provider.value = name
     model.value = picked ? picked.model : null
@@ -148,6 +184,8 @@ export function useSwitchboard() {
       auditEmpty.value = auditRecords.value.length === 0
       if (auditRecords.value.length) {
         auditInfo.value = `${auditRecords.value.length} 条 · 最新在上`
+      } else {
+        auditInfo.value = ''
       }
     } catch (error) {
       auditInfo.value = `读取失败：${(error as Error).message}`
@@ -158,6 +196,30 @@ export function useSwitchboard() {
     if (stateTimer === undefined) return
     window.clearInterval(stateTimer)
     stateTimer = undefined
+  }
+
+  function stopSampleTicker(): void {
+    if (sampleTimer === undefined) return
+    window.clearInterval(sampleTimer)
+    sampleTimer = undefined
+  }
+
+  /**
+   * SSE 存活期间保持 1s 遥测采样节拍。
+   *
+   * 用新数组引用替换 `devices`，让 `useTelemetry` 的 watcher 按当前读数采样；
+   * 设备/点对象本身不复制、不改写（quality 仍以服务端为准，前端不自行判陈旧）。
+   * 超过心跳静默窗口后跳过采样，宁可断档也不拿旧读数凭空累计电量。
+   */
+  function startSampleTicker(): void {
+    if (!running) return
+    stopSampleTicker()
+    sampleTimer = window.setInterval(() => {
+      if (!running || !sseActive) return
+      if (Date.now() - lastStreamActivity > STREAM_LIVENESS_MS) return
+      if (!devices.value.length) return
+      devices.value = devices.value.slice()
+    }, TELEMETRY_SAMPLE_MS)
   }
 
   /**
@@ -212,6 +274,9 @@ export function useSwitchboard() {
       // SSE 只推读数变化；quality/halted/audit 等字段仍由 /api/state 对账，
       // 只是把周期从 1s 放慢，不彻底停掉（否则这些指示器会冻结）。
       startPolling(SSE_RECONCILE_MS)
+      sseActive = true
+      lastStreamActivity = Date.now()
+      startSampleTicker()
       eventRetryDelayMs = 3000
       setConnection('已连接', 'ok')
       const reader = response.body.getReader()
@@ -220,6 +285,8 @@ export function useSwitchboard() {
       while (running && !controller.signal.aborted) {
         const { done, value } = await reader.read()
         if (done) break
+        // 任意字节（包括 15s 心跳注释帧）都证明流仍活着。
+        lastStreamActivity = Date.now()
         buffer += decoder.decode(value, { stream: true })
         const blocks = buffer.split(/\r?\n\r?\n/)
         buffer = blocks.pop() ?? ''
@@ -229,7 +296,14 @@ export function useSwitchboard() {
     } catch {
       // 网络中断或测试替身没有 body：交给 finally 恢复轮询并重连。
     } finally {
-      if (eventController === controller) eventController = null
+      // 只有仍是当前流时才收尾：updateToken 会主动中止旧流并立刻建新流，
+      // 旧流迟到的 finally 不能把新流的采样/连接状态清掉。
+      const isCurrent = eventController === controller
+      if (isCurrent) {
+        eventController = null
+        sseActive = false
+        stopSampleTicker()
+      }
       if (running && !controller.signal.aborted) {
         startPolling()
         if (eventRetry === undefined) {
@@ -434,6 +508,10 @@ export function useSwitchboard() {
   async function sendChat(text: string): Promise<void> {
     const content = text.trim()
     if (!content) return
+    if (chatBusy.value) {
+      showToast('正在等待模型回复，请稍候', true)
+      return
+    }
     const sql = content.match(/^\/sql(?:\s+([\s\S]*))?$/i)
     if (sql) {
       addMessage('user', content)
@@ -546,7 +624,7 @@ export function useSwitchboard() {
   async function start(): Promise<void> {
     running = true
     try {
-      await loadModels()
+      await loadModels(false)
       await loadScenes()
       await loadDeviceProfiles()
       // 先把上次的对话接上，再开始状态轮询：打开页面即可继续，而不是从空白开始。
@@ -576,6 +654,8 @@ export function useSwitchboard() {
       eventRetry = undefined
     }
     stopPolling()
+    stopSampleTicker()
+    sseActive = false
     if (auditTimer !== undefined) window.clearInterval(auditTimer)
     if (toastTimer !== undefined) window.clearTimeout(toastTimer)
   }
@@ -583,6 +663,7 @@ export function useSwitchboard() {
   return {
     sessionId,
     provider,
+    model,
     modelLabel,
     providers,
     scenes,
@@ -604,9 +685,11 @@ export function useSwitchboard() {
     connectionState,
     token,
     toast,
+    chatBusy,
     selectProvider,
-    reloadModels: loadModels,
+    reloadModels: () => loadModels(true),
     refreshState,
+    refreshAudit,
     loadDeviceProfiles,
     runScene,
     confirmPending,

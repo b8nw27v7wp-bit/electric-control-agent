@@ -17,6 +17,7 @@ const props = defineProps<{
   modelLabel: string
   history: HistorySessionSummary[]
   sessionId: string | null
+  busy?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -35,6 +36,11 @@ const currentSession = computed(
 )
 
 function selectProvider(event: Event): void {
+  if (props.busy) {
+    // 受控 select 会停在当前值；请求进行中不允许切换模型。
+    ;(event.target as HTMLSelectElement).value = props.provider ?? ''
+    return
+  }
   emit('selectProvider', (event.target as HTMLSelectElement).value)
 }
 
@@ -122,6 +128,7 @@ watch(
 )
 
 function submit(): void {
+  if (props.busy) return
   if (!draft.value.trim()) return
   emit('send', draft.value)
   draft.value = ''
@@ -139,6 +146,7 @@ function submit(): void {
             <select
               id="history"
               :value="sessionId ?? ''"
+              :disabled="busy"
               :title="currentSession ? historyLabel(currentSession) : '选择历史会话'"
               @change="selectHistory"
             >
@@ -157,6 +165,7 @@ function submit(): void {
               id="rename-session"
               class="ghost"
               title="重命名当前会话"
+              :disabled="busy"
               @click="renameHistory"
             >
               重命名
@@ -165,6 +174,7 @@ function submit(): void {
               id="delete-session"
               class="ghost danger"
               title="删除当前会话记录（不可恢复）"
+              :disabled="busy"
               @click="deleteHistory"
             >
               删除
@@ -174,14 +184,14 @@ function submit(): void {
         <div class="chat-control-group">
           <label class="field">
             <span>模型</span>
-            <select id="provider" :value="provider" @change="selectProvider">
+            <select id="provider" :value="provider" :disabled="busy" @change="selectProvider">
               <option v-for="item in providers" :key="item.name" :value="item.name">
                 {{ item.name }}
               </option>
             </select>
           </label>
           <span id="model-name" class="muted">{{ modelLabel }}</span>
-          <button id="new-session" class="ghost" @click="emit('newSession')">
+          <button id="new-session" class="ghost" :disabled="busy" @click="emit('newSession')">
             新会话
           </button>
         </div>
@@ -257,9 +267,10 @@ function submit(): void {
         id="chat-input"
         v-model="draft"
         autocomplete="off"
-        placeholder="例如：冷冻机房供水温度多少 / 把板换调节阀开到 50% / /sql SELECT * FROM chat_sessions"
+        :disabled="busy"
+        :placeholder="busy ? '等待模型回复…' : '例如：冷冻机房供水温度多少 / 把板换调节阀开到 50% / /sql SELECT * FROM chat_sessions'"
       />
-      <button type="submit">发送</button>
+      <button type="submit" :disabled="busy">{{ busy ? '等待中…' : '发送' }}</button>
     </form>
   </section>
 </template>

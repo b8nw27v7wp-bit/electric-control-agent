@@ -134,7 +134,9 @@ switchboard read relay_board_1 relay_3 --raw
 原始字一致但工程值不一致 → 查 `scale` / `offset` / `word_order`；
 原始字本身不一致 → 查 `address`、`kind` 与手册的地址基准。
 `hardware_check.py` 默认只读，只有显式给出 `--write` 才会写入，且写入仍经
-`CommandGateway` 强制回读。
+`CommandGateway` 强制回读；连接、读点或期望值核对失败时不执行写入。
+`--risk` 触发确认策略时，先查看返回的 `confirm_pending` 提示，再带
+`--confirm-token TOKEN` 重跑（跨进程重放需共享 `SWITCHBOARD_CONFIRM_SECRET`）。
 
 ### kind 与可写性
 

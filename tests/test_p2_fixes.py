@@ -24,6 +24,7 @@ from switchboard.agent.llm import LLMTurn
 from switchboard.agent.session import AgentSession
 from switchboard.config import CONFIRM_SECRET_ENV, build_runtime
 from switchboard.devices.profile import DeviceProfile
+from switchboard.errors import TransportUnavailable
 from switchboard.models import (
     DeviceCommand,
     PointReading,
@@ -300,7 +301,7 @@ class _FlakyGateway:
     async def read(self, device_id: str, point: str) -> PointReading:
         self.calls.append(device_id)
         if device_id == "bad":
-            raise RuntimeError("总线掉线")
+            raise TransportUnavailable("总线掉线")
         return PointReading(device_id=device_id, point=point, value=0)
 
 

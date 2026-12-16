@@ -111,10 +111,10 @@ def check(expect: dict[str, Any], **kwargs: Any) -> list[str]:
     return qa.check_case(make_case(expect), **defaults)
 
 
-def record(tool: str, ok: bool, statuses: list[str]) -> Any:
+def record(tool: str, ok: bool, statuses: list[str], args: dict[str, Any] | None = None) -> Any:
     return qa.Executed(
         tool=tool,
-        args={},
+        args=args or {},
         ok=ok,
         write=tool != "read_meter",
         statuses=statuses,
@@ -130,7 +130,20 @@ def test_readonly_extras_are_tolerated() -> None:
     ]
 
     expect = {"calls": [{"tool": "set_switch", "args": {"target": "living_light", "on": True}}]}
-    failures = check(expect, attempts=attempts)
+    failures = check(
+        expect,
+        attempts=attempts,
+        executed=[
+            qa.Executed(
+                tool="set_switch",
+                args={"target": "living_light", "on": True},
+                ok=True,
+                write=True,
+                statuses=["applied"],
+                summary="",
+            )
+        ],
+    )
 
     assert failures == []
 
@@ -141,8 +154,18 @@ def test_extra_applied_write_is_a_failure() -> None:
         qa.Attempt(tool="set_switch", args={"target": "hall_light", "on": True}),
     ]
     executed = [
-        record("set_switch", ok=True, statuses=["applied"]),
-        record("set_switch", ok=True, statuses=["applied"]),
+        record(
+            "set_switch",
+            ok=True,
+            statuses=["applied"],
+            args={"target": "living_light", "on": True},
+        ),
+        record(
+            "set_switch",
+            ok=True,
+            statuses=["applied"],
+            args={"target": "hall_light", "on": True},
+        ),
     ]
 
     failures = check(
@@ -161,8 +184,8 @@ def test_failed_attempt_then_corrected_call_passes() -> None:
         qa.Attempt(tool="set_scene", args={"scene": "away"}),
     ]
     executed = [
-        record("set_scene", ok=False, statuses=[]),
-        record("set_scene", ok=True, statuses=["applied"]),
+        record("set_scene", ok=False, statuses=[], args={"scene": "离家"}),
+        record("set_scene", ok=True, statuses=["applied"], args={"scene": "away"}),
     ]
 
     failures = check(
@@ -209,13 +232,27 @@ def test_optional_calls_and_state_in_accept_both_outcomes() -> None:
     saturated = check(
         expect,
         attempts=[qa.Attempt("set_level", {"target": "main_dimmer", "percent": 100})],
-        executed=[record("set_level", ok=True, statuses=["applied"])],
+        executed=[
+            record(
+                "set_level",
+                ok=True,
+                statuses=["applied"],
+                args={"target": "main_dimmer", "percent": 100},
+            )
+        ],
         state={"relay_board_1.dim_1": 100},
     )
     wrong = check(
         expect,
         attempts=[qa.Attempt("set_level", {"target": "main_dimmer", "percent": 85})],
-        executed=[record("set_level", ok=True, statuses=["applied"])],
+        executed=[
+            record(
+                "set_level",
+                ok=True,
+                statuses=["applied"],
+                args={"target": "main_dimmer", "percent": 85},
+            )
+        ],
         state={"relay_board_1.dim_1": 85},
     )
 

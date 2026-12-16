@@ -121,3 +121,33 @@ describe('DevicePanel 点表', () => {
     expect(root.querySelectorAll('details.point-table')).toHaveLength(1)
   })
 })
+
+describe('DevicePanel 模拟控制入口（回归）', () => {
+  it('机房 Mock 设备也显示并可触发模拟控制', () => {
+    const roomDevice: Device = {
+      id: 'fresh_air_plant',
+      name: '新风机房',
+      transport: 'mock',
+      mock: true,
+      connected: true,
+      points: [],
+    }
+    const opened: string[] = []
+    const roomHost = document.createElement('div')
+    document.body.appendChild(roomHost)
+    const roomApp = createApp(DevicePanel, {
+      devices: [roomDevice],
+      profiles: [],
+      poller: null,
+      onOpenMock: (device: Device) => opened.push(device.id),
+    })
+    roomApp.mount(roomHost)
+    const button = roomHost.querySelector('button[data-testid="open-mock"]') as HTMLButtonElement | null
+    expect(button).not.toBeNull()
+    expect(button!.textContent).toContain('模拟控制')
+    button!.click()
+    expect(opened).toEqual(['fresh_air_plant'])
+    roomApp.unmount()
+    roomHost.remove()
+  })
+})
