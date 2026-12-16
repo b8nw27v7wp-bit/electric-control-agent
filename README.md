@@ -118,7 +118,9 @@ switchboard/
 │   ├── qa-suite.md                 # 模拟问答库：真实模型 × Mock 设备的对话回归
 │   ├── device-profile-spec.md      # 设备档案 YAML 规格
 │   ├── skill-spec.md               # Skill 契约与风险分级
-│   └── policy-spec.md              # 策略规则类型与判定顺序
+│   ├── policy-spec.md              # 策略规则类型与判定顺序
+│   ├── test-cases.md               # 测试用例（按模块编号，含现场未覆盖项）
+│   └── security-testing.md         # 安全性测试报告（用例、发现与残余风险）
 ├── qa/
 │   └── library.yaml                # 模拟问答库：真实模型 × Mock 设备的回归语料
 ├── scripts/
@@ -421,11 +423,16 @@ zip；运维步骤见 [`docs/ops-runbook.md`](docs/ops-runbook.md)，交付评�
 [`docs/v1-delivery-review.md`](docs/v1-delivery-review.md)。
 
 `switchboard selftest` 覆盖 9 个环节：初始读取、写后回读、越界拒绝、
-跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性与审计未降级——当前 9/9 通过；
-`tests/` 356 项全绿（含四类策略规则正/反例矩阵、字序与 mock seed 字序回归、
-非独占告警用例、`hardware_check.py` / `word_order_probe.py` / `soak.py` /
-`archive_release.py` 的交付工具回归、问答库语料一致性 14 项），
-`scripts/check.py --full` 一条命令跑完 pytest → ruff → mypy → qa 语料 → selftest。
+跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性与审计未降级——当前 9/9 通过，
+且自检关闭调度器与使用历史，不写共享急停闩锁/定时任务库/历史库（可连续重复执行）。
+`tests/` 623 项（622 passed / 1 skipped，跳过项为 Windows 无符号链接权限的归档用例），
+其中 `tests/test_security.py` 68 项安全回归（鉴权、CSRF/Host、密钥不回显、路径遍历、
+SQL 控制台护栏、字段与请求体上限、安全响应头），覆盖四类策略规则正/反例矩阵、字序与
+mock seed 字序回归、非独占告警、`hardware_check.py` / `word_order_probe.py` / `soak.py` /
+`archive_release.py` 的交付工具回归与问答库语料一致性 14 项；
+测试用例清单见 [`docs/test-cases.md`](docs/test-cases.md)，
+安全测试报告见 [`docs/security-testing.md`](docs/security-testing.md)。
+`scripts/check.py --full` 一条命令跑完 pytest → ruff → mypy → qa 语料 → selftest → 前端。
 
 Modbus TCP 已用进程内 pymodbus 从站做过回环验证：连接、写入、回读校验走通；
 量程拒绝与变位频率拒绝由策略层测试覆盖（与传输层无关）。`tests/test_p1_simulation.py`

@@ -546,8 +546,20 @@ async def _schedule(args: argparse.Namespace) -> int:
 
 async def _selftest(args: argparse.Namespace) -> int:
     """用 mock 跑一遍完整链路，覆盖：读取、写入回读、越界拒绝、机房读数、
-    确认拦截、场景、急停。不连硬件、不调模型。"""
-    rt = build_runtime(args.config)
+    确认拦截、场景、急停。不连硬件、不调模型。
+
+    调度器与使用历史在自检里关闭：`emergency_stop` 会推进共享急停代次并撤销
+    已批准任务，自检不该把生产闩锁留在置位状态、动到定时任务授权表或打开
+    生产历史库。审计仍写配置目录，这样“审计未降级”检查的是真实落盘路径。
+    """
+    base_settings = load_runtime_settings(Path(args.config))
+    settings = base_settings.model_copy(
+        update={
+            "scheduler": base_settings.scheduler.model_copy(update={"enabled": False}),
+            "history": base_settings.history.model_copy(update={"enabled": False}),
+        }
+    )
+    rt = build_runtime(args.config, settings=settings)
     await rt.start()
     checks: list[tuple[str, bool, str]] = []
 

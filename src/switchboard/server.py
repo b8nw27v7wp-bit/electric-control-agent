@@ -90,6 +90,112 @@ MAX_CONCURRENT_CHATS = 4
 #: 这些地址视为本机；其余地址一律要求 token。只认字面值，不做 DNS 解析。
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
+#: 单条对话消息的字符上限。消息会进入模型上下文并写入历史库，不设上限等于
+#: 允许一个请求耗尽内存或推高模型费用（DoS / 成本放大）。
+MAX_CHAT_MESSAGE_CHARS = 16_000
+
+#: 会话 id 的字符上限：只作为进程内与历史库的键，超出正常长度的直接拒绝。
+MAX_SESSION_ID_CHARS = 128
+
+#: 所有响应统一附带的加固头。CSP 只允许同源脚本/样式/字体与 data: 图片
+#: （Vue 构建产物全部走 /static 外部资源，无内联脚本）。
+_SECURITY_HEADERS = {
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "referrer-policy": "no-referrer",
+    "content-security-policy": (
+        "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
+        "object-src 'none'; img-src 'self' data:; "
+        "style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'"
+    ),
+}
+
+
+#: 请求体字节上限。字段级 `max_length` 要等 FastAPI 解析完整个 JSON 之后才生效，
+#: 这里在 ASGI 层提前拒绝超大请求体（1 MiB），避免巨大 JSON 在解析阶段占用内存。
+MAX_REQUEST_BODY_BYTES = 1_048_576
+
+
+def _declared_length(scope: Any) -> int:
+    """读取 Content-Length；缺失或非法值按 0 处理（交给分块读取兜底）。"""
+    for raw_name, raw_value in scope.get("headers", []):
+        if raw_name == b"content-length":
+            try:
+                return int(raw_value)
+            except ValueError:
+                return 0
+    return 0
+
+
+class _RequestBodyLimitMiddleware:
+    """ASGI 层请求体大小限制：Content-Length 快速拒绝 + 组织完整 body 前按字节计数。
+
+    有 body 的方法在调用路由前先读完请求体（最多 `max_bytes + 1` 字节就拒绝），
+    因此超限请求不会进入处理器，能稳定返回 413 而不是被 FastAPI 包装成通用的
+    400 解析错误。GET/HEAD/OPTIONS 不预读（本服务没有读 body 的读接口；SSE 等
+    长连接也不会因为预读被阻塞）；非 HTTP scope 原样放行。413 响应自带
+    `_SECURITY_HEADERS`，不依赖外层中间件顺序。
+    """
+
+    _NO_BODY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+    def __init__(self, app: Any, max_bytes: int = MAX_REQUEST_BODY_BYTES) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http" or scope.get("method") in self._NO_BODY_METHODS:
+            await self.app(scope, receive, send)
+            return
+        if _declared_length(scope) > self.max_bytes:
+            await self._reject(scope, receive, send)
+            return
+
+        async def pass_disconnect(msg: Any) -> None:
+            async def give_disconnect() -> Any:
+                return msg
+
+            await self.app(scope, give_disconnect, send)
+
+        chunks: list[bytes] = []
+        total = 0
+        message = await receive()
+        if message.get("type") != "http.request":  # pragma: no cover - 建连即断开
+            await pass_disconnect(message)
+            return
+        while True:
+            chunk = message.get("body", b"")
+            total += len(chunk)
+            if total > self.max_bytes:
+                await self._reject(scope, receive, send)
+                return
+            chunks.append(chunk)
+            if not message.get("more_body", False):
+                break
+            message = await receive()
+            if message.get("type") != "http.request":  # pragma: no cover - 传输中断开
+                await pass_disconnect(message)
+                return
+
+        body = b"".join(chunks)
+        replayed = False
+
+        async def replay_receive() -> Any:
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
+
+    @staticmethod
+    async def _reject(scope: Any, receive: Any, send: Any) -> None:
+        response = JSONResponse(
+            {"detail": "请求体过大"}, status_code=413, headers=_SECURITY_HEADERS
+        )
+        await response(scope, receive, send)
+
 
 def _is_loopback(host: str) -> bool:
     return host in _LOOPBACK_HOSTS
@@ -162,10 +268,14 @@ def _same_origin(left: str | None, right: str | None) -> bool:
 
 
 class ChatRequest(BaseModel):
-    message: str = Field(min_length=1)
-    session_id: str | None = None
-    provider: str | None = None
-    model: str | None = None
+    """对话请求。未知字段直接拒绝（422），避免界面发错字段被静默忽略。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(min_length=1, max_length=MAX_CHAT_MESSAGE_CHARS)
+    session_id: str | None = Field(default=None, max_length=MAX_SESSION_ID_CHARS)
+    provider: str | None = Field(default=None, max_length=128)
+    model: str | None = Field(default=None, max_length=128)
     reset: bool = Field(
         default=False,
         description="清空该会话历史（上下文超限后的恢复入口）",
@@ -497,6 +607,9 @@ def create_app(
             await runtime.stop()
 
     app = FastAPI(title="switchboard", lifespan=lifespan)
+    # 先注册（后注册的 http 中间件会包在它外层）：请求体上限位于最内层，
+    # 401/403 与超大请求体都不会进入处理器。
+    app.add_middleware(_RequestBodyLimitMiddleware)
     app.state.runtime = runtime
     app.state.llm_config = llm_config
     app.state.bind = effective_bind
@@ -587,6 +700,30 @@ def create_app(
                     return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
         response: Response = await call_next(request)
         return response
+
+    @app.middleware("http")
+    async def _security_headers(request: Request, call_next: Any) -> Response:
+        """给所有响应（含静态页面、401/403 拒绝响应）附上同一组安全头。
+
+        放在 `_auth` 之后注册，因此在最外层运行：鉴权中间件提前返回的
+        401/400/403 也会经过这里。
+        """
+        response: Response = await call_next(request)
+        for name, value in _SECURITY_HEADERS.items():
+            response.headers.setdefault(name, value)
+        return response
+
+    @app.exception_handler(500)
+    async def _internal_error(request: Request, exc: Exception) -> JSONResponse:
+        """未捕获异常返回通用 500，同样带安全头。
+
+        Starlette 的 ServerErrorMiddleware 在用户中间件之外，普通中间件加的
+        响应头覆盖不到 500 响应，所以这里显式附加；响应体固定为通用文案，
+        不回显异常文本或堆栈（异常本身仍会被重新抛出，由服务器记录日志）。
+        """
+        return JSONResponse(
+            {"detail": "内部错误"}, status_code=500, headers=_SECURITY_HEADERS
+        )
 
     # -- 会话 -------------------------------------------------------------- #
 

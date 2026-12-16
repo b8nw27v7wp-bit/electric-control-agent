@@ -1079,8 +1079,9 @@ class TelemetryStore:
         params.append(max(limit, 1))
         try:
             with self.db.connect() as conn:
+                # where 只由本方法的常量条件（t_ms 比较）拼接，值全走 ? 参数化。
                 rows = conn.execute(
-                    "SELECT * FROM (SELECT * FROM telemetry_samples"
+                    "SELECT * FROM (SELECT * FROM telemetry_samples"  # nosec
                     f"{where} ORDER BY t_ms DESC, id DESC LIMIT ?)"
                     " ORDER BY t_ms ASC, id ASC",
                     params,
@@ -1114,15 +1115,17 @@ class TelemetryStore:
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         try:
             with self.db.connect() as conn:
+                # 同上：SQL 文本只有常量，外部输入不进入拼接。
                 row = conn.execute(
-                    "SELECT COUNT(*) AS n, MIN(t_ms) AS first_ms, MAX(t_ms) AS last_ms,"
+                    "SELECT COUNT(*) AS n, MIN(t_ms) AS first_ms, MAX(t_ms) AS last_ms,"  # nosec
                     " MIN(energy_kwh) AS energy_min, MAX(energy_kwh) AS energy_max,"
                     " MAX(power_kw) AS peak_kw, AVG(power_kw) AS avg_kw"
                     f" FROM telemetry_samples{where}",
                     params,
                 ).fetchone()
+                # 同上：SQL 文本只有常量片段，值全走 ? 参数化。
                 peak = conn.execute(
-                    "SELECT t_iso, power_kw FROM telemetry_samples"
+                    "SELECT t_iso, power_kw FROM telemetry_samples"  # nosec
                     f"{where + ' AND' if where else ' WHERE'} power_kw IS NOT NULL"
                     " ORDER BY power_kw DESC LIMIT 1",
                     params,

@@ -66,7 +66,8 @@ SCENES_FILENAME = "scenes.yaml"
 
 #: 确认 token 的签名密钥环境变量。设置后，同一密钥的多个进程（CLI `set` 与
 #: `set --confirm`）可以互相校验 token；不设置则每个进程随机生成，进程退出即失效。
-CONFIRM_SECRET_ENV = "SWITCHBOARD_CONFIRM_SECRET"
+# Bandit B105 误报：这是环境变量名，不是口令。
+CONFIRM_SECRET_ENV = "SWITCHBOARD_CONFIRM_SECRET"  # nosec
 
 #: 确认密钥的最小长度（字节）。短密钥可被离线爆破，伪造任意确认 token。
 MIN_CONFIRM_SECRET_BYTES = 32

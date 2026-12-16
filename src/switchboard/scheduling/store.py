@@ -330,8 +330,10 @@ class ScheduleStore:
         )
 
     def _get(self, conn: sqlite3.Connection, task_id: str) -> ScheduledTask | None:
+        # _COLUMNS 是模块内常量列名，外部输入只通过 ? 占位符传值。
         row = conn.execute(
-            f"SELECT {_COLUMNS} FROM schedules WHERE id = ?", (task_id,)
+            f"SELECT {_COLUMNS} FROM schedules WHERE id = ?",  # nosec
+            (task_id,),
         ).fetchone()
         return self._task_from_row(row) if row is not None else None
 
@@ -354,7 +356,7 @@ class ScheduleStore:
         limit = max(0, min(int(limit), 500))
         if limit == 0:
             return []
-        sql = f"SELECT {_COLUMNS} FROM schedules"
+        sql = f"SELECT {_COLUMNS} FROM schedules"  # nosec
         params: list[Any] = []
         if not include_disabled:
             sql += " WHERE enabled = 1"
@@ -438,8 +440,10 @@ class ScheduleStore:
         )
         placeholders = ", ".join("?" for _ in range(len(values)))
         with self._connect() as conn:
+            # 列名与占位符均为模块内常量，值走参数绑定。
             conn.execute(
-                f"INSERT INTO schedules ({_COLUMNS}) VALUES ({placeholders})", values
+                f"INSERT INTO schedules ({_COLUMNS}) VALUES ({placeholders})",  # nosec
+                values,
             )
         return task
 
@@ -524,7 +528,8 @@ class ScheduleStore:
                 updated = self._get(conn, task_id)
         if expired_task_error is not None:
             raise ScheduleError(expired_task_error)
-        assert updated is not None
+        if updated is None:  # pragma: no cover - 事务内刚更新过的行应可读回
+            raise ScheduleError(f"没有找到定时任务 {task_id!r}")
         return updated
 
     def cancel_task(
@@ -694,8 +699,9 @@ class ScheduleStore:
         claimed: list[tuple[ScheduledTask, ScheduleRun]] = []
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            # 同 _get：只有常量列名进入 SQL 文本。
             rows = conn.execute(
-                f"SELECT {_COLUMNS} FROM schedules WHERE enabled = 1 AND approval_status = ? "
+                f"SELECT {_COLUMNS} FROM schedules WHERE enabled = 1 AND approval_status = ? "  # nosec
                 "AND next_run_at IS NOT NULL AND next_run_at <= ? "
                 "ORDER BY next_run_at LIMIT ?",
                 (ApprovalStatus.APPROVED.value, _iso(moment), limit),
@@ -986,8 +992,10 @@ class ScheduleStore:
                     [ApprovalStatus.NEEDS_REAPPROVAL.value, _iso(moment), detail[:500]]
                 )
             params.append(task_id)
+            # sets 只由本方法的固定列名片段组成，值全在 params 里。
             conn.execute(
-                f"UPDATE schedules SET {', '.join(sets)} WHERE id = ?", params
+                f"UPDATE schedules SET {', '.join(sets)} WHERE id = ?",  # nosec
+                params,
             )
             return self._get(conn, task_id)
 

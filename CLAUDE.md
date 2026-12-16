@@ -69,6 +69,13 @@
   字段（`PolicyContext.emergency` 只由 `emergency_stop()` 置位）；
   默认 `policy.yaml` 用水泵回路的 scoped `require_confirm` 让确认通道在
   agent 路径上可达。
+- 测试用例与安全测试（2026-12-16）：`docs/test-cases.md`（按模块编号，含现场未覆盖项）、
+  `docs/security-testing.md`、`tests/test_security.py`（23 函数 / 68 项）；
+  pytest 622 passed + 1 skipped（共 623 收集），bandit `src` 0 告警/无噪声（误报已复核标注），
+  pip-audit 运行时依赖 0 漏洞。加固：安全响应头（nosniff/X-Frame-Options/CSP 等，
+  含 500/413 响应）、`/api/chat` 消息上限 16000 字符 + `extra=forbid` + provider/model 128、
+  ASGI 请求体上限 1 MiB（413）、运行时 `assert` 改显式异常；
+  `selftest` 关闭调度器与历史构造运行时，不残留共享急停闩锁、不撤销任务授权、不开生产历史库。
 - Mock 初值预置与 `/api/mock/seed` 都按档案 `word_order` 编码。
 - 策略热更新（第三版 C1）：`Runtime.reload_policy_async()` + `POST /api/policy/reload`；
   坏 YAML / 引用不存在的点返回 400，旧策略继续生效；文件缺失或重载后规则为空

@@ -293,7 +293,8 @@ class ModbusTransportBase:
             raise ValueError(f"未知数据区: {kind}")
         await self._connect_locked()
         client = self._client
-        assert client is not None
+        if client is None:  # pragma: no cover - _connect_locked 成功即已赋值
+            raise TransportError(f"{self._where()} 未连接")
         kwargs: dict[str, Any] = {"count": count, **self._unit_kwargs(client)}
         try:
             response = await getattr(client, method)(address, **kwargs)
@@ -314,7 +315,8 @@ class ModbusTransportBase:
     async def _write_once(self, kind: PointKind, address: int, values: list[int]) -> None:
         await self._connect_locked()
         client = self._client
-        assert client is not None
+        if client is None:  # pragma: no cover - _connect_locked 成功即已赋值
+            raise TransportError(f"{self._where()} 未连接")
         unit = self._unit_kwargs(client)
         try:
             if kind.is_bit:
