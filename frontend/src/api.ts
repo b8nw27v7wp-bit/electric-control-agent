@@ -12,15 +12,41 @@ function responseDetail(data: unknown): string {
   return JSON.stringify(data) || ''
 }
 
-export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+/** 读接口（尤其 `/api/state` 轮询）的默认超时（毫秒）。 */
+export const DEFAULT_TIMEOUT_MS = 20000
+/**
+ * 连通性探测超时（毫秒）。服务端单次探测上限 45s，客户端留出余量，
+ * 避免服务端还在等模型回复时浏览器先中止并把成功探测报成失败。
+ */
+export const PROBE_TIMEOUT_MS = 60000
+
+export interface ApiOptions extends RequestInit {
+  /**
+   * 请求超时（毫秒）。缺省用 `DEFAULT_TIMEOUT_MS`（保护轮询）；
+   * `0` 表示不设客户端超时（长对话、场景执行等可能包含多次写操作与回读）。
+   * 调用方显式传入 `signal` 时以调用方为准。
+   */
+  timeoutMs?: number
+}
+
+/** 请求是否因超时/主动中止而失败（结果未知，不能当作「没执行」）。 */
+export function isAbortError(error: unknown): boolean {
+  const name = (error as { name?: string } | null | undefined)?.name
+  return name === 'AbortError' || name === 'TimeoutError'
+}
+
+export async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, ...init } = options
   const headers = new Headers({ 'Content-Type': 'application/json' })
   if (authToken) headers.set('Authorization', `Bearer ${authToken}`)
-  new Headers(options.headers).forEach((value, key) => headers.set(key, value))
+  new Headers(init.headers).forEach((value, key) => headers.set(key, value))
 
+  // 没有超时的话，一次永不返回的 /api/state 会让后续定时刷新全部静默跳过；
+  // 但写操作（chat/scene/confirm）可能已执行，不能沿用 20s 轮询超时。
+  const signal = init.signal ?? (timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined)
   const response = await fetch(path, {
-    ...options,
-    // 没有超时的话，一次永不返回的 /api/state 会让后续定时刷新全部静默跳过。
-    signal: options.signal || AbortSignal.timeout(20000),
+    ...init,
+    ...(signal ? { signal } : {}),
     headers,
   })
   const data: unknown = await response.json().catch(() => ({}))

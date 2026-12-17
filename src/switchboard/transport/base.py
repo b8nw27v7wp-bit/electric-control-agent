@@ -7,9 +7,10 @@
 
 from __future__ import annotations
 
+import math
 from typing import Literal, Protocol, Self, runtime_checkable
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from switchboard.models import PointKind, PointValue, TransportKind
 
@@ -52,6 +53,14 @@ class TransportConfig(BaseModel):
         default_factory=dict,
         description="仅 mock：点名 → 开机初值",
     )
+
+    @field_validator("timeout_s")
+    @classmethod
+    def _finite_timeout(cls, value: float) -> float:
+        """`inf` 会让 asyncio.wait_for 永不超时、永久占住传输锁，装载期拒绝。"""
+        if not math.isfinite(value):
+            raise ValueError(f"timeout_s 必须是有限数值，收到 {value!r}")
+        return value
 
     @model_validator(mode="after")
     def _check_required(self) -> Self:

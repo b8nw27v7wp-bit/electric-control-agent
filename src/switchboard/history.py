@@ -28,7 +28,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -214,7 +214,10 @@ _FORBIDDEN_SQL: tuple[tuple[re.Pattern[str], str], ...] = (
         "不允许加载扩展",
     ),
     (
-        re.compile(r"\bVACUUM\s+INTO\b", re.IGNORECASE),
+        # SQLite 允许 `VACUUM [schema.] INTO filename`，schema 还可以带引号；
+        # `_visible_sql` 已把引号标识符和字符串字面量替换为空格，这里容忍
+        # 可选 schema 与换行。
+        re.compile(r"\bVACUUM\b[^;]*?\bINTO\b", re.IGNORECASE | re.DOTALL),
         "不允许 VACUUM INTO：控制台不能写历史目录之外的文件",
     ),
 )
@@ -232,6 +235,7 @@ _PRAGMA_HEAD_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _PRAGMA_WRITABLE_SCHEMA_REASON = "不允许修改 writable_schema"
+_QUOTED_LOAD_EXTENSION_RE = re.compile(r"\bLOAD_EXTENSION\b", re.IGNORECASE)
 
 _READ_KEYWORDS = frozenset({"SELECT", "VALUES", "EXPLAIN"})
 
@@ -280,7 +284,13 @@ _VALUE_PRAGMAS = frozenset(
 
 
 def _strip_comments(sql: str) -> str:
-    """去掉注释但保留引号内的原文（PRAGMA 头解析用）。"""
+    """去掉注释但保留引号内的原文（PRAGMA 头解析用）。
+
+    U+FEFF（BOM）在 SQLite 里会被当成输入开头的空白跳过，但 Python 的
+    `strip()` 与正则 `\\s` 都不包含它；统一替换成空格，避免
+    BOM + `PRAGMA writable_schema=1` 绕过语句头解析。
+    """
+    sql = sql.replace("\ufeff", " ")
     out: list[str] = []
     index = 0
     quote: str | None = None
@@ -358,6 +368,7 @@ def _visible_sql(sql: str) -> str:
     单引号是字符串字面量（内容不可执行），双引号/反引号/方括号是标识符；
     两类都整体剔除并替换成空格，避免相邻 token 被拼成禁用词。
     """
+    sql = sql.replace("\ufeff", " ")
     out: list[str] = []
     index = 0
     while index < len(sql):
@@ -407,9 +418,79 @@ def _visible_sql(sql: str) -> str:
     return "".join(out)
 
 
+def _quoted_identifier_names(sql: str) -> list[str]:
+    """提取双引号/反引号/方括号标识符的内部文本。
+
+    SQLite 允许把函数名写成引号标识符（`SELECT "load_extension"('x')`），
+    而 `_visible_sql` 会把它们整体剔除；禁用函数名需要单独检查标识符内容。
+    单引号是字符串字面量，不算标识符。
+    """
+    names: list[str] = []
+    index = 0
+    while index < len(sql):
+        char = sql[index]
+        if char in {'"', "`"}:
+            delim = char
+            index += 1
+            buffer: list[str] = []
+            while index < len(sql):
+                if sql[index] == delim:
+                    if index + 1 < len(sql) and sql[index + 1] == delim:
+                        buffer.append(delim)
+                        index += 2
+                        continue
+                    index += 1
+                    break
+                buffer.append(sql[index])
+                index += 1
+            names.append("".join(buffer))
+            continue
+        if char == "[":
+            end = sql.find("]", index + 1)
+            stop = len(sql) if end == -1 else end
+            names.append(sql[index + 1 : stop])
+            index = len(sql) if end == -1 else end + 1
+            continue
+        if char == "'":
+            index += 1
+            while index < len(sql):
+                if sql[index] == "'":
+                    if index + 1 < len(sql) and sql[index + 1] == "'":
+                        index += 2
+                        continue
+                    index += 1
+                    break
+                index += 1
+            continue
+        index += 1
+    return names
+
+
 def _first_keyword(statement: str) -> str:
     match = re.match(r"\s*([A-Za-z_]+)", _visible_sql(statement))
     return match.group(1).upper() if match else ""
+
+
+#: 控制台按整批单事务执行，不允许语句自己控制事务。
+_TRANSACTION_CONTROL = frozenset(
+    {"BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"}
+)
+
+
+def _needs_autocommit(statement: str) -> bool:
+    """VACUUM 与修改 journal_mode 不能在显式事务里执行。"""
+    keyword = _first_keyword(statement)
+    if keyword == "VACUUM":
+        return True
+    if keyword == "PRAGMA":
+        head = _pragma_head(statement)
+        if (
+            head is not None
+            and head[1].lower() == "journal_mode"
+            and "=" in _visible_sql(head[2])
+        ):
+            return True
+    return False
 
 
 def split_sql(sql: str) -> list[str]:
@@ -442,6 +523,10 @@ def forbidden_reason(sql: str) -> str | None:
     for pattern, reason in _FORBIDDEN_SQL:
         if pattern.search(visible):
             return reason
+    # 引号标识符形式的函数名：`"load_extension"`、`[load_extension]` 等。
+    for name in _quoted_identifier_names(sql):
+        if _QUOTED_LOAD_EXTENSION_RE.search(name):
+            return "不允许加载扩展"
     # PRAGMA 的名字允许任意引号写法与任意 schema 前缀（temp./main./"temp". 等），
     # 必须在原始 token 上按语句头解析，不能依赖剥离引号后的文本。
     for statement in split_sql(sql):
@@ -515,21 +600,32 @@ class HistoryDatabase:
             raise HistoryError(f"历史数据库初始化失败: {exc}") from exc
 
     @staticmethod
-    def _migrate_telemetry_samples(conn: sqlite3.Connection) -> None:
-        """旧库的 `telemetry_samples` 以 `t_ms` 为主键，同毫秒采样会互相覆盖。
+    def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table,),
+        ).fetchone()
+        return row is not None
 
-        迁移为自增 `id` 主键、`t_ms` 普通索引列；保留已有数据。
-        """
-        columns = {
-            row["name"] for row in conn.execute("PRAGMA table_info(telemetry_samples)")
-        }
-        if "id" in columns:
-            return
-        conn.executescript(
+    @staticmethod
+    def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+        # 表名只来自本模块常量白名单，避免把外部输入拼进 PRAGMA。
+        info_sql = {
+            "telemetry_samples": "PRAGMA table_info(telemetry_samples)",
+            "telemetry_samples_old": "PRAGMA table_info(telemetry_samples_old)",
+            "telemetry_samples_migrating": (
+                "PRAGMA table_info(telemetry_samples_migrating)"
+            ),
+        }[table]
+        return {row["name"] for row in conn.execute(info_sql)}
+
+    @staticmethod
+    def _rebuild_telemetry_samples(conn: sqlite3.Connection) -> None:
+        """在调用方事务里把旧 `telemetry_samples` 重建为自增 `id` 结构。"""
+        conn.execute("DROP TABLE IF EXISTS telemetry_samples_migrating")
+        conn.execute(
             """
-            ALTER TABLE telemetry_samples RENAME TO telemetry_samples_old;
-
-            CREATE TABLE telemetry_samples (
+            CREATE TABLE telemetry_samples_migrating (
                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
                 t_ms       INTEGER NOT NULL,
                 t_iso      TEXT NOT NULL,
@@ -538,17 +634,87 @@ class HistoryDatabase:
                 current_a  REAL,
                 energy_kwh REAL NOT NULL,
                 circuits   TEXT NOT NULL DEFAULT '{}'
-            );
-
-            INSERT INTO telemetry_samples
-                (t_ms, t_iso, power_kw, voltage_v, current_a, energy_kwh, circuits)
-            SELECT t_ms, t_iso, power_kw, voltage_v, current_a, energy_kwh, circuits
-            FROM telemetry_samples_old ORDER BY t_ms;
-
-            DROP TABLE telemetry_samples_old;
-            CREATE INDEX IF NOT EXISTS idx_telemetry_t ON telemetry_samples(t_ms, id);
+            )
             """
         )
+        conn.execute(
+            "INSERT INTO telemetry_samples_migrating"
+            " (t_ms, t_iso, power_kw, voltage_v, current_a, energy_kwh, circuits)"
+            " SELECT t_ms, t_iso, power_kw, voltage_v, current_a, energy_kwh, circuits"
+            " FROM telemetry_samples ORDER BY t_ms"
+        )
+        conn.execute("DROP TABLE telemetry_samples")
+        conn.execute(
+            "ALTER TABLE telemetry_samples_migrating RENAME TO telemetry_samples"
+        )
+
+    @staticmethod
+    def _migrate_telemetry_samples(conn: sqlite3.Connection) -> None:
+        """旧库的 `telemetry_samples` 以 `t_ms` 为主键，同毫秒采样会互相覆盖。
+
+        迁移为自增 `id` 主键、`t_ms` 普通索引列；保留已有数据。
+        整个迁移（以及旧版本非原子迁移遗留的 `telemetry_samples_old` 恢复）
+        在显式 `BEGIN IMMEDIATE ... COMMIT` 事务里逐条 `execute`——不用会
+        先隐式提交的 `executescript`。SQLite 的 DDL 是事务性的，中途崩溃会
+        整体回滚，旧表与数据保持原样；若旧版本已经留下孤儿
+        `telemetry_samples_old`，下次启动在这里把数据补回并清掉备份表。
+        """
+        old_exists = HistoryDatabase._table_exists(conn, "telemetry_samples_old")
+        current_exists = HistoryDatabase._table_exists(conn, "telemetry_samples")
+        needs_migration = current_exists and "id" not in HistoryDatabase._table_columns(
+            conn, "telemetry_samples"
+        )
+        if not old_exists and not needs_migration:
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if old_exists:
+                if current_exists and "id" not in HistoryDatabase._table_columns(
+                    conn, "telemetry_samples"
+                ):
+                    HistoryDatabase._rebuild_telemetry_samples(conn)
+                if HistoryDatabase._table_exists(conn, "telemetry_samples"):
+                    new_count = int(
+                        conn.execute(
+                            "SELECT COUNT(*) AS n FROM telemetry_samples"
+                        ).fetchone()["n"]
+                    )
+                    old_count = int(
+                        conn.execute(
+                            "SELECT COUNT(*) AS n FROM telemetry_samples_old"
+                        ).fetchone()["n"]
+                    )
+                    # 旧迁移的 INSERT 是单条语句：要么没复制（新表为空），要么
+                    # 整个复制完（新表行数 >= 旧表）。只在没复制时补写，避免重复。
+                    if new_count < old_count:
+                        conn.execute(
+                            "INSERT INTO telemetry_samples"
+                            " (t_ms, t_iso, power_kw, voltage_v, current_a,"
+                            "  energy_kwh, circuits)"
+                            " SELECT t_ms, t_iso, power_kw, voltage_v, current_a,"
+                            "  energy_kwh, circuits FROM telemetry_samples_old"
+                            " ORDER BY t_ms"
+                        )
+                    conn.execute("DROP TABLE telemetry_samples_old")
+                else:
+                    conn.execute(
+                        "ALTER TABLE telemetry_samples_old"
+                        " RENAME TO telemetry_samples"
+                    )
+            if HistoryDatabase._table_exists(conn, "telemetry_samples") and (
+                "id"
+                not in HistoryDatabase._table_columns(conn, "telemetry_samples")
+            ):
+                HistoryDatabase._rebuild_telemetry_samples(conn)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_telemetry_t"
+                " ON telemetry_samples(t_ms, id)"
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            with suppress(sqlite3.Error):
+                conn.execute("ROLLBACK")
+            raise
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -560,6 +726,9 @@ class HistoryDatabase:
         conn.row_factory = sqlite3.Row
         try:
             conn.execute("PRAGMA foreign_keys = ON")
+            # synchronous 是每连接属性，不随库文件持久化；只在新连接上设置
+            # 才能让所有业务连接真正使用 NORMAL，而不只是初始化那一次。
+            conn.execute("PRAGMA synchronous = NORMAL")
             yield conn
             conn.commit()
         except sqlite3.Error as exc:
@@ -596,17 +765,38 @@ class HistoryDatabase:
         """在历史库上执行一段 SQL（可多条语句）。
 
         安全边界由调用方先做（`forbidden_reason` / `classify_sql`）；这里只负责：
+        - 一批语句在**单一事务**里执行（`isolation_level=None` + 显式
+          `BEGIN ... COMMIT`）：DDL 与 DML 混批时任何一条失败都整批回滚，
+          不会留下部分生效的 DDL；
         - 单条语句最多返回 `max_rows` 行，超出截断；
         - 总执行时间超过 `timeout_s` 用 SQLite progress handler 中止；
         - 结果集只返回 JSON 安全值，BLOB 只报大小。
+
+        `VACUUM` 与修改 `journal_mode` 不能在事务里执行：只允许单独一条。
         """
         statements = split_sql(sql)
         if not statements:
             raise HistoryError("没有可执行的 SQL")
+        for statement in statements:
+            if _first_keyword(statement) in _TRANSACTION_CONTROL:
+                raise HistoryError(
+                    "SQL 控制台不支持事务控制语句（BEGIN/COMMIT/ROLLBACK/SAVEPOINT）"
+                )
+        autocommit_only = any(_needs_autocommit(item) for item in statements)
+        if autocommit_only and len(statements) > 1:
+            raise HistoryError(
+                "VACUUM / PRAGMA journal_mode 需要单独执行，不能与其它语句同批"
+            )
+        try:
+            kind = classify_sql(sql)
+        except HistoryError:
+            kind = "write"
         started = time.monotonic()
         deadline = started + max(timeout_s, 0.1)
         try:
-            connection = sqlite3.connect(self.path, timeout=5.0)
+            # isolation_level=None：关掉 Python sqlite3 的隐式事务，改由下面
+            # 显式 BEGIN/COMMIT 包裹整批（否则 DDL 在 autocommit 下不受回滚保护）。
+            connection = sqlite3.connect(self.path, timeout=5.0, isolation_level=None)
         except sqlite3.Error as exc:
             raise HistoryError(f"历史数据库打开失败: {exc}") from exc
         connection.row_factory = sqlite3.Row
@@ -622,41 +812,56 @@ class HistoryDatabase:
 
         try:
             connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("PRAGMA synchronous = NORMAL")
             connection.set_progress_handler(_progress, 5_000)
-            for statement in statements:
-                cursor = connection.execute(statement)
-                if cursor.description is not None:
-                    columns = [str(item[0]) for item in cursor.description]
-                    fetched = cursor.fetchmany(max_rows + 1)
-                    truncated = len(fetched) > max_rows
-                    rows = [[_cell(value) for value in row] for row in fetched[:max_rows]]
-                    results.append(
-                        SqlStatementResult(
-                            sql=statement,
-                            kind="rows",
-                            columns=columns,
-                            rows=rows,
-                            row_count=len(rows),
-                            truncated=truncated,
+            in_transaction = not autocommit_only
+            if in_transaction:
+                connection.execute("BEGIN" if kind == "read" else "BEGIN IMMEDIATE")
+            try:
+                for statement in statements:
+                    cursor = connection.execute(statement)
+                    if cursor.description is not None:
+                        columns = [str(item[0]) for item in cursor.description]
+                        fetched = cursor.fetchmany(max_rows + 1)
+                        truncated = len(fetched) > max_rows
+                        rows = [
+                            [_cell(value) for value in row]
+                            for row in fetched[:max_rows]
+                        ]
+                        results.append(
+                            SqlStatementResult(
+                                sql=statement,
+                                kind="rows",
+                                columns=columns,
+                                rows=rows,
+                                row_count=len(rows),
+                                truncated=truncated,
+                            )
                         )
-                    )
-                else:
-                    changes = cursor.rowcount if cursor.rowcount > 0 else 0
-                    results.append(
-                        SqlStatementResult(
-                            sql=statement, kind="changes", row_count=changes
+                    else:
+                        changes = cursor.rowcount if cursor.rowcount > 0 else 0
+                        results.append(
+                            SqlStatementResult(
+                                sql=statement, kind="changes", row_count=changes
+                            )
                         )
-                    )
-            connection.commit()
+                if in_transaction:
+                    connection.execute("COMMIT")
+            except BaseException:
+                if in_transaction:
+                    # 先摘掉 progress handler 再回滚：超时后 handler 仍会抛错，
+                    # 不能让回滚本身失败。
+                    connection.set_progress_handler(None, 0)
+                    with suppress(sqlite3.Error):
+                        connection.execute("ROLLBACK")
+                raise
         except sqlite3.Error as exc:
-            connection.rollback()
             # progress handler 抛出的异常会被 SQLite 包成 "interrupted"，
             # 用标志位还原成对用户有意义的超时说明。
             if timed_out:
                 raise HistoryError(f"SQL 执行超过 {timeout_s:g} 秒，已中止") from exc
             raise HistoryError(f"SQL 执行失败: {exc}") from exc
         except HistoryError:
-            connection.rollback()
             raise
         finally:
             connection.set_progress_handler(None, 0)
@@ -965,12 +1170,13 @@ class ChatStore:
 
 
 class CircuitTotals(BaseModel):
-    """单个功率点的累计量与峰值。"""
+    """单个功率点的累计量与峰值。`last_t` 是该回路上一次有读数的时间。"""
 
     last_kw: float | None = None
     energy_kwh: float = 0.0
     peak_kw: float | None = None
     peak_at: datetime | None = None
+    last_t: datetime | None = None
 
 
 class TelemetryTotals(BaseModel):
@@ -1014,11 +1220,36 @@ def _good_numeric(
     return value, reading.unit
 
 
-def _preferred(candidates: dict[str, float], preferred_point: str) -> float | None:
-    for key, value in sorted(candidates.items()):
-        if key.rsplit(".", 1)[-1] == preferred_point:
-            return value
-    return None
+def _point_name(key: str) -> str:
+    return key.rsplit(".", 1)[-1]
+
+
+def _total_power(circuits: dict[str, float]) -> float | None:
+    """从全部 quality=good 的 kW 点里得出总功率。
+
+    契约（按优先级）：
+    1. 有精确点名为 `power_total` 的点时，对这些点求和（多个总表按 key
+       排序求浮点和，结果确定）；
+    2. 否则有后缀 `_power_total` 的总表点（如仓库配置里的
+       `power_monitor_power_total`）时，对这些点求和；
+    3. 没有总功率点时把所有 kW 点视为分回路求和（单点即该点）；
+    4. 没有任何 kW 点返回 `None`。
+    """
+    if not circuits:
+        return None
+    exact_keys = [
+        key for key in sorted(circuits) if _point_name(key) == "power_total"
+    ]
+    if exact_keys:
+        return math.fsum(circuits[key] for key in exact_keys)
+    total_keys = [
+        key
+        for key in sorted(circuits)
+        if _point_name(key).endswith("_power_total")
+    ]
+    if total_keys:
+        return math.fsum(circuits[key] for key in total_keys)
+    return math.fsum(circuits[key] for key in sorted(circuits))
 
 
 class TelemetryStore:
@@ -1103,7 +1334,12 @@ class TelemetryStore:
         since_ms: int | None = None,
         until_ms: int | None = None,
     ) -> dict[str, Any]:
-        """时间窗内的观测汇总。电量取累计值的增量（`max - min`）。"""
+        """时间窗内的观测汇总。
+
+        电量按窗口内相邻采样（`t_ms, id` 顺序）的正向增量求和：累计量被
+        重置（损坏回退、手工改小）时，重置前的旧采样不会把后面的新采样
+        抬成一次性大跳变。
+        """
         clauses: list[str] = []
         params: list[Any] = []
         if since_ms is not None:
@@ -1118,9 +1354,16 @@ class TelemetryStore:
                 # 同上：SQL 文本只有常量，外部输入不进入拼接。
                 row = conn.execute(
                     "SELECT COUNT(*) AS n, MIN(t_ms) AS first_ms, MAX(t_ms) AS last_ms,"  # nosec
-                    " MIN(energy_kwh) AS energy_min, MAX(energy_kwh) AS energy_max,"
                     " MAX(power_kw) AS peak_kw, AVG(power_kw) AS avg_kw"
                     f" FROM telemetry_samples{where}",
+                    params,
+                ).fetchone()
+                # 同上：SQL 文本只有常量片段，值全走 ? 参数化。
+                energy_row = conn.execute(
+                    "SELECT COALESCE(SUM(CASE WHEN diff > 0 THEN diff ELSE 0 END), 0.0)"  # nosec
+                    " AS energy_kwh FROM (SELECT energy_kwh - LAG(energy_kwh)"
+                    " OVER (ORDER BY t_ms, id) AS diff"
+                    f" FROM telemetry_samples{where})",
                     params,
                 ).fetchone()
                 # 同上：SQL 文本只有常量片段，值全走 ? 参数化。
@@ -1142,9 +1385,7 @@ class TelemetryStore:
                 "last_t": None,
             }
         count = int(row["n"] or 0)
-        energy = 0.0
-        if count and row["energy_min"] is not None and row["energy_max"] is not None:
-            energy = max(float(row["energy_max"]) - float(row["energy_min"]), 0.0)
+        energy = float(energy_row["energy_kwh"] or 0.0) if count else 0.0
         return {
             "samples": count,
             "energy_kwh": round(energy, 6),
@@ -1216,9 +1457,7 @@ class TelemetryStore:
                     elif unit == "A" and current is None:
                         current = value
 
-            power = _preferred(circuits, "power_total")
-            if power is None and circuits:
-                power = next(iter(circuits.values()))
+            power = _total_power(circuits)
 
             totals = self._totals.model_copy(deep=True)
             seconds = (
@@ -1236,10 +1475,18 @@ class TelemetryStore:
                 totals.peak_at = now
             for key, value in circuits.items():
                 circuit = totals.circuits.setdefault(key, CircuitTotals())
+                # 每个回路用自己上一次有读数的时刻算间隔：某个回路缺读数时
+                # 不能用其它回路的采样时刻前推它的 last_t，否则断档保护失效。
+                circuit_seconds = (
+                    (now - circuit.last_t).total_seconds()
+                    if circuit.last_t is not None
+                    else 0.0
+                )
                 circuit.energy_kwh += _integrate(
-                    circuit.last_kw, value, seconds, self.max_gap_s
+                    circuit.last_kw, value, circuit_seconds, self.max_gap_s
                 )
                 circuit.last_kw = value
+                circuit.last_t = now
                 if circuit.peak_kw is None or value > circuit.peak_kw:
                     circuit.peak_kw = value
                     circuit.peak_at = now

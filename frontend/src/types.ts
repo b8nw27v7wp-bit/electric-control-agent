@@ -67,7 +67,7 @@ export interface ProviderDraft {
   temperature?: number | null
   timeout_s?: number
   effort?: string
-  extra_headers?: Record<string, string>
+  extra_headers?: Record<string, string | null>
 }
 
 /** POST /api/settings/providers/{name}/probe 的响应；失败也是 200。 */

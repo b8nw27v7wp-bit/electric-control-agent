@@ -9,7 +9,8 @@
 
 为什么是脚本而不是 CI 配置：本机没有 CI，一个能复现全部检查的入口比 YAML 有用。
 每一步都用**当前解释器**（`sys.executable`）跑，避免 PATH 里 3.14 和项目 3.12 混用。
-前端步骤要求 `frontend/node_modules` 已安装；未安装时提示跳过而不是失败。
+前端测试与重建要求 `frontend/node_modules` 已安装，未安装时提示跳过；
+构建同步检查只读静态文件与源码 mtime，不依赖 npm，始终执行。
 """
 
 from __future__ import annotations
@@ -80,7 +81,8 @@ def run_step(name: str, cmd: list[str], *, cwd: Path = ROOT) -> tuple[bool, floa
     return ok, elapsed
 
 
-def main(argv: list[str]) -> int:
+def _build_steps(argv: list[str]) -> list[tuple[str, list[str], Path]]:
+    """构造检查步骤列表（纯函数，便于离线测试）。"""
     full = "--full" in argv
     rebuild_web = "--rebuild-web" in argv
     # 除开关参数外的参数原样透传：`-k audit` 的取值不是以 - 开头，
@@ -100,31 +102,40 @@ def main(argv: list[str]) -> int:
         )
 
     npm = shutil.which("npm")
-    if npm and (FRONTEND / "node_modules").is_dir():
+    has_node_modules = (FRONTEND / "node_modules").is_dir()
+    if npm and has_node_modules:
         if rebuild_web:
             steps.append(("web-build", [npm, "run", "build"], FRONTEND))
         steps.append(("frontend-test", [npm, "test"], FRONTEND))
-        steps.append(
-            (
-                "frontend-sync",
-                [
-                    sys.executable,
-                    "-c",
-                    (
-                        "import sys; sys.path.insert(0, 'scripts'); import check; "
-                        "problem = check.frontend_sync_problem(); "
-                        "print(problem) if problem else None; "
-                        "sys.exit(1 if problem else 0)"
-                    ),
-                ],
-                ROOT,
-            )
-        )
     else:
         print(
-            "\n[skip] 未找到 npm 或 frontend/node_modules，跳过前端测试与构建同步检查",
+            "\n[skip] 未找到 npm 或 frontend/node_modules，跳过前端测试/构建"
+            "（构建同步检查仍会执行）",
             flush=True,
         )
+    # 构建同步检查只读仓库里的静态文件与源码 mtime，不依赖 npm/node_modules，
+    # 干净检出也必须执行，避免打包过期前端。
+    steps.append(
+        (
+            "frontend-sync",
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import sys; sys.path.insert(0, 'scripts'); import check; "
+                    "problem = check.frontend_sync_problem(); "
+                    "print(problem) if problem else None; "
+                    "sys.exit(1 if problem else 0)"
+                ),
+            ],
+            ROOT,
+        )
+    )
+    return steps
+
+
+def main(argv: list[str]) -> int:
+    steps = _build_steps(argv)
 
     results: list[tuple[str, bool, float]] = []
     for name, cmd, cwd in steps:

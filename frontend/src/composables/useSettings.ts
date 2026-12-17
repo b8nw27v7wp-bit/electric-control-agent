@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { api } from '../api'
+import { api, PROBE_TIMEOUT_MS } from '../api'
 import type { ProbeResult, ProviderDraft, ProviderSettings, SettingsResponse } from '../types'
 
 /**
@@ -89,7 +89,12 @@ export function useSettings() {
     try {
       probeResults.value[name] = await api<ProbeResult>(
         `/api/settings/providers/${encodeURIComponent(name)}/probe`,
-        { method: 'POST', body: JSON.stringify(draft ? { draft } : {}) },
+        {
+          method: 'POST',
+          body: JSON.stringify(draft ? { draft } : {}),
+          // 服务端探测上限 45s，客户端不能用轮询的 20s 超时提前中止。
+          timeoutMs: PROBE_TIMEOUT_MS,
+        },
       )
     } catch (caught) {
       probeResults.value[name] = {

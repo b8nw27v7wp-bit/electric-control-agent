@@ -1,6 +1,7 @@
 """5 字段 cron 表达式（分 时 日 月 周）。
 
-支持 `*`、`*/n`、`a`、`a-b`、`a-b/n` 与逗号列表；周字段 0/7 都表示周日。
+支持 `*`、`*/n`、`a`、`a/n`（从 a 到该字段上界按 n 递增，Vixie 语义：
+`5/15` 即 5,20,35,50）、`a-b`、`a-b/n` 与逗号列表；周字段 0/7 都表示周日。
 按任务时区计算下一次执行时刻：从 `moment` 之后的绝对时间（UTC）出发，枚举
 候选本地日期与允许的时/分，因此与夏令时跳变无歧义：
 
@@ -34,7 +35,8 @@ def _parse_field(text: str, index: int) -> frozenset[int]:
             raise ScheduleError(f"cron 第 {index + 1} 段为空")
         step = 1
         base = part
-        if "/" in part:
+        has_step = "/" in part
+        if has_step:
             base, step_text = part.split("/", 1)
             if not step_text.isdigit() or int(step_text) <= 0:
                 raise ScheduleError(f"cron 步长非法: {part!r}")
@@ -49,7 +51,9 @@ def _parse_field(text: str, index: int) -> frozenset[int]:
         else:
             if not base.isdigit():
                 raise ScheduleError(f"cron 字段非法: {part!r}")
-            start = end = int(base)
+            start = int(base)
+            # Vixie cron：单值带步长 `a/n` 表示从 a 到字段上界按 n 递增。
+            end = high if has_step else start
         if start < low or end > high or start > end:
             raise ScheduleError(
                 f"cron 第 {index + 1} 段超出范围 {low}..{high}: {part!r}"

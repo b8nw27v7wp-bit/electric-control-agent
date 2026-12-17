@@ -130,25 +130,35 @@ class StatePoller:
                 await asyncio.wait_for(self._stopping.wait(), timeout=self._interval)
 
     def _backoff(self, streak: int) -> float:
-        factor = float(2 ** (streak - self._max_errors + 1))
-        return min(self._interval * factor, _BACKOFF_MAX_S)
+        exponent = streak - self._max_errors + 1
+        if exponent <= 0:
+            return self._interval
+        # 先封顶再取幂：连续失败上千次后 2**exponent 会大到 float() 溢出，
+        # 在 _tick 里抛 OverflowError 打断退避记账。上限远大于 60s 封顶所需。
+        if exponent >= 32:
+            return _BACKOFF_MAX_S
+        return min(self._interval * float(1 << exponent), _BACKOFF_MAX_S)
 
     async def _tick(self) -> None:
         if self._paused:
             return
         self.ticks += 1
-        now = float(self._clock())
         errored = 0
         last_error: Exception | None = None
         device_errors: dict[str, int] = {}
         point_errors: dict[PointKey, int] = {}
         device_seen: dict[str, int] = {}
         point_seen: dict[PointKey, bool] = {}
+        #: 本轮已出现链路级错误的设备：后续点跳过，不再逐个等超时。
+        failed_devices: set[str] = set()
 
         for device_id, point in self._points:
             if self._paused:
                 return
             key = (device_id, point)
+            if device_id in failed_devices:
+                continue
+            now = float(self._clock())
             if self._next_attempt.get(device_id, 0.0) > now:
                 continue
             if self._point_next.get(key, 0.0) > now:
@@ -169,6 +179,7 @@ class StatePoller:
                 errored += 1
                 last_error = exc
                 device_errors[device_id] = device_errors.get(device_id, 0) + 1
+                failed_devices.add(device_id)
                 continue
             except Exception as exc:  # noqa: BLE001 - 单点配置错误不能打死轮询
                 # 非链路异常（配置/解码/未知异常）只隔离该点，
@@ -184,10 +195,15 @@ class StatePoller:
                     TransportTimeout.__name__,
                 }:
                     device_errors[device_id] = device_errors.get(device_id, 0) + 1
+                    failed_devices.add(device_id)
                 else:
                     point_errors[key] = point_errors.get(key, 0) + 1
                 continue
             point_seen[key] = True
+
+        # 退避截止时间用**本周期结束时**的时钟计算：如果按周期开始时的
+        # 快照算，慢读/超时可能已经把整个退避窗口消耗掉，设备下一轮又立刻重试。
+        finished_at = float(self._clock())
 
         # 设备级退避：连续失败的设备从第 max_consecutive_errors 个周期起
         # 指数拉长重试间隔，避免掉线设备把每个 tick 都拖到超时。
@@ -196,7 +212,7 @@ class StatePoller:
                 streak = self._failures.get(device_id, 0) + 1
                 self._failures[device_id] = streak
                 if streak >= self._max_errors:
-                    self._next_attempt[device_id] = now + self._backoff(streak)
+                    self._next_attempt[device_id] = finished_at + self._backoff(streak)
             else:
                 self._failures.pop(device_id, None)
                 self._next_attempt.pop(device_id, None)
@@ -206,7 +222,7 @@ class StatePoller:
                 streak = self._point_failures.get(key, 0) + 1
                 self._point_failures[key] = streak
                 if streak >= self._max_errors:
-                    self._point_next[key] = now + self._backoff(streak)
+                    self._point_next[key] = finished_at + self._backoff(streak)
             elif succeeded:
                 self._point_failures.pop(key, None)
                 self._point_next.pop(key, None)

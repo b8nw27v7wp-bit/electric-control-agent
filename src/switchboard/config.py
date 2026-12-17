@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import hashlib
 import logging
 import os
 import sqlite3
@@ -103,6 +105,11 @@ class Runtime:
     _prewarmed: bool = field(default=False, repr=False)
     _start_results: dict[str, str | None] = field(default_factory=dict, repr=False)
     _start_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    #: 串行化策略热更新的"应用"阶段：保证 seq 比较与替换原子。
+    _reload_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    #: 递增的重载请求序号与已应用序号：慢加载的旧快照不得覆盖新快照。
+    _reload_seq: int = field(default=0, repr=False)
+    _reload_applied_seq: int = field(default=0, repr=False)
 
     async def start(self, *, prewarm: bool = True) -> dict[str, str | None]:
         """连接全部设备并预热影子状态。可重复调用（HTTP 生命周期与测试共用）。
@@ -115,6 +122,10 @@ class Runtime:
         等几十秒才发出第一条断开命令，与"急停不排队"冲突。之后若同一
         Runtime 再以 `prewarm=True` 调用 `start()`，会补做预热并启动 poller，
         而不是因为已连接过就直接跳过。
+
+        契约：启动过程中任一阶段抛错或被取消时，回滚已连接的传输层、审计
+        writer 与 poller，不把半启动状态的资源留给调用方；`stop()` 随后调用
+        仍安全。
         """
         async with self._start_lock:
             if self._started:
@@ -125,20 +136,34 @@ class Runtime:
                         await self.poller.start()
                     self._prewarmed = True
                 return dict(self._start_results)
-            results = await self.registry.connect_all()
-            for device_id, error in results.items():
-                if error:
-                    # 连不上的设备不保留上次进程的读数：那些值已经无法核对。
-                    self.shadow.forget(device_id)
-            await self.audit.start()
-            if prewarm:
-                await self._prewarm(results)
+            try:
+                results = await self.registry.connect_all()
+                for device_id, error in results.items():
+                    if error:
+                        # 连不上的设备不保留上次进程的读数：那些值已经无法核对。
+                        self.shadow.forget(device_id)
+                await self.audit.start()
+                if prewarm:
+                    await self._prewarm(results)
+                    if self.poller is not None:
+                        await self.poller.start()
+                self._started = True
+                self._prewarmed = prewarm
+                self._start_results = dict(results)
+                return results
+            except BaseException:
+                # 失败/取消也要释放已打开的资源：不能因为 _started 还没置 True
+                # 让调用方的 stop() 变成空操作。
+                self._started = False
+                self._prewarmed = False
                 if self.poller is not None:
-                    await self.poller.start()
-            self._started = True
-            self._prewarmed = prewarm
-            self._start_results = dict(results)
-            return results
+                    with contextlib.suppress(Exception):
+                        await self.poller.stop()
+                with contextlib.suppress(Exception):
+                    await self.audit.stop()
+                with contextlib.suppress(Exception):
+                    await self.registry.close_all()
+                raise
 
     async def _prewarm(self, connect: dict[str, str | None]) -> None:
         """并发预热各设备；先 probe 一次，连不通的设备不必等全部点超时。"""
@@ -220,13 +245,37 @@ class Runtime:
 
         审计与安全语义与 `reload_policy()` 一致（含空策略拒绝）；
         审计事件本身只入队，不阻塞策略替换。
+
+        并发与文件变化防护：每次重载领取递增序号并记录文件读写前后的摘要。
+        慢加载期间如果更新的重载已完成应用（或文件在装载期间被改写），
+        本次旧快照**不会**被应用；前者记一条 `policy_reload_failed` 并返回
+        当前已生效的新策略，后者抛 `PolicyConfigError` 让调用方重试。
         """
+        self._reload_seq += 1
+        seq = self._reload_seq
+        path = self.config_dir / POLICY_FILENAME
         try:
+            before_digest = await asyncio.to_thread(_file_digest, path)
             config = await asyncio.to_thread(self._load_policy_for_reload)
         except PolicyConfigError as exc:
             self._record_policy_reload_failed(actor, exc)
             raise
-        return self._apply_policy(config, actor)
+        async with self._reload_lock:
+            if seq < self._reload_applied_seq:
+                superseded = PolicyConfigError(
+                    "策略重载已被更新的重载取代，本次旧快照未应用"
+                )
+                self._record_policy_reload_failed(actor, superseded)
+                return self.policy.config
+            after_digest = await asyncio.to_thread(_file_digest, path)
+            if before_digest != after_digest:
+                changed = PolicyConfigError(
+                    f"{POLICY_FILENAME} 在装载期间被修改，旧快照未应用；请重试"
+                )
+                self._record_policy_reload_failed(actor, changed)
+                raise changed
+            self._reload_applied_seq = seq
+            return self._apply_policy(config, actor)
 
     def _load_policy_for_reload(self) -> PolicyConfig:
         """装载并做热更新特有的安全检查。失败抛 `PolicyConfigError`。"""
@@ -283,6 +332,14 @@ class Runtime:
     def resume_refresh(self) -> None:
         if self.poller is not None:
             self.poller.resume()
+
+
+def _file_digest(path: Path) -> str | None:
+    """策略文件内容摘要；不存在返回 None（顺序比较用）。"""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
 
 
 # --------------------------------------------------------------------------- #
@@ -582,8 +639,14 @@ def build_runtime(
     verify_readback: bool = True,
     skills: list[Skill[Any]] | None = None,
     settings: RuntimeSettings | None = None,
+    include_scheduler: bool = True,
 ) -> Runtime:
-    """从配置目录装配一套运行时。**不连接设备**——调用方负责 `await rt.start()`。"""
+    """从配置目录装配一套运行时。**不连接设备**——调用方负责 `await rt.start()`。
+
+    `include_scheduler=False` 时跳过 `ScheduleStore` 的同步 SQLite 初始化与急停钩子，
+    用于 `switchboard stop`：急停与共享急停代次仍独立于调度库生效（调度任务的旧
+    授权会因共享代次不匹配被拒绝/标记重批），但置位硬件急停前不再等待调度库锁。
+    """
     root = Path(config_dir)
     profiles = load_devices(root / DEVICES_DIRNAME)
     runtime_settings = settings if settings is not None else load_runtime_settings(root)
@@ -639,22 +702,45 @@ def build_runtime(
 
     scheduler_store: ScheduleStore | None = None
     scheduler_settings = runtime_settings.scheduler
-    if scheduler_settings.enabled:
-        schedule_path = Path(scheduler_settings.path)
-        if not schedule_path.is_absolute():
-            # 与审计/历史一致：相对路径以项目根（配置目录的上一级）为基准。
-            schedule_path = root.resolve().parent / schedule_path
+    schedule_path = Path(scheduler_settings.path)
+    if not schedule_path.is_absolute():
+        # 与审计/历史一致：相对路径以项目根（配置目录的上一级）为基准。
+        schedule_path = root.resolve().parent / schedule_path
+
+    # 急停闩锁/代次跨进程共享：CLI `stop` 与运行中的 serve 必须读写同一份状态，
+    # 因此它**独立于** scheduler.enabled 与调度库是否可用。默认落在调度库同目录。
+    # 显式注入 RuntimeSettings 的调用方（测试/嵌入/`selftest`）若未指定
+    # `estop_state` 且调度器关闭，则不接入共享文件，避免自检把生产闩锁留在置位。
+    estop_settings = runtime_settings.estop_state
+    explicit_settings = settings is not None
+    estop_shared_enabled = estop_settings.enabled and (
+        not explicit_settings
+        or "estop_state" in runtime_settings.model_fields_set
+        or scheduler_settings.enabled
+    )
+    estop_state_path = schedule_path.parent / "estop_state.db"
+    if estop_settings.path:
+        custom = Path(estop_settings.path)
+        estop_state_path = custom if custom.is_absolute() else root.resolve().parent / custom
+    if estop_shared_enabled:
+        try:
+            gateway.set_estop_state(SqliteEstopState(estop_state_path))
+        except Exception as exc:  # noqa: BLE001 - 共享急停不可用时至少保留本地闩锁
+            logger.error(
+                "跨进程共享急停状态初始化失败（%s），仅进程内闩锁生效：%s",
+                estop_state_path,
+                exc,
+            )
+
+    if scheduler_settings.enabled and include_scheduler:
         try:
             scheduler_store = ScheduleStore(
                 schedule_path,
                 timezone=scheduler_settings.timezone,
                 approval_ttl_days=scheduler_settings.approval_ttl_days,
                 default_catch_up_grace_s=scheduler_settings.default_catch_up_grace_s,
+                estop_state_path=estop_state_path if estop_shared_enabled else None,
             )
-            # 急停闩锁/代次跨进程共享：CLI `stop` 与运行中的 serve 读写同一份状态。
-            # 存储落在调度库同目录的共享 SQLite 文件；调度未启用时退回进程内状态。
-            estop_state = SqliteEstopState(schedule_path.parent / "estop_state.db")
-            gateway.set_estop_state(estop_state)
             gateway.set_estop_hook(_estop_hook(scheduler_store))
             gateway.set_grant_verifier(scheduler_store.get_write_grant)
             gateway.set_grant_generation_provider(

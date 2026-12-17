@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -15,7 +16,7 @@ import math
 import secrets
 import string as _string
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Annotated, Any, Literal, Self
@@ -44,7 +45,14 @@ class TokenInfo:
     rule_id: str
     risk: RiskLevel
     issued: float
-    expires: int
+    expires: float
+    #: 签发时命中的**全部**确认规则 id。确认复核跳过它们，但任何新增的
+    #: 确认规则仍会让旧 token 失效。
+    rule_ids: tuple[str, ...] = ()
+
+    @property
+    def confirmed_rule_ids(self) -> tuple[str, ...]:
+        return self.rule_ids or (self.rule_id,)
 
 # ---- 规则 ------------------------------------------------------------------ #
 
@@ -208,7 +216,7 @@ class InterlockCondition(BaseModel):
                     # NaN/Inf 与任何阈值比较都是 False（above/below 会 fail-open）。
                     # 不可信的读数按"条件成立"处理。
                     return True
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return True
         try:
             if self.equals is not None:
@@ -219,7 +227,7 @@ class InterlockCondition(BaseModel):
                 return float(value) < self.below
             if self.in_ is not None:
                 return value in self.in_
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return True  # 类型对不上，按成立处理
         return False
 
@@ -394,13 +402,15 @@ class PolicyEngine:
         ctx: PolicyContext,
         *,
         ignore_confirm_rule: str | None = None,
+        ignore_confirm_rules: Collection[str] | None = None,
         skip_confirm: bool = False,
         preview: bool = False,
     ) -> PolicyDecision:
         """单条判定。
 
-        `ignore_confirm_rule` 仅供确认复核使用：跳过签发该 token 的确认规则，
-        让确认后的复核仍能看见**其它**规则（包括新加进来的确认规则）。
+        `ignore_confirm_rules` 仅供确认复核使用：跳过签发该 token 时命中的
+        **全部**确认规则，让确认后的复核仍能看见其它规则（包括热更新新加的
+        确认规则）。`ignore_confirm_rule` 保留为单条规则的兼容入口。
 
         `skip_confirm` 只由网关在核验了有效的无人值守任务授权后传入。它跳过确认
         环节，其余规则（量程、互锁、设备状态、写入间隔等）照常执行。
@@ -413,6 +423,7 @@ class PolicyEngine:
             ctx,
             batch_size=ctx.batch_size,
             ignore_confirm_rule=ignore_confirm_rule,
+            ignore_confirm_rules=ignore_confirm_rules,
             skip_confirm=skip_confirm,
             token_purpose="preview" if preview else "confirm",
         )
@@ -478,9 +489,13 @@ class PolicyEngine:
         *,
         batch_size: int,
         ignore_confirm_rule: str | None = None,
+        ignore_confirm_rules: Collection[str] | None = None,
         skip_confirm: bool = False,
         token_purpose: str = "confirm",
     ) -> PolicyDecision:
+        ignored_confirm: set[str] = set(ignore_confirm_rules or ())
+        if ignore_confirm_rule:
+            ignored_confirm.add(ignore_confirm_rule)
         # 1. 静态检查：设备/点存在、可写、值类型正确
         try:
             device = self._registry.get(command.device_id)
@@ -502,18 +517,25 @@ class PolicyEngine:
         if not isinstance(command.value, bool):
             # 非有限值不是可下发的工程值。编码层也会拒绝，这里在策略层
             # 先给出静态判定，避免它走到量程比较（NaN 的比较恒 False）。
-            if not math.isfinite(float(command.value)):
+            # 超大整数转 float 会 OverflowError：同样按静态拒绝，不能穿出异常。
+            try:
+                numeric = float(command.value)
+            except (OverflowError, TypeError, ValueError):
+                return PolicyDecision.deny(
+                    "static",
+                    f"{command.point} 的值超出可表示范围，收到 {command.value!r}",
+                )
+            if not math.isfinite(numeric):
                 return PolicyDecision.deny(
                     "static", f"{command.point} 的值必须是有限数值，收到 {command.value!r}"
                 )
             try:
-                spec.check_range(float(command.value))
+                spec.check_range(numeric)
             except ProfileError as exc:
                 return PolicyDecision.deny("range", str(exc))
             for rule in self._rules(RangeRule):
                 if not rule.applies(command.device_id, command.point):
                     continue
-                numeric = float(command.value)
                 if rule.min is not None and numeric < rule.min:
                     return PolicyDecision.deny(
                         rule.id, f"{rule.reason or ''} 值 {numeric} 低于下限 {rule.min}".strip()
@@ -582,35 +604,42 @@ class PolicyEngine:
                 f"{self._config.max_points_per_command}",
             )
 
-        # 8. 确认。确认复核时跳过签发当前 token 的那条规则，
-        #    但其它确认规则（含热更新后新增的）仍然生效。
+        # 8. 确认。一次签发绑定**所有**命中的确认规则 id；确认复核跳过这组 id，
+        #    这样重叠的确认规则可以一次确认完成，而热更新新增的确认规则不在
+        #    旧 token 绑定的集合里，仍然会拒绝旧 token（不能绕过新规则）。
         #    无人值守任务授权（已核验指纹/代次/有效期）可以跳过整个确认环节。
         if skip_confirm:
             return PolicyDecision.allow()
+        confirm_ids: list[str] = []
+        first_reason = ""
         if (
             ctx.risk >= self._config.confirm_threshold
-            and ignore_confirm_rule != "risk_threshold"
+            and "risk_threshold" not in ignored_confirm
         ):
-            return PolicyDecision.confirm(
-                "risk_threshold",
-                f"{ctx.risk.label}操作需要二次确认",
-                self.make_token(
-                    command, "risk_threshold", risk=ctx.risk, purpose=token_purpose
-                ),
-            )
+            confirm_ids.append("risk_threshold")
+            first_reason = f"{ctx.risk.label}操作需要二次确认"
         for rule in self._rules(RequireConfirmRule):
-            if rule.id == ignore_confirm_rule:
+            if rule.id in ignored_confirm:
                 continue
             if rule.applies(command.device_id, command.point) and (
                 ctx.risk >= rule.risk_at_least
             ):
-                return PolicyDecision.confirm(
-                    rule.id,
-                    rule.reason or f"{ctx.risk.label}操作需要二次确认",
-                    self.make_token(
-                        command, rule.id, risk=ctx.risk, purpose=token_purpose
-                    ),
-                )
+                confirm_ids.append(rule.id)
+                if not first_reason:
+                    first_reason = rule.reason or f"{ctx.risk.label}操作需要二次确认"
+        if confirm_ids:
+            primary = confirm_ids[0]
+            return PolicyDecision.confirm(
+                primary,
+                first_reason,
+                self.make_token(
+                    command,
+                    primary,
+                    rule_ids=tuple(confirm_ids),
+                    risk=ctx.risk,
+                    purpose=token_purpose,
+                ),
+            )
 
         return PolicyDecision.allow()
 
@@ -624,41 +653,68 @@ class PolicyEngine:
     def _reason_digest(command: DeviceCommand) -> str:
         return hashlib.sha256(command.reason.encode("utf-8")).hexdigest()[:16]
 
+    @staticmethod
+    def _encode_rule_ids(rule_ids: Sequence[str]) -> str:
+        raw = json.dumps(list(rule_ids), ensure_ascii=False, separators=(",", ":")).encode(
+            "utf-8"
+        )
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    @staticmethod
+    def _decode_rule_ids(encoded: str) -> tuple[str, ...] | None:
+        try:
+            padded = encoded + "=" * (-len(encoded) % 4)
+            raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+            items = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, TypeError):
+            return None
+        if not isinstance(items, list) or not items:
+            return None
+        if not all(isinstance(item, str) and item for item in items):
+            return None
+        return tuple(items)
+
     def make_token(
         self,
         command: DeviceCommand,
         rule_id: str,
         *,
+        rule_ids: Sequence[str] | None = None,
         risk: RiskLevel = RiskLevel.LOW,
         purpose: str = "confirm",
     ) -> str:
         """签发确认 token。
 
-        载荷绑定 `设备|点|值|规则|签发时刻|风险等级|签发人|理由|用途|过期时刻`，
+        载荷绑定 `设备/点/值`（JSON 无歧义指纹）、命中的全部确认规则 id、
+        签发/过期时刻（微秒精度）、风险等级、actor/reason 摘要与用途，
         任一变化即失效。签发时刻、原始风险等级、actor/reason 摘要显式签名保存：
         确认复核必须按签发时的风险等级重新判定（否则热更新新增的
         `risk_at_least >= medium` 确认规则会被以 LOW 复核的旧 token 绕过），
         急停前 token 的判定也不能依赖当前 `confirm_ttl_s`（热更新改 TTL 会让
         旧 token 复活），且同一 `设备|点|值` 的 token 不能换个 actor/reason 重放。
+        过期时刻按微秒计算，亚秒级 TTL 不会被向上取整到下一秒。
         `purpose="preview"` 用于写前预演：签名有效但任何校验入口都拒绝。
         """
         if purpose not in {"confirm", "preview"}:
             raise ValueError(f"未知 token 用途: {purpose!r}")
+        ids = tuple(rule_ids) if rule_ids else (rule_id,)
+        if rule_id not in ids:
+            ids = (rule_id, *ids)
         created = utcnow().timestamp()
         issued_us = int(created * 1_000_000)
-        expires = int(created + self._config.confirm_ttl_s)
-        if expires <= int(created):
-            expires = int(created) + 1
+        ttl_us = max(int(round(self._config.confirm_ttl_s * 1_000_000)), 1)
+        expires_us = issued_us + ttl_us
+        encoded_rules = self._encode_rule_ids(ids)
         actor_digest = self._actor_digest(command)
         reason_digest = self._reason_digest(command)
         payload = (
-            f"{command.fingerprint()}|{rule_id}|{expires}|{issued_us}|{int(risk)}"
+            f"{command.fingerprint()}|{encoded_rules}|{expires_us}|{issued_us}|{int(risk)}"
             f"|{actor_digest}|{reason_digest}|{purpose}"
         )
         sig = hmac.new(self._secret, payload.encode(), hashlib.sha256).hexdigest()[:32]
         return (
-            f"{rule_id}.{expires}.{issued_us}.{int(risk)}"
-            f".{actor_digest}.{reason_digest}.{purpose}.{sig}"
+            f"{rule_id}.{expires_us}.{issued_us}.{int(risk)}"
+            f".{actor_digest}.{reason_digest}.{purpose}.{encoded_rules}.{sig}"
         )
 
     def verify_token_details(
@@ -666,16 +722,15 @@ class PolicyEngine:
     ) -> TokenInfo | None:
         """校验 token 并还原签名保护的全部载荷；失败返回 None。
 
-        过期边界与 `_prune_used_tokens` 一致：`int(now) >= expires` 即拒绝，
-        不留"已过期但签名仍有效"的一秒窗口。签名必须是 32 位十六进制——
-        `hmac.compare_digest` 对非 ASCII 字符串会抛 `TypeError`，
-        任意客户端传一个含中文的 token 不应该变成 500。旧格式一律按无效处理。
-        预演 token（`purpose=preview`）签名可验但一律拒绝，不能用于确认执行。
-        actor 必须与签发时一致；reason 也必须一致——只有 Agent 待确认通道
-        以「人工确认：…」改写确认说明时允许例外。
+        过期边界为 `now_us >= expires_us` 即拒绝（微秒精度，无取整窗口）。
+        签名必须是 32 位十六进制——`hmac.compare_digest` 对非 ASCII 字符串
+        会抛 `TypeError`，任意客户端传一个含中文的 token 不应该变成 500。
+        旧格式一律按无效处理。预演 token（`purpose=preview`）签名可验但一律
+        拒绝，不能用于确认执行。actor 必须与签发时一致；reason 也必须一致——
+        只有 Agent 待确认通道以「人工确认：…」改写确认说明时允许例外。
         """
         parts = token.split(".")
-        if len(parts) != 8:
+        if len(parts) != 9:
             return None
         (
             rule_id,
@@ -685,22 +740,26 @@ class PolicyEngine:
             actor_digest,
             reason_digest,
             purpose,
+            encoded_rules,
             sig,
         ) = parts
         if purpose != "confirm":
             return None
         try:
-            expires = int(expires_raw)
+            expires_us = int(expires_raw)
             issued_us = int(issued_raw)
             risk = RiskLevel(int(risk_raw))
         except ValueError:
             return None
-        if not rule_id or int(utcnow().timestamp()) >= expires:
+        rule_ids = self._decode_rule_ids(encoded_rules)
+        if rule_ids is None or rule_id not in rule_ids:
+            return None
+        if not rule_id or int(utcnow().timestamp() * 1_000_000) >= expires_us:
             return None
         if len(sig) != 32 or any(char not in _string.hexdigits for char in sig):
             return None
         payload = (
-            f"{command.fingerprint()}|{rule_id}|{expires}|{issued_us}|{int(risk)}"
+            f"{command.fingerprint()}|{encoded_rules}|{expires_us}|{issued_us}|{int(risk)}"
             f"|{actor_digest}|{reason_digest}|{purpose}"
         )
         expected = hmac.new(self._secret, payload.encode(), hashlib.sha256).hexdigest()[:32]
@@ -716,7 +775,8 @@ class PolicyEngine:
             rule_id=rule_id,
             risk=risk,
             issued=issued_us / 1_000_000,
-            expires=expires,
+            expires=expires_us / 1_000_000,
+            rule_ids=rule_ids,
         )
 
     def verify_token(self, token: str, command: DeviceCommand) -> str | None:

@@ -67,7 +67,11 @@ function historyLabel(item: HistorySessionSummary): string {
 }
 
 function selectHistory(event: Event): void {
-  const id = (event.target as HTMLSelectElement).value
+  const select = event.target as HTMLSelectElement
+  const id = select.value
+  // 受控 select：先回到当前会话。切换成功由 props.sessionId 驱动更新；
+  // 读取失败时 props 不变，若不复原下拉会停在失败项、与实际会话错位。
+  select.value = props.sessionId ?? ''
   if (id) emit('openHistory', id)
 }
 

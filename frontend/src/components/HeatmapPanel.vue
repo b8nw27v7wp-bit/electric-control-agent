@@ -32,8 +32,14 @@ function cellOf(row: HeatRow, sample: TelemetrySample | null): PointCell | undef
 
 function cellClass(row: HeatRow, sample: TelemetrySample | null): string {
   const cell = cellOf(row, sample)
-  if (!cell || cell.value === null || cell.value === undefined) return 'heat-empty'
-  if (cell.quality !== 'good') return 'heat-bad'
+  if (!cell) return 'heat-empty'
+  const hasValue = cell.value !== null && cell.value !== undefined
+  if (cell.quality !== 'good') {
+    // 从未读过的点（unknown 且无值）显示「无读数」；陈旧/失败即使没有值也标异常。
+    if (!hasValue && (cell.quality === 'unknown' || !cell.quality)) return 'heat-empty'
+    return 'heat-bad'
+  }
+  if (!hasValue) return 'heat-empty'
   if (row.kind === 'bool') return cell.value === true ? 'heat-on' : 'heat-off'
   return 'heat-num'
 }
@@ -50,10 +56,10 @@ function cellTitle(row: HeatRow, sample: TelemetrySample | null): string {
   if (!sample) return `${row.label} · 等待采样`
   const time = new Date(sample.t).toLocaleTimeString('zh-CN', { hour12: false })
   const cell = cellOf(row, sample)
+  const quality = !cell || cell.quality === 'good' ? '' : `（${cell.quality}）`
   if (!cell || cell.value === null || cell.value === undefined) {
-    return `${row.label} · ${time} · 无读数`
+    return `${row.label} · ${time} · 无读数${quality}`
   }
-  const quality = cell.quality === 'good' ? '' : `（${cell.quality}）`
   const text =
     row.kind === 'bool'
       ? cell.value
@@ -63,20 +69,26 @@ function cellTitle(row: HeatRow, sample: TelemetrySample | null): string {
   return `${row.label} · ${time} · ${text}${quality}`
 }
 
+function qualityAbnormal(cell: PointCell | undefined): boolean {
+  if (!cell || cell.quality === 'good') return false
+  const hasValue = cell.value !== null && cell.value !== undefined
+  if (!hasValue && (cell.quality === 'unknown' || !cell.quality)) return false
+  return true
+}
+
 /** 最新一格的值，显示在行标签右侧，一眼能读数，不靠颜色猜。 */
 function latestText(row: HeatRow): string {
   const last = cells.value[cells.value.length - 1] ?? null
   const cell = cellOf(row, last)
+  if (qualityAbnormal(cell)) return '异常'
   if (!cell || cell.value === null || cell.value === undefined) return '—'
-  if (cell.quality !== 'good') return '异常'
   if (row.kind === 'bool') return cell.value ? '开' : '关'
   return `${fmtValue(cell.value)}${row.unit ? ` ${row.unit}` : ''}`
 }
 
 function latestBad(row: HeatRow): boolean {
   const last = cells.value[cells.value.length - 1] ?? null
-  const cell = cellOf(row, last)
-  return cell !== undefined && cell.value !== null && cell.quality !== 'good'
+  return qualityAbnormal(cellOf(row, last))
 }
 </script>
 

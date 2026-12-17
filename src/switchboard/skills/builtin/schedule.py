@@ -8,11 +8,12 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+import asyncio
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from switchboard.errors import ScheduleError, SignalError
 from switchboard.models import RiskLevel, SkillResult, utcnow
@@ -20,6 +21,11 @@ from switchboard.scheduling.cron import CronExpression
 from switchboard.scheduling.models import ScheduledTask, ScheduleKind, ScheduleView
 from switchboard.scheduling.runner import SCHEDULABLE_SKILLS
 from switchboard.skills.base import Skill, SkillContext
+from switchboard.skills.builtin._helpers import (
+    OptionalStrictNumber,
+    StrictInteger,
+    percent_to_engineering,
+)
 
 ScheduleSkillName = Literal[
     "apply_weather_setpoint",
@@ -30,20 +36,35 @@ ScheduleSkillName = Literal[
 ]
 
 
+def _local_iso(moment: datetime | None, tz_name: str) -> str:
+    """按任务时区展示时间（存储里是 UTC，展示给用户/模型时换算并带偏移）。"""
+    if moment is None:
+        return "无"
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    try:
+        return moment.astimezone(ZoneInfo(tz_name)).isoformat()
+    except (ValueError, ZoneInfoNotFoundError):
+        return moment.isoformat()
+
+
 def _next_previews(task: ScheduledTask, count: int = 3) -> list[str]:
     if task.next_run_at is None:
         return []
-    previews = [task.next_run_at.isoformat()]
+    previews = [_local_iso(task.next_run_at, task.timezone)]
     if task.schedule_kind is not ScheduleKind.CRON or not task.cron:
         return previews
     cron = CronExpression(task.cron)
-    tz = ZoneInfo(task.timezone)
+    try:
+        tz = ZoneInfo(task.timezone)
+    except (ValueError, ZoneInfoNotFoundError):
+        return previews
     current = task.next_run_at
     while len(previews) < count:
         nxt = cron.next_after(current, tz)
         if task.expires_at is not None and nxt > task.expires_at:
             break
-        previews.append(nxt.isoformat())
+        previews.append(_local_iso(nxt, task.timezone))
         current = nxt
     return previews
 
@@ -95,6 +116,12 @@ def _action_args(args: CreateScheduleArgs, ctx: SkillContext) -> dict[str, Any]:
             raise ScheduleError(str(exc)) from exc
         if not spec.effective_writable or spec.kind.is_bit:
             raise ScheduleError(f"{args.target} 不是可写的数值调节信号")
+        # 与 SetLevelSkill 共用同一套百分比校验：单位必须是 '%' 且量程完整，
+        # 避免保存一条到点必然失败的任务。
+        try:
+            percent_to_engineering(spec, args.percent, name=args.target.strip())
+        except ValueError as exc:
+            raise ScheduleError(str(exc)) from exc
         return {"target": args.target.strip(), "percent": args.percent}
     if not args.scene.strip():
         raise ScheduleError("set_scene 需要提供 scene（场景名，先用 list_devices 查看）")
@@ -114,24 +141,24 @@ class CreateScheduleArgs(BaseModel):
         )
     )
     target: str = Field(default="", description="目标信号名；apply_weather_setpoint/set_scene 留空")
-    temperature_c: float | None = Field(
+    temperature_c: OptionalStrictNumber = Field(
         default=None,
         allow_inf_nan=False,
         description="set_temperature 的目标温度（℃）；其它 skill 传 null",
     )
-    percent: float | None = Field(
+    percent: OptionalStrictNumber = Field(
         default=None,
         allow_inf_nan=False,
         description="set_level 的百分比；其它 skill 传 null",
     )
-    on: bool | None = Field(
+    on: StrictBool | None = Field(
         default=None, description="set_switch 的开关状态（true 开/false 关）；其它 skill 传 null"
     )
     scene: str = Field(default="", description="set_scene 的场景名；其它 skill 留空")
-    catch_up_grace_min: int = Field(
+    catch_up_grace_min: StrictInteger = Field(
         default=30, ge=0, le=1440, description="服务停机错过时刻后的补跑宽限（分钟）"
     )
-    expires_days: int = Field(default=30, ge=1, le=365, description="任务有效天数")
+    expires_days: StrictInteger = Field(default=30, ge=1, le=365, description="任务有效天数")
 
 
 class CreateScheduleSkill(Skill[CreateScheduleArgs]):
@@ -161,7 +188,9 @@ class CreateScheduleSkill(Skill[CreateScheduleArgs]):
             target_skill = ctx.skill_registry.get(args.skill)
             target_skill.args_model.model_validate(action_args)
             now = utcnow()
-            task = store.create_task(
+            # 调度库是 SQLite：阻塞调用放到线程里，不能卡住事件循环。
+            task = await asyncio.to_thread(
+                store.create_task,
                 name=args.name.strip(),
                 action_skill=args.skill,
                 action_args=action_args,
@@ -175,7 +204,11 @@ class CreateScheduleSkill(Skill[CreateScheduleArgs]):
         except (ScheduleError, ValueError) as exc:
             return SkillResult.failure(f"未创建：{exc}")
         previews = _next_previews(task)
-        when_text = f"cron {task.cron}" if task.cron else f"单次 {task.run_at}"
+        when_text = (
+            f"cron {task.cron}"
+            if task.cron
+            else f"单次 {_local_iso(task.run_at, task.timezone)}"
+        )
         summary = (
             f"已创建定时任务「{task.name}」（{task.id}，{when_text}，时区 {task.timezone}），"
             f"状态：待人工批准，尚未生效。请用户批准后再执行；"
@@ -208,13 +241,17 @@ class ListSchedulesSkill(Skill[ListSchedulesArgs]):
         store = ctx.schedules
         if store is None:
             return SkillResult.failure("定时任务未启用（检查 runtime.yaml 的 scheduler.enabled）。")
-        tasks = store.list_tasks(limit=50)
+        tasks = await asyncio.to_thread(store.list_tasks, limit=50)
         if not tasks:
             return SkillResult.success("还没有定时任务。", data={"tasks": []})
         lines = []
         for task in tasks:
-            schedule = f"cron {task.cron}" if task.cron else f"单次 {task.run_at}"
-            next_text = task.next_run_at.isoformat() if task.next_run_at else "无"
+            schedule = (
+                f"cron {task.cron}"
+                if task.cron
+                else f"单次 {_local_iso(task.run_at, task.timezone)}"
+            )
+            next_text = _local_iso(task.next_run_at, task.timezone)
             last = task.last_status or "未执行"
             lines.append(
                 f"- {task.id}「{task.name}」 {task.action_skill} {task.action_args}；"
@@ -229,7 +266,7 @@ class ListSchedulesSkill(Skill[ListSchedulesArgs]):
 
 class CancelScheduleArgs(BaseModel):
     task_id: str = Field(description="要取消的任务 id，可先用 list_schedules 查看")
-    confirm: bool = Field(
+    confirm: StrictBool = Field(
         default=False,
         description="取消不可恢复；必须先向用户确认并得到明确同意后设为 true",
     )
@@ -258,7 +295,9 @@ class CancelScheduleSkill(Skill[CancelScheduleArgs]):
                 "请先向用户确认，得到明确同意后再用 confirm=true 重试；"
                 "也可以由运维在 Web 页面或 CLI `switchboard schedule cancel` 取消。"
             )
-        task = store.cancel_task(task_id, actor=ctx.actor, now=utcnow())
+        task = await asyncio.to_thread(
+            store.cancel_task, task_id, actor=ctx.actor, now=utcnow()
+        )
         if task is None:
             return SkillResult.failure(f"没有找到定时任务 {args.task_id!r}。")
         return SkillResult.success(

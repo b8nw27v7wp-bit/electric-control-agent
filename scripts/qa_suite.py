@@ -45,8 +45,10 @@ from switchboard.errors import LLMError, ProfileError, SettingsError, SignalErro
 from switchboard.models import RiskLevel
 from switchboard.settings import (
     AuditSettings,
+    HistorySettings,
     LLMConfig,
     RuntimeSettings,
+    SchedulerSettings,
     StateRefreshSettings,
     load_llm_config,
 )
@@ -185,9 +187,27 @@ def _validate_call_args(
     return problems
 
 
+def _isolated_settings() -> RuntimeSettings:
+    """纯校验/模拟跑分用的运行设置：关掉所有会落盘的子系统。
+
+    语料校验与 Mock 跑分都不应打开历史库、调度库、急停状态库或审计文件——
+    否则 `--dry-run` / `check.py` 会在仓库里创建或改写运行期数据库，与正在
+    运行的服务竞争 SQLite 写锁。
+    """
+    return RuntimeSettings(
+        state_refresh=StateRefreshSettings(mode="pull"),
+        audit=AuditSettings(enabled=False),
+        history=HistorySettings(enabled=False),
+        scheduler=SchedulerSettings(enabled=False),
+    )
+
+
 def validate_library(library: QALibrary, config_dir: Path) -> list[str]:
-    """对照真实配置校验语料里的工具名、信号名与设备点。返回问题列表。"""
-    runtime = build_runtime(config_dir)
+    """对照真实配置校验语料里的工具名、信号名与设备点。返回问题列表。
+
+    不启动运行时、不创建/改写历史、调度、审计等运行期存储。
+    """
+    runtime = build_runtime(config_dir, settings=_isolated_settings())
     skills = SkillRegistry(default_skills())
     problems: list[str] = []
     seen_tools = {skill.name for skill in skills.all()}
@@ -314,9 +334,15 @@ def _values_match(want: Any, got: Any) -> bool:
     return want == got
 
 
-def _args_match(want: dict[str, Any], got: dict[str, Any]) -> bool:
+def _args_match(
+    want: dict[str, Any], got: dict[str, Any], *, ignore_missing: bool = False
+) -> bool:
     for key, expected in want.items():
         if key not in got:
+            # 尝试参数里 pydantic 模型忽略的多余字段不会出现在执行记录的
+            # model_dump() 里；对齐时允许忽略，避免把已执行调用当成未执行。
+            if ignore_missing:
+                continue
             return False
         actual = got[key]
         # 信号列表按集合比：模型先说电压还是电流不影响语义
@@ -331,7 +357,11 @@ def _args_match(want: dict[str, Any], got: dict[str, Any]) -> bool:
     return True
 
 
-def _align_results(attempts: list[Attempt], executed: list[Executed]) -> list[Executed | None]:
+def _align_results(
+    attempts: list[Attempt],
+    executed: list[Executed],
+    args_models: dict[str, Any] | None = None,
+) -> list[Executed | None]:
     """把执行记录对回尝试记录：参数校验失败/未知工具的尝试没有执行记录。
 
     同时按工具名与参数核对：同一工具试错两次（先错后对）时必须把结果
@@ -339,6 +369,9 @@ def _align_results(attempts: list[Attempt], executed: list[Executed]) -> list[Ex
 
     执行记录里的 `args` 是 Skill 参数模型的完整 `model_dump()`（含默认值），
     而尝试记录只含模型实际给出的参数；因此以尝试参数为子集去核对执行参数。
+    若提供了 `args_models`（Skill 的 pydantic 参数模型），先用模型规范化尝试
+    参数再比较：模型多给的、被 pydantic 忽略的字段会被丢弃，类型强转也会
+    与执行记录一致；规范化失败说明参数校验根本没通过，不参与对齐。
     """
     results: list[Executed | None] = [None] * len(attempts)
     pointer = 0
@@ -346,7 +379,18 @@ def _align_results(attempts: list[Attempt], executed: list[Executed]) -> list[Ex
         if pointer >= len(executed):
             break
         item = executed[pointer]
-        if item.tool == attempt.tool and _args_match(attempt.args, item.args):
+        if item.tool != attempt.tool:
+            continue
+        args_model = (args_models or {}).get(attempt.tool)
+        if args_model is not None:
+            try:
+                normalized = args_model.model_validate(attempt.args).model_dump()
+            except Exception:  # noqa: BLE001 - 校验失败的尝试没有执行记录
+                continue
+            matched = _args_match(normalized, item.args)
+        else:
+            matched = _args_match(attempt.args, item.args, ignore_missing=True)
+        if matched:
             results[index] = item
             pointer += 1
     return results
@@ -370,6 +414,8 @@ def check_case(
     reply: str,
     pending: int,
     state: dict[str, Any],
+    state_quality: dict[str, str] | None = None,
+    args_models: dict[str, Any] | None = None,
 ) -> list[str]:
     """返回失败原因列表；空列表表示通过。拆成纯函数便于离线测试。
 
@@ -380,10 +426,12 @@ def check_case(
     任何未预期的 applied 写入都是失败——这是这套系统最不能容忍的偏差；
     `list_devices` / `read_meter` 等只读额外调用不会产生 applied 写入，
     因此天然被容忍。
+    `state_quality` 给出各目标点读数的质量（`quality.value`）；质量不是
+    `good` 时即使影子里的旧值恰好等于期望，也不能算状态断言通过。
     """
     failures: list[str] = []
     expect = case.expect
-    results = _align_results(attempts, executed)
+    results = _align_results(attempts, executed, args_models)
 
     pairs: list[tuple[ExpectedCall, int | None]] = []
     position = 0
@@ -475,12 +523,25 @@ def check_case(
 
     for raw_target, want in expect.state.items():
         device_id, _, point = raw_target.partition(".")
+        quality = (state_quality or {}).get(raw_target, "good")
+        if quality != "good":
+            failures.append(
+                f"{device_id}.{point} 读数质量 {quality}，无法确认状态（期望 {want!r}）"
+            )
+            continue
         got = state.get(raw_target)
         if not _values_match(want, got):
             failures.append(f"{device_id}.{point} 状态 {got!r}，期望 {want!r}")
 
     for raw_target, allowed in expect.state_in.items():
         device_id, _, point = raw_target.partition(".")
+        quality = (state_quality or {}).get(raw_target, "good")
+        if quality != "good":
+            failures.append(
+                f"{device_id}.{point} 读数质量 {quality}，无法确认状态"
+                f"（期望取值之一 {allowed}）"
+            )
+            continue
         got = state.get(raw_target)
         if not any(_values_match(candidate, got) for candidate in allowed):
             failures.append(f"{device_id}.{point} 状态 {got!r}，期望取值之一 {allowed}")
@@ -560,17 +621,18 @@ async def run_case(
     executed: list[Executed] = []
     replies: list[str] = []
     state: dict[str, Any] = {}
+    state_quality: dict[str, str] = {}
     pending = 0
     error: str | None = None
 
-    settings = RuntimeSettings(
-        state_refresh=StateRefreshSettings(mode="pull"),
-        audit=AuditSettings(enabled=False),
-    )
     factory = MockTransportFactory()
-    runtime = build_runtime(config_dir, factory=factory, settings=settings)
+    runtime = build_runtime(
+        config_dir, factory=factory, settings=_isolated_settings()
+    )
     await runtime.start()
     session: AgentSession | None = None
+    skills = default_skills()
+    args_models = {skill.name: skill.args_model for skill in skills}
     try:
         await _seed_setup(runtime, case.setup)
         for raw_target in {*case.expect.state, *case.expect.state_in}:
@@ -579,7 +641,7 @@ async def run_case(
 
         session = AgentSession(
             llm=RecordingLLM(llm, attempts),
-            skills=RecordingSkills(default_skills(), executed),
+            skills=RecordingSkills(skills, executed),
             registry=runtime.registry,
             resolver=runtime.resolver,
             gateway=runtime.gateway,
@@ -597,6 +659,7 @@ async def run_case(
             device_id, _, point = raw_target.partition(".")
             reading = await runtime.gateway.read(device_id, point)
             state[raw_target] = reading.value
+            state_quality[raw_target] = reading.quality.value
     except (TimeoutError, LLMError) as exc:
         error = f"{type(exc).__name__}: {exc}"
     except Exception as exc:  # noqa: BLE001 - 单条用例失败不能中断整轮
@@ -617,6 +680,8 @@ async def run_case(
             reply=reply,
             pending=pending,
             state=state,
+            state_quality=state_quality,
+            args_models=args_models,
         )
     return CaseResult(
         case=case,

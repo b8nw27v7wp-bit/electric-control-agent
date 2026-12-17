@@ -1,7 +1,13 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useSettings } from '../composables/useSettings'
-import { diffFromForm, emptyForm, formFromProvider, validateProviderForm } from '../settingsForm'
+import {
+  diffFromForm,
+  emptyForm,
+  formFromProvider,
+  maskedHeaderKeys,
+  validateProviderForm,
+} from '../settingsForm'
 import type { ProviderFormState } from '../settingsForm'
 import type { ProviderDraft, ProviderSettings } from '../types'
 
@@ -32,6 +38,15 @@ onMounted(async () => {
 /** 模板里取表单：展开的卡片一定已有表单，避免到处写非空断言。 */
 function form(name: string): ProviderFormState {
   return forms[name] as ProviderFormState
+}
+
+/** 默认模型下拉只列已保存的 provider：未保存占位项调用 setDefault 会 400。 */
+const persistedProviders = computed(() =>
+  settings.providers.value.filter((item) => persisted[item.name]),
+)
+
+function hasMaskedHeaders(provider: ProviderSettings): boolean {
+  return maskedHeaderKeys(provider.extra_headers).length > 0
 }
 
 function keyLabel(provider: ProviderSettings): string {
@@ -152,6 +167,17 @@ async function onDelete(provider: ProviderSettings): Promise<void> {
     `删除 provider ${provider.name}？本地覆盖与已存密钥都会清除，不可恢复。`,
   )
   if (!confirmed) return
+  if (!persisted[provider.name]) {
+    // 仅存在于本地表单的未保存占位项：不调服务端（会 400 且留下删不掉的卡片）。
+    delete forms[provider.name]
+    delete clearKey[provider.name]
+    delete persisted[provider.name]
+    const index = settings.providers.value.findIndex((item) => item.name === provider.name)
+    if (index !== -1) settings.providers.value.splice(index, 1)
+    if (expanded.value === provider.name) expanded.value = null
+    emit('toast', `已移除未保存的 provider ${provider.name}`)
+    return
+  }
   if (await settings.deleteProvider(provider.name)) {
     delete forms[provider.name]
     delete clearKey[provider.name]
@@ -185,7 +211,7 @@ function probeOf(name: string) {
         <label class="field">
           <span>默认模型</span>
           <select :value="settings.defaultProvider.value" @change="onDefault">
-            <option v-for="item in settings.providers.value" :key="item.name" :value="item.name">
+            <option v-for="item in persistedProviders" :key="item.name" :value="item.name">
               {{ item.name }}{{ item.key_set ? '' : '（未设置 key）' }}
             </option>
           </select>
@@ -291,6 +317,10 @@ function probeOf(name: string) {
                 rows="2"
                 placeholder='{"X-Title": "switchboard"}'
               ></textarea>
+              <span v-if="hasMaskedHeaders(item)" class="settings-note">
+                值为 *** 的请求头是服务端掩码占位（不显示明文）：保持不变即不作为字面量 *** 回传；
+                如需更换请直接填写新值。
+              </span>
             </label>
 
             <div class="settings-actions">

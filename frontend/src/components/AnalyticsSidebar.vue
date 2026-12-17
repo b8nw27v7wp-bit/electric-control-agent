@@ -90,7 +90,6 @@ function domainFor(point: DevicePoint, values: number[]): [number, number] | nul
 /** 逐台布尔量聚合为「台数」：任一台读数异常时该格标为异常，不假装全部正常。 */
 function countCell(deviceId: string, group: DeviceGroup, role: 'run' | 'fault') {
   return (sample: TelemetrySample): PointCell | undefined => {
-    let matched = 0
     let total = 0
     let seen = false
     for (const unit of group.units) {
@@ -99,8 +98,8 @@ function countCell(deviceId: string, group: DeviceGroup, role: 'run' | 'fault') 
       const cell = sample.points[`${deviceId}.${member.name}`]
       if (!cell) continue
       seen = true
-      if (cell.quality !== 'good') return { value: null, quality: 'stale' }
-      matched += 1
+      // 保留真实质量（stale/error/…），不统一抹成 stale。
+      if (cell.quality !== 'good') return { value: null, quality: cell.quality || 'stale' }
       if (cell.value === true) total += 1
     }
     return seen ? { value: total, quality: 'good' } : undefined
@@ -119,7 +118,7 @@ function meanCell(deviceId: string, group: DeviceGroup, role: string) {
       const cell = sample.points[`${deviceId}.${member.name}`]
       if (!cell) continue
       seen = true
-      if (cell.quality !== 'good') return { value: null, quality: 'stale' }
+      if (cell.quality !== 'good') return { value: null, quality: cell.quality || 'stale' }
       const value = typeof cell.value === 'number' ? cell.value : Number(cell.value)
       if (Number.isFinite(value)) {
         sum += value

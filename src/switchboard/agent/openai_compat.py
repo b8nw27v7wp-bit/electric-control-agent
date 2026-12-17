@@ -89,6 +89,9 @@ def _convert_assistant(content: Any) -> dict[str, Any]:
     own = _own_message(content)
     if own is not None:
         return own
+    # 纯字符串 assistant 消息（中止/最大步数占位等）必须原样保留，不能变成空串。
+    if isinstance(content, str):
+        return {"role": "assistant", "content": content}
 
     texts: list[str] = []
     tool_calls: list[dict[str, Any]] = []
@@ -272,7 +275,22 @@ class OpenAICompatLLM:
         raw = {
             "role": "assistant",
             "content": text,
-            "tool_calls": message.get("tool_calls") or None,
+            # 归一化 tool_call id：后续 role=tool 的 tool_call_id 来自 ToolCall.id，
+            # 回传的历史里必须是同一个 id，否则缺 id 的提供方会拒绝下一轮请求。
+            "tool_calls": [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": json.dumps(
+                            call.arguments, ensure_ascii=False, default=str
+                        ),
+                    },
+                }
+                for call in tool_calls
+            ]
+            or None,
             _OWN_MESSAGE: True,
         }
         finish = choices[0].get("finish_reason")

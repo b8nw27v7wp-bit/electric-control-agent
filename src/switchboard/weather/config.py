@@ -94,8 +94,8 @@ class WeatherConfig(BaseModel):
     location_name: str = Field(min_length=1)
     timezone: str = "Asia/Shanghai"
 
-    cache_ttl_s: float = Field(default=600.0, gt=0)
-    max_age_s: float = Field(default=21600.0, gt=0)
+    cache_ttl_s: float = Field(default=600.0, gt=0, le=86400)
+    max_age_s: float = Field(default=21600.0, gt=0, le=86400)
 
     metric: WeatherMetric = WeatherMetric.TODAY_MAX_C
     target_signal: str = Field(min_length=1)
@@ -135,6 +135,11 @@ class WeatherConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check_ranges(self) -> WeatherConfig:
+        if self.cache_ttl_s > self.max_age_s:
+            raise ValueError(
+                f"cache_ttl_s={self.cache_ttl_s} 不能大于 max_age_s={self.max_age_s}："
+                "缓存不能比允许的最大天气年龄更久"
+            )
         if self.min_target_c >= self.max_target_c:
             raise ValueError("min_target_c 必须小于 max_target_c")
         if self.outdoor_min_c >= self.outdoor_max_c:

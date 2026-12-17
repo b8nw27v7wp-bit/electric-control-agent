@@ -45,6 +45,33 @@ SCHEDULABLE_SKILLS: frozenset[str] = frozenset(
 )
 
 
+def _probe_estop(gateway: Any) -> tuple[bool, bool]:
+    """同步探测急停状态，返回 `(halted, unreadable)`。
+
+    对带共享急停状态的真实网关，直接读取共享状态以区分"确实处于急停"与
+    "状态不可读"：前者要作废全部已批准任务，后者只需跳过本轮执行（fail-closed），
+    不能因瞬时读取故障把所有人的批准永久清掉。
+    """
+    shared = getattr(gateway, "_shared_estop", None)
+    if shared is not None:
+        try:
+            snapshot = shared.snapshot()
+        except Exception:  # noqa: BLE001 - 状态不可读，按 fail-closed 跳过本轮
+            return True, True
+        halted = bool(getattr(snapshot, "halted", False))
+        local = getattr(gateway, "_local_estop", None)
+        if local is not None:
+            with contextlib.suppress(Exception):
+                halted = halted or bool(local.snapshot().halted)
+        if getattr(gateway, "_local_fallback_halted", False):
+            halted = True
+        return halted, False
+    try:
+        return bool(gateway.halted), False
+    except Exception:  # noqa: BLE001 - 状态不可读，按 fail-closed 跳过本轮
+        return True, True
+
+
 class SchedulerRunner:
     def __init__(
         self,
@@ -119,7 +146,12 @@ class SchedulerRunner:
             raise
         except Exception as exc:  # noqa: BLE001 - 心跳失败不能停掉调度
             logger.warning("刷新调度实例心跳失败: %s", exc)
-        if self.gateway.halted:
+        halted, estop_unreadable = await asyncio.to_thread(_probe_estop, self.gateway)
+        if estop_unreadable:
+            # 急停状态读不到：不启动任何任务（fail-closed），但不改写既有批准。
+            logger.warning("读取急停状态失败，本轮跳过全部定时任务且不改写批准状态")
+            return []
+        if halted:
             # 急停期间不启动任何任务；已有授权全部作废，复位后需要人工重新批准。
             try:
                 await asyncio.to_thread(
@@ -133,7 +165,13 @@ class SchedulerRunner:
             except Exception as exc:  # noqa: BLE001
                 logger.exception("急停时标记待重新批准失败: %s", exc)
             return []
-        claimed = await asyncio.to_thread(self.store.claim_due_tasks, moment)
+        try:
+            claimed = await asyncio.to_thread(self.store.claim_due_tasks, moment)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 单次领取事务失败不能拖垮调度循环
+            logger.exception("领取到期定时任务失败: %s", exc)
+            return []
         runs: list[ScheduleRun] = []
         for task, run in claimed:
             try:

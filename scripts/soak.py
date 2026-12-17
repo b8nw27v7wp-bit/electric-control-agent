@@ -25,6 +25,7 @@ import math
 import sys
 import tracemalloc
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -32,7 +33,7 @@ from typing import Any
 from switchboard.config import build_runtime
 from switchboard.errors import ProfileError, SwitchboardError
 from switchboard.models import DeviceCommand, ReceiptStatus, RiskLevel, utcnow
-from switchboard.policy.audit import read_jsonl
+from switchboard.policy.audit import AuditRecord, read_jsonl
 from switchboard.settings import RuntimeSettings, load_runtime_settings
 
 
@@ -52,8 +53,14 @@ def _split_target(text: str) -> tuple[str, str]:
     return device_id, point
 
 
+def _audit_candidates(path: Path) -> list[Path]:
+    candidates = [path]
+    candidates.extend(sorted(path.parent.glob(f"{path.stem}-*{path.suffix}")))
+    return candidates
+
+
 def _audit_stats(path: Path) -> tuple[int, list[str]]:
-    """统计当前文件与轮转文件的记录数；坏行单独返回。"""
+    """统计当前文件与轮转文件的记录数；坏行单独返回（全量，不区分新旧）。"""
     candidates = [path]
     candidates.extend(sorted(path.parent.glob(f"{path.stem}-*{path.suffix}")))
     records = 0
@@ -65,6 +72,132 @@ def _audit_stats(path: Path) -> tuple[int, list[str]]:
         records += len(found)
         problems.extend(f"{candidate.name}: {item}" for item in bad)
     return records, problems
+
+
+@dataclass(frozen=True)
+class _FileMark:
+    """浸泡开始前一个审计文件的大小与身份（设备号 + inode）。"""
+
+    size: int
+    identity: tuple[int, int] | None
+
+
+def _audit_baseline(path: Path) -> dict[Path, _FileMark]:
+    """记录浸泡开始前审计目录的快照。
+
+    之后只统计本次新增的字节/新建文件：同一路径下历史轮转分片和既有记录
+    不能被算进本次浸泡，否则一个旧坏行分片就会让本次干净浸泡判定失败。
+    """
+    marks: dict[Path, _FileMark] = {}
+    for candidate in _audit_candidates(path):
+        if not candidate.is_file():
+            continue
+        try:
+            stat = candidate.stat()
+        except OSError:
+            continue
+        identity = (stat.st_dev, stat.st_ino) if stat.st_ino else None
+        marks[candidate] = _FileMark(size=stat.st_size, identity=identity)
+    return marks
+
+
+def _parse_audit_bytes(data: bytes, label: str) -> tuple[int, list[str]]:
+    """解析一段新增的 JSONL 字节，返回 (有效记录数, 坏行说明)。"""
+    records = 0
+    problems: list[str] = []
+    text = data.decode("utf-8-sig", errors="replace")
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            AuditRecord.from_jsonl(stripped)
+        except ValueError as exc:
+            problems.append(f"{label}: 第 {lineno} 行: {exc}")
+            continue
+        records += 1
+    return records, problems
+
+
+def _audit_delta_stats(
+    path: Path, baseline: dict[Path, _FileMark]
+) -> tuple[int, list[str], int]:
+    """只统计本次浸泡新增的审计记录、坏行与涉及的文件数。
+
+    返回 `(records, problems, files_touched)`。
+    - 既有文件按身份（inode，轮转 rename 后不变）定位，只读基线偏移之后的字节；
+    - 新文件（新分片/新活动文件）全部内容算本次新增；
+    - 基线里已有的坏行不再计入本次 `problems`。
+    """
+    by_identity: dict[tuple[int, int], _FileMark] = {}
+    for mark in baseline.values():
+        if mark.identity is not None:
+            by_identity[mark.identity] = mark
+
+    records = 0
+    problems: list[str] = []
+    touched = 0
+    for candidate in _audit_candidates(path):
+        if not candidate.is_file():
+            continue
+        try:
+            stat = candidate.stat()
+        except OSError:
+            continue
+        identity = (stat.st_dev, stat.st_ino) if stat.st_ino else None
+        mark = by_identity.get(identity) if identity is not None else baseline.get(candidate)
+        if mark is None:
+            # 新文件：全部内容都是本次产生的。
+            try:
+                data = candidate.read_bytes()
+            except OSError as exc:
+                problems.append(f"{candidate.name}: {exc}")
+                continue
+            if data:
+                touched += 1
+            count, issues = _parse_audit_bytes(data, candidate.name)
+            records += count
+            problems.extend(issues)
+            continue
+        if stat.st_size == mark.size:
+            continue
+        if stat.st_size < mark.size:
+            # 文件被截断/替换（inode 复用场景）：按新内容统计。
+            try:
+                data = candidate.read_bytes()
+            except OSError as exc:
+                problems.append(f"{candidate.name}: {exc}")
+                continue
+            if data:
+                touched += 1
+            count, issues = _parse_audit_bytes(data, candidate.name)
+            records += count
+            problems.extend(issues)
+            continue
+        # 同一文件只追加：读取 mark.size 之后的新字节。若旧文件末尾没有
+        # 换行（崩溃截断），先跳到下一个换行，避免把旧的不完整行算成本次坏行。
+        try:
+            with candidate.open("rb") as handle:
+                if mark.size > 0:
+                    handle.seek(mark.size - 1)
+                    previous = handle.read(1)
+                    if previous != b"\n":
+                        while True:
+                            remainder = handle.readline()
+                            if not remainder or remainder.endswith(b"\n"):
+                                break
+                else:
+                    handle.seek(0)
+                data = handle.read()
+        except OSError as exc:
+            problems.append(f"{candidate.name}: {exc}")
+            continue
+        if data:
+            touched += 1
+        count, issues = _parse_audit_bytes(data, candidate.name)
+        records += count
+        problems.extend(issues)
+    return records, problems, touched
 
 
 async def _run(args: argparse.Namespace) -> int:
@@ -94,6 +227,7 @@ async def _run(args: argparse.Namespace) -> int:
         raise SystemExit("--write-target 需要配合大于 0 的 --write-every")
 
     runtime = build_runtime(args.config, settings=settings)
+    audit_baseline = _audit_baseline(audit_path)
     before = set(asyncio.all_tasks())
     tracemalloc.start()
     started_at = utcnow()
@@ -171,20 +305,23 @@ async def _run(args: argparse.Namespace) -> int:
     current, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
 
-    records, problems = _audit_stats(audit_path)
-    audit_files = 1 + len(list(audit_path.parent.glob(f"{audit_path.stem}-*{audit_path.suffix}")))
+    records, problems, audit_files = _audit_delta_stats(audit_path, audit_baseline)
     # 任何非 APPLIED 回执都算失败：REJECTED（被频率限制/互锁拦下）与
     # CONFIRM_PENDING（策略要求确认）不是"稳定通过"，而是脚本根本没写进去。
     not_applied = sum(
         count for status, count in receipts.items() if status != ReceiptStatus.APPLIED.value
     )
     applied = receipts.get(ReceiptStatus.APPLIED.value, 0)
+    write_requested = write_target is not None
+    # 请求了周期写入就必须至少真的写了一次：浸泡时长短于首个写入周期时
+    # writes == 0 不能算通过（不能拿 0 次写入当「周期写入稳定性通过」的证据）。
+    write_exercised = (not write_requested) or (writes > 0 and applied > 0)
     ok = (
         not leaked
         and not problems
         and not runtime.audit.degraded
         and not_applied == 0
-        and (writes == 0 or applied > 0)
+        and write_exercised
     )
 
     report = {
@@ -212,6 +349,7 @@ async def _run(args: argparse.Namespace) -> int:
             "audit_degraded": runtime.audit.degraded,
             "applied": applied,
             "not_applied": not_applied,
+            "write_target_exercised": bool(write_requested and writes > 0),
             "ok": ok,
         },
     }

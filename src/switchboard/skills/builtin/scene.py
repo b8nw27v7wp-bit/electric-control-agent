@@ -14,7 +14,10 @@ from pydantic import BaseModel, Field
 from switchboard.errors import SignalError
 from switchboard.models import DeviceCommand, PointValue, RiskLevel, SkillResult
 from switchboard.skills.base import Skill, SkillContext
-from switchboard.skills.builtin._helpers import summarize_receipts
+from switchboard.skills.builtin._helpers import (
+    percent_to_engineering,
+    summarize_receipts,
+)
 
 
 class SetSceneArgs(BaseModel):
@@ -59,14 +62,15 @@ class SetSceneSkill(Skill[SetSceneArgs]):
                 value: PointValue = step.state
                 target = "开" if step.state else "关"
             else:
-                if spec.kind.is_bit:
-                    return SkillResult.failure(
-                        f"场景 {args.scene!r} 的 {step.signal} 是开关量，不能用 percent"
-                    )
                 percent = step.percent or 0.0
-                low = spec.min_value if spec.min_value is not None else 0.0
-                high = spec.max_value if spec.max_value is not None else 100.0
-                value = round(low + (high - low) * (percent / 100.0), 3)
+                # 与 set_level 共用同一套校验：必须是非位点、单位 '%'、
+                # min/max 完整，不能静默按 0..100 猜测或写到 °C 设定点。
+                try:
+                    value = percent_to_engineering(
+                        spec, percent, name=step.signal
+                    )
+                except ValueError as exc:
+                    return SkillResult.failure(f"场景 {args.scene!r}：{exc}")
                 target = f"{percent:g}%"
 
             names[spec.name] = human

@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import math
 import time
@@ -52,6 +53,7 @@ from switchboard.models import (
     ReceiptStatus,
     RiskLevel,
     WriteGrant,
+    new_id,
     utcnow,
 )
 from switchboard.policy.audit import AuditLog
@@ -124,6 +126,15 @@ class CommandGateway:
         self._grant_generation_provider: Callable[[], int | None] | None = None
         #: 急停副作用钩子（推进调度库代次/作废授权）。只由运行时注入。
         self._estop_hook: Callable[[str, str], None] | None = None
+        #: 钩子失败后置位：授权可能没有作废，`_valid_grant` 必须一律返回 None，
+        #: 直到复位时重试钩子成功。
+        self._grants_must_reapprove = False
+        #: 尚未成功执行的急停钩子参数（复位时重试）。
+        self._pending_estop_hook: tuple[str, str] | None = None
+        #: 后台等待的钩子任务（避免被 GC；同时防止循环阻塞）。
+        self._hook_tasks: set[asyncio.Task[None]] = set()
+        #: 急停批次是否仍在执行；期间 reset_estop 不得解除闩锁。
+        self._emergency_in_progress = False
         self._staleness: dict[PointKey, timedelta] = {
             (device.id, spec.name): spec.stale_after
             for device in registry.all()
@@ -184,6 +195,15 @@ class CommandGateway:
             estop_at=estop_at,
         )
 
+    async def _estop_snapshot_async(self) -> EstopSnapshot:
+        """异步路径读取急停快照：共享存储是同步 SQLite，放到线程里读。
+
+        没有共享状态时（纯内存）直接返回，不产生线程调度开销。
+        """
+        if self._shared_estop is None:
+            return self._estop_snapshot()
+        return await asyncio.to_thread(self._estop_snapshot)
+
     def set_estop_state(self, state: EstopState | None) -> None:
         """注入跨进程共享急停状态；传入 None 退回进程内状态（装配阶段调用）。"""
         self._shared_estop = state
@@ -207,21 +227,35 @@ class CommandGateway:
         """
         self._grant_verifier = verifier
 
+    def _grant_static_ok(self, grant: WriteGrant | None) -> bool:
+        if grant is None or grant.revoked:
+            return False
+        try:
+            if grant.expires_at is not None and utcnow() >= grant.expires_at:
+                return False
+        except TypeError:  # naive/aware 混用按不可信处理
+            return False
+        return grant.confirm_policy_hash == self._policy.confirm_policy_fingerprint()
+
     def _valid_grant(self, grant_id: str | None) -> WriteGrant | None:
         if not grant_id or self._grant_verifier is None:
+            return None
+        if self._grants_must_reapprove:
+            # 急停钩子失败过：授权表可能没作废，任何旧授权都不能再用。
             return None
         try:
             grant = self._grant_verifier(grant_id)
         except Exception:  # noqa: BLE001 - 授权查询异常按"无授权"处理，绝不自动放行
             return None
-        if grant is None or grant.revoked:
+        if not self._grant_static_ok(grant):
             return None
+        assert grant is not None
+        # 共享急停代次是安全事实来源：任何情况下都必须与授权代次一致。
         try:
-            if grant.expires_at is not None and utcnow() >= grant.expires_at:
-                return None
-        except TypeError:  # naive/aware 混用按不可信处理
+            shared_generation = self.estop_generation
+        except Exception:  # noqa: BLE001 - 状态不可读绝不自动放行
             return None
-        if grant.confirm_policy_hash != self._policy.confirm_policy_fingerprint():
+        if grant.estop_generation != shared_generation:
             return None
         if self._grant_generation_provider is not None:
             try:
@@ -230,8 +264,36 @@ class CommandGateway:
                 return None
             if current_generation is None or grant.estop_generation != current_generation:
                 return None
-        elif grant.estop_generation != self.estop_generation:
+        return grant
+
+    async def _valid_grant_async(self, grant_id: str | None) -> WriteGrant | None:
+        """异步授权核验：SQLite/查询器与共享快照都放到线程里，不阻塞事件循环。"""
+        if not grant_id or self._grant_verifier is None:
             return None
+        if self._grants_must_reapprove:
+            return None
+        try:
+            grant = await asyncio.to_thread(self._grant_verifier, grant_id)
+        except Exception:  # noqa: BLE001
+            return None
+        if not self._grant_static_ok(grant):
+            return None
+        assert grant is not None
+        try:
+            snapshot = await self._estop_snapshot_async()
+        except Exception:  # noqa: BLE001
+            return None
+        if grant.estop_generation != snapshot.generation:
+            return None
+        if self._grant_generation_provider is not None:
+            try:
+                current_generation = await asyncio.to_thread(
+                    self._grant_generation_provider
+                )
+            except Exception:  # noqa: BLE001
+                return None
+            if current_generation is None or grant.estop_generation != current_generation:
+                return None
         return grant
 
     async def read(self, device_id: str, point: str) -> PointReading:
@@ -308,19 +370,19 @@ class CommandGateway:
         用途：现场改策略/接线前先确认目标点会被哪条规则拦住；CLI
         `set --dry-run` 与脚本前置检查都走这里。急停闩锁生效时直接拒绝。
         """
-        if self.halted:
+        if (await self._estop_snapshot_async()).halted:
             return PolicyDecision.deny(
                 "estop_latch", "急停尚未复位，拒绝普通写入；确认现场安全后执行 resume"
             )
         async with self._write_lock:
-            if self.halted:
+            if (await self._estop_snapshot_async()).halted:
                 return PolicyDecision.deny(
                     "estop_latch", "急停尚未复位，拒绝普通写入；确认现场安全后执行 resume"
                 )
             await self._refresh_interlock_points()
             # 刷新期间可能触发急停：预演也必须反映闩锁，而不是给出一份
             # 急停前的旧判定。
-            if self.halted:
+            if (await self._estop_snapshot_async()).halted:
                 return PolicyDecision.deny(
                     "estop_latch", "急停尚未复位，拒绝普通写入；确认现场安全后执行 resume"
                 )
@@ -332,7 +394,7 @@ class CommandGateway:
             )
             decision = self._policy.evaluate(command, ctx, preview=True)
             if decision.verdict is PolicyVerdict.CONFIRM and grant_id:
-                grant = self._valid_grant(grant_id)
+                grant = await self._valid_grant_async(grant_id)
                 if grant is not None:
                     approved = self._policy.evaluate(command, ctx, skip_confirm=True)
                     if approved.allowed:
@@ -408,7 +470,7 @@ class CommandGateway:
                     epoch=None,
                 )
 
-        if self.halted:
+        if (await self._estop_snapshot_async()).halted:
             return [
                 self._rejected(
                     command,
@@ -419,7 +481,8 @@ class CommandGateway:
             ]
 
         async with self._write_lock:
-            if self.halted:
+            snap = await self._estop_snapshot_async()
+            if snap.halted:
                 return [
                     self._rejected(
                         command,
@@ -428,7 +491,7 @@ class CommandGateway:
                     )
                     for command in commands
                 ]
-            epoch = self.estop_generation
+            epoch = snap.generation
             return await self._run_batch(
                 commands,
                 risk=risk,
@@ -460,9 +523,11 @@ class CommandGateway:
         # 无人值守任务授权：仅在核验了当前确认策略指纹、急停代次、有效期与
         # 撤销状态后，才跳过确认环节重新判定一次；量程/互锁/设备状态/频率
         # 等仍由策略重新计算，任何一个 DENY 都保持拒绝。
+        batch_grant_id: str | None = None
         if not emergency and any(d.verdict is PolicyVerdict.CONFIRM for d in decisions):
-            grant = self._valid_grant(grant_id)
+            grant = await self._valid_grant_async(grant_id)
             if grant is not None:
+                batch_grant_id = grant_id
                 approved = self._policy.evaluate_batch(commands, ctx, skip_confirm=True)
                 merged: list[PolicyDecision] = []
                 for original, checked in zip(decisions, approved, strict=True):
@@ -496,19 +561,83 @@ class CommandGateway:
             final_decisions.append(decision)
 
         receipts: list[CommandReceipt] = []
-        for command, decision in zip(commands, final_decisions, strict=True):
-            if not emergency and (self.halted or self.estop_generation != epoch):
-                receipts.append(
-                    self._rejected(
-                        command,
-                        "estop_abort",
-                        "急停已触发，本批次剩余命令中止（未下发）",
+        emergency_failed_devices: set[str] = set()
+        for index, (command, decision) in enumerate(
+            zip(commands, final_decisions, strict=True)
+        ):
+            if not emergency:
+                estop = await self._estop_snapshot_async()
+                if estop.halted or estop.generation != epoch:
+                    receipts.append(
+                        self._rejected(
+                            command,
+                            "estop_abort",
+                            "急停已触发，本批次剩余命令中止（未下发）",
+                        )
                     )
-                )
-                continue
+                    continue
+                if index > 0:
+                    # 授权可能在批次执行中途被撤销/到期：后续命令必须重新核验，
+                    # 不能拿着批次开始时的一次性授权把剩余点位写完。
+                    if batch_grant_id and (
+                        await self._valid_grant_async(grant_id) is None
+                    ):
+                        receipts.append(
+                            self._rejected(
+                                command,
+                                "grant_revoked",
+                                "任务授权已失效或已撤销，剩余命令中止（未下发）",
+                            )
+                        )
+                        continue
+                    if decision.verdict is PolicyVerdict.ALLOW:
+                        # 逐条复核：快照是写前的，前面的写入/轮询可能已改变互锁、
+                        # 设备状态或频率条件。绝不能拿旧判定执行后续命令。
+                        fresh_ctx = PolicyContext(
+                            snapshot=self._shadow.snapshot(self._staleness),
+                            last_writes=dict(self._last_writes),
+                            risk=risk,
+                            batch_size=len(commands),
+                        )
+                        fresh = self._policy.evaluate(command, fresh_ctx)
+                        if fresh.verdict is PolicyVerdict.CONFIRM and batch_grant_id:
+                            still = await self._valid_grant_async(grant_id)
+                            if still is not None:
+                                checked = self._policy.evaluate(
+                                    command, fresh_ctx, skip_confirm=True
+                                )
+                                if checked.allowed:
+                                    fresh = PolicyDecision.allow(
+                                        f"无人值守任务 {still.task_id} 已授权"
+                                        f"（原确认规则：{fresh.rule_id or 'confirm'}）"
+                                    )
+                        if fresh.verdict is not PolicyVerdict.ALLOW:
+                            if fresh.verdict is PolicyVerdict.CONFIRM:
+                                # 拒绝回执不得携带新签发的可执行 token。
+                                fresh = fresh.model_copy(update={"confirm_token": None})
+                                detail = (
+                                    "批次执行中状态变化，后续命令命中确认规则"
+                                    f"（{fresh.rule_id or 'confirm'}），需重新发起操作（未下发）"
+                                )
+                            else:
+                                detail = f"批次执行中复核未通过：{fresh.reason}"
+                            receipts.append(
+                                self._rejected(
+                                    command,
+                                    fresh.rule_id or "batch_recheck",
+                                    detail,
+                                    decision=fresh,
+                                )
+                            )
+                            continue
+                        decision = fresh
             receipts.append(
                 await self._execute(
-                    command, decision, emergency=emergency, epoch=epoch
+                    command,
+                    decision,
+                    emergency=emergency,
+                    epoch=epoch,
+                    emergency_failed_devices=emergency_failed_devices,
                 )
             )
         return receipts
@@ -529,31 +658,32 @@ class CommandGateway:
         应只让一个进程提供确认入口，或后续引入持久化 used-token 存储。
         急停之后签发的旧 token 与停机闩锁都会让确认失败。
         """
-        rejection = self._confirm_rejection(command, token)
+        rejection = await self._confirm_rejection_async(command, token)
         if rejection is not None:
             return rejection
 
         async with self._write_lock:
-            rejection = self._confirm_rejection(command, token)
+            rejection = await self._confirm_rejection_async(command, token)
             if rejection is not None:
                 return rejection
 
-            # 复核：确认 token 只解除签发它的那条确认规则，其余规则仍按
-            # **当前**状态与签发时的**原始风险等级**判定。签发 token 之后
-            # 世界可能变了（总闸闭合、设备掉线、值越界），不能拿旧判定当通行证。
+            # 复核：确认 token 解除签发时命中的**全部**确认规则（重叠规则一次
+            # 确认即可完成），其余规则仍按当前状态与签发时的原始风险等级判定。
+            # 签发 token 之后世界可能变了（总闸闭合、设备掉线、值越界），
+            # 不能拿旧判定当通行证。
             info = self._policy.verify_token_details(token, command)
             if info is None:  # _confirm_rejection 已挡过，防御并发/时钟边界
                 return self._rejected(
                     command, "confirm_token", "确认 token 无效、已过期或已使用"
                 )
-            epoch = self.estop_generation
+            epoch = (await self._estop_snapshot_async()).generation
             await self._refresh_interlock_points()
             # 刷新期间可能发生「急停 → 复位」：重新做廉价检查会看到新的
             # estop_at（签发时刻早于急停时刻 → token 作废）以及新的闩锁。
-            rejection = self._confirm_rejection(command, token)
+            rejection = await self._confirm_rejection_async(command, token)
             if rejection is not None:
                 return rejection
-            if self.estop_generation != epoch:
+            if (await self._estop_snapshot_async()).generation != epoch:
                 return self._rejected(
                     command,
                     "estop_abort",
@@ -566,7 +696,7 @@ class CommandGateway:
                 batch_size=1,
             )
             recheck = self._policy.evaluate(
-                command, ctx, ignore_confirm_rule=info.rule_id
+                command, ctx, ignore_confirm_rules=info.confirmed_rule_ids
             )
             # 复核结果不是 ALLOW 就不能执行：
             # - DENY：互锁/量程/设备状态在签发 token 后变了；
@@ -581,6 +711,10 @@ class CommandGateway:
                     )
                 else:
                     detail = f"确认后复核未通过：{recheck.reason}"
+                # 拒绝回执绝不能携带复核判定新签发的可执行 token：
+                # 否则调用方可以拿它再 confirm 一次绕过新加的确认规则。
+                if recheck.confirm_token is not None:
+                    recheck = recheck.model_copy(update={"confirm_token": None})
                 receipt = CommandReceipt(
                     command_id=command.command_id,
                     status=ReceiptStatus.REJECTED,
@@ -596,11 +730,11 @@ class CommandGateway:
                 return self._record(command, receipt)
 
             self._mark_token_used(token)
-            if self.halted:
+            if (await self._estop_snapshot_async()).halted:
                 return self._rejected(
                     command, "estop_latch", "急停尚未复位，确认被拒绝"
                 )
-            if self.estop_generation != epoch:
+            if (await self._estop_snapshot_async()).generation != epoch:
                 return self._rejected(
                     command,
                     "estop_abort",
@@ -637,64 +771,267 @@ class CommandGateway:
         并中止；急停自身最多等待当前一次硬件写操作，不排在整批与回读之后。
         """
         now = utcnow()
-        self._latch_estop(now, actor=actor, reason=reason)
+        self._emergency_in_progress = True
+        hook_task: asyncio.Task[None] | None = None
+        try:
+            await self._latch_estop_async(now, actor=actor, reason=reason)
+            if self._estop_hook is not None:
+                # 授权作废钩子要写 SQLite，放到线程里与硬件急停下发并发执行：
+                # 硬件断开不能等调度库事务提交，钩子失败也不影响下发（但会
+                # 通过 _grants_must_reapprove 让旧授权无法使用）。
+                hook_task = asyncio.create_task(self._run_estop_hook(actor, reason))
+                self._hook_tasks.add(hook_task)
+                hook_task.add_done_callback(self._hook_tasks.discard)
 
-        if devices is not None:
-            targets = [self._registry.get(item) for item in devices]
-        elif device_id is not None:
-            targets = [self._registry.get(device_id)]
-        else:
-            targets = self._registry.all()
-
-        commands: list[DeviceCommand] = []
-        for device in targets:
-            for spec in device.profile.writable_points():
-                if not spec.emergency_stop:
-                    continue
+            failures: list[CommandReceipt] = []
+            targets: list[Device] = []
+            if devices is not None:
+                device_ids = list(devices)
+                if not device_ids:
+                    logger.warning("急停目标设备列表为空，未下发任何断开命令")
+                    self._audit.record_event(
+                        "estop_no_targets",
+                        actor=actor,
+                        detail="急停目标设备列表为空，未下发任何断开命令",
+                        data={"reason": reason},
+                    )
+                    return []
+                for item in device_ids:
+                    try:
+                        targets.append(self._registry.get(item))
+                    except ProfileError as exc:
+                        logger.error("急停目标设备不存在 %s：%s", item, exc)
+                        failures.append(
+                            self._emergency_failure(
+                                device_id=item,
+                                point="",
+                                actor=actor,
+                                reason=reason,
+                                detail=f"急停目标设备不存在：{exc}",
+                                status=ReceiptStatus.REJECTED,
+                                decision=PolicyDecision.deny("static", str(exc)),
+                            )
+                        )
+            elif device_id is not None:
                 try:
-                    # 单点目标值坏掉不能拖垮全部设备的急停下发。
-                    commands.append(
-                        DeviceCommand(
-                            device_id=device.id,
-                            point=spec.name,
-                            value=spec.emergency_safe_value,
+                    targets = [self._registry.get(device_id)]
+                except ProfileError as exc:
+                    logger.error("急停目标设备不存在 %s：%s", device_id, exc)
+                    failures.append(
+                        self._emergency_failure(
+                            device_id=device_id,
+                            point="",
                             actor=actor,
                             reason=reason,
+                            detail=f"急停目标设备不存在：{exc}",
+                            status=ReceiptStatus.REJECTED,
+                            decision=PolicyDecision.deny("static", str(exc)),
                         )
                     )
-                except Exception as exc:  # noqa: BLE001 - 记录并继续其余点位
-                    logger.error(
-                        "急停命令构造失败，跳过 %s.%s：%s",
-                        device.id,
-                        spec.name,
-                        exc,
-                    )
-        if not commands:
-            return []
-        # 急停授权只存在于这一行：外部拿不到 emergency=True 的命令。
-        return await self._write_many(commands, risk=RiskLevel.HIGH, emergency=True)
+            else:
+                targets = self._registry.all()
 
-    def _latch_estop(self, moment: datetime, *, actor: str, reason: str) -> None:
-        """同步置位本地与共享闩锁、推进代次，并执行授权作废钩子。"""
+            commands: list[DeviceCommand] = []
+            for device in targets:
+                for spec in device.profile.writable_points():
+                    if not spec.emergency_stop:
+                        continue
+                    value = self._emergency_command_value(spec)
+                    if value is None:
+                        detail = (
+                            f"急停安全值无法构造或不可编码（{spec.name}），"
+                            "该点未下发断开命令"
+                        )
+                        logger.error("急停命令构造失败，%s.%s：%s", device.id, spec.name, detail)
+                        failures.append(
+                            self._emergency_failure(
+                                device_id=device.id,
+                                point=spec.name,
+                                actor=actor,
+                                reason=reason,
+                                detail=detail,
+                                status=ReceiptStatus.FAILED,
+                                decision=PolicyDecision.deny(
+                                    "emergency_safe_value", detail
+                                ),
+                                requested=False if spec.kind.is_bit else 0,
+                                transport=device.profile.transport.describe(),
+                            )
+                        )
+                        continue
+                    try:
+                        commands.append(
+                            DeviceCommand(
+                                device_id=device.id,
+                                point=spec.name,
+                                value=value,
+                                actor=actor,
+                                reason=reason,
+                            )
+                        )
+                    except Exception as exc:  # noqa: BLE001 - 记录并继续其余点位
+                        detail = f"急停命令构造失败，{device.id}.{spec.name} 未下发：{exc}"
+                        logger.error("%s", detail)
+                        failures.append(
+                            self._emergency_failure(
+                                device_id=device.id,
+                                point=spec.name,
+                                actor=actor,
+                                reason=reason,
+                                detail=detail,
+                                status=ReceiptStatus.FAILED,
+                                decision=PolicyDecision.deny(
+                                    "emergency_safe_value", detail
+                                ),
+                                requested=False if spec.kind.is_bit else 0,
+                                transport=device.profile.transport.describe(),
+                            )
+                        )
+            if not commands and not failures:
+                return []
+            receipts: list[CommandReceipt] = []
+            if commands:
+                # 急停授权只存在于这一行：外部拿不到 emergency=True 的命令。
+                receipts = await self._write_many(
+                    commands, risk=RiskLevel.HIGH, emergency=True
+                )
+            return [*receipts, *failures]
+        finally:
+            if hook_task is not None:
+                # 硬件批次已完成；再等钩子一小会儿（绝大多数情况毫秒级完成）。
+                # 超时也让急停尽快返回：旧授权已因共享代次不匹配而失效。
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(asyncio.shield(hook_task), timeout=0.2)
+            self._emergency_in_progress = False
+
+    @staticmethod
+    def _emergency_command_value(spec: PointSpec) -> PointValue | None:
+        """急停目标值：优先 `emergency_safe_value`，越界/不可编码时回退到范围内可表示值。
+
+        例如 `max_value < 0` 且没有 `min_value` 的模拟量，默认回退值 0 会被
+        量程/编码拒绝；这里改用 `max_value`（最接近 0 的合法边界）。仍找不到
+        任何合法值时返回 None，由调用方返回失败回执并记审计（不能静默跳过）。
+        """
+        try:
+            value = spec.emergency_safe_value
+        except Exception:  # noqa: BLE001 - 档案属性异常按"无法构造"处理
+            return None
+        if spec.kind.is_bit:
+            return value if isinstance(value, bool) else None
+        candidates: list[PointValue] = []
+        for candidate in (value, spec.max_value, spec.min_value, 0, spec.offset):
+            if candidate is None or isinstance(candidate, bool):
+                continue
+            if candidate not in candidates:
+                candidates.append(candidate)
+        for candidate in candidates:
+            try:
+                spec.encode(candidate)
+            except Exception:  # noqa: BLE001 - 非有限/越界/不可表示都不行
+                continue
+            return candidate
+        return None
+
+    def _emergency_failure(
+        self,
+        *,
+        device_id: str,
+        point: str,
+        actor: str,
+        reason: str,
+        detail: str,
+        status: ReceiptStatus,
+        decision: PolicyDecision,
+        requested: PointValue | None = None,
+        transport: str = "",
+    ) -> CommandReceipt:
+        """为未能下发急停的目标生成并记录一条失败/拒绝回执。"""
+        placeholder: PointValue = (
+            requested if requested is not None else False
+        )
+        command = DeviceCommand(
+            device_id=device_id or "unknown",
+            point=point,
+            value=placeholder,
+            actor=actor,
+            reason=reason,
+        )
+        receipt = CommandReceipt(
+            command_id=new_id("cmd"),
+            status=status,
+            device_id=device_id,
+            point=point,
+            requested=placeholder,
+            prev=None,
+            final=None,
+            decision=decision,
+            transport=transport,
+            detail=detail,
+            emergency=True,
+        )
+        return self._record(command, receipt)
+
+    async def _run_estop_hook(self, actor: str, reason: str) -> None:
+        hook = self._estop_hook
+        if hook is None:
+            return
+        try:
+            await asyncio.to_thread(hook, actor, reason)
+        except Exception:  # noqa: BLE001 - 授权清理失败不能阻止硬件急停
+            self._grants_must_reapprove = True
+            self._pending_estop_hook = (actor, reason)
+            logger.exception(
+                "急停后置钩子执行失败（任务授权可能未作废）；复位前将重试并拒绝旧授权"
+            )
+        else:
+            self._grants_must_reapprove = False
+            self._pending_estop_hook = None
+
+    def _latch_shared(self, moment: datetime) -> None:
+        """同步写共享闩锁/代次（可在工作线程中调用；失败退回本地兜底闩锁）。"""
+        if self._shared_estop is None:
+            return
+        try:
+            self._shared_estop.latch(moment)
+        except Exception:  # noqa: BLE001 - 本地闩锁已置位，继续急停下发
+            self._local_fallback_halted = True
+            logger.exception("写共享急停状态失败，仅本进程闩锁生效")
+
+    async def _latch_estop_async(
+        self, moment: datetime, *, actor: str, reason: str
+    ) -> None:
+        """同步置本地闩锁，再把共享 SQLite 写入放到线程里（不阻塞事件循环）。"""
         self._local_estop.latch(moment)
         if self._shared_estop is not None:
-            try:
-                self._shared_estop.latch(moment)
-            except Exception:  # noqa: BLE001 - 本地闩锁已置位，继续急停下发
-                self._local_fallback_halted = True
-                logger.exception("写共享急停状态失败，仅本进程闩锁生效")
-        if self._estop_hook is not None:
-            try:
-                self._estop_hook(actor, reason)
-            except Exception:  # noqa: BLE001 - 授权清理失败不能阻止硬件急停
-                logger.exception("急停后置钩子执行失败（任务授权可能未作废）")
+            await asyncio.to_thread(self._latch_shared, moment)
+
+    def _latch_estop(self, moment: datetime, *, actor: str, reason: str) -> None:
+        """同步置位本地与共享闩锁、推进代次（保留同步入口）。"""
+        self._local_estop.latch(moment)
+        self._latch_shared(moment)
 
     def reset_estop(self) -> None:
         """复位急停闩锁。
 
         只解除"拒绝普通写入"这一条；急停已经发生的事实（审计、代次、
         旧 token 作废）不可撤销。复位前必须由人确认现场安全。
+
+        急停批次仍在执行时拒绝复位（保持闩锁），避免普通写入插到急停批次
+        中间把已断开的输出重新合上。上次急停钩子失败留下的授权作废重试也在
+        这里进行；重试仍失败时继续保持 `_grants_must_reapprove`，旧授权不会复活。
         """
+        if self._emergency_in_progress:
+            logger.warning("急停批次仍在执行，拒绝复位急停闩锁")
+            return
+        if self._pending_estop_hook is not None and self._estop_hook is not None:
+            actor, reason = self._pending_estop_hook
+            try:
+                self._estop_hook(actor, reason)
+            except Exception:  # noqa: BLE001 - 重试失败则继续保持授权不可用
+                logger.exception("重试急停授权作废钩子失败，旧授权仍被拒绝")
+            else:
+                self._grants_must_reapprove = False
+                self._pending_estop_hook = None
         self._local_estop.reset()
         self._local_fallback_halted = False
         if self._shared_estop is not None:
@@ -712,6 +1049,7 @@ class CommandGateway:
         *,
         emergency: bool = False,
         epoch: int | None = None,
+        emergency_failed_devices: set[str] | None = None,
     ) -> CommandReceipt:
         try:
             device = self._registry.get(command.device_id)
@@ -790,12 +1128,42 @@ class CommandGateway:
         if not device.connected:
             if not emergency:
                 return self._failed(command, device, "设备未连接", decision)
-            # 急停尽力下发：若连接还没建立，先补一次连接。
+            # 急停尽力下发：若连接还没建立，先补一次连接。同一急停批次里
+            # 每台设备最多尝试一次连接；连接失败（含非 TransportError 的
+            # 配置/IO 异常）只影响该设备，不拖垮其它设备的急停下发。
+            if (
+                emergency_failed_devices is not None
+                and command.device_id in emergency_failed_devices
+            ):
+                return self._failed(
+                    command,
+                    device,
+                    "设备未连接（本批次此前连接已失败，不再重试）",
+                    decision,
+                    emergency=True,
+                )
             try:
                 await device.connect()
-            except TransportError as exc:
+            except Exception as exc:  # noqa: BLE001 - 单设备连接失败不能终止急停
+                if emergency_failed_devices is not None:
+                    emergency_failed_devices.add(command.device_id)
+                logger.error("急停连接设备 %s 失败：%s", command.device_id, exc)
                 return self._failed(
-                    command, device, f"设备未连接: {exc}", decision, emergency=emergency
+                    command,
+                    device,
+                    f"设备未连接: {exc}",
+                    decision,
+                    emergency=emergency,
+                )
+            if not device.connected:
+                if emergency_failed_devices is not None:
+                    emergency_failed_devices.add(command.device_id)
+                return self._failed(
+                    command,
+                    device,
+                    "设备未连接（connect 返回后仍未建立连接）",
+                    decision,
+                    emergency=emergency,
                 )
 
         try:
@@ -803,20 +1171,22 @@ class CommandGateway:
                 # 真正的下发闸口：急停可能在本命令的预读/连接/等待锁期间发生
                 # （甚至已经复位，只能靠代次识别）。锁内复核代次与闩锁，确保
                 # 急停之后不会有普通命令落到硬件上。
-                if not emergency and epoch is not None and (
-                    self.halted or self.estop_generation != epoch
-                ):
-                    return self._rejected(
-                        command,
-                        "estop_abort",
-                        "急停已触发，本命令中止（未下发）",
-                    )
+                if not emergency and epoch is not None:
+                    snap = await self._estop_snapshot_async()
+                    if snap.halted or snap.generation != epoch:
+                        return self._rejected(
+                            command,
+                            "estop_abort",
+                            "急停已触发，本命令中止（未下发）",
+                        )
                 await device._write_point(command.point, command.value)
         except TransportTimeout as exc:
             # 写帧可能已经发出，只是没等到回应。这里既不能断言失败（重试可能
             # 让物理动作执行两次），也不能断言成功。记下变位时刻以便频率保护
-            # 继续有效，并如实标成 UNVERIFIED。
+            # 继续有效，并如实标成 UNVERIFIED。影子状态里的旧读数不再可信，
+            # 立即降级为 STALE，避免后续互锁拿旧 GOOD 读数放行。
             self._last_writes[(command.device_id, command.point)] = time.monotonic()
+            self._mark_shadow_stale(command.device_id, command.point, command.value)
             receipt = CommandReceipt(
                 command_id=command.command_id,
                 status=ReceiptStatus.UNVERIFIED,
@@ -878,6 +1248,7 @@ class CommandGateway:
                 final = None
                 verified = None
                 readback_failed = True
+                self._mark_shadow_stale(command.device_id, command.point, command.value)
                 detail = f"写入成功但回读失败：{exc}"
         else:
             # 跳过回读 = 没有证据。不要拿请求值伪造一条 GOOD 影子状态：
@@ -885,10 +1256,7 @@ class CommandGateway:
             final = None
             verified = None
             detail = "已跳过回读校验（--no-verify）；写入是否生效未知"
-            current = self._shadow.get(command.device_id, command.point)
-            if current is not None:
-                # 保留原值，但不能继续标 GOOD：它可能是写前的读数。
-                self._shadow.update(current.with_quality(Quality.STALE))
+            self._mark_shadow_stale(command.device_id, command.point, command.value)
 
         if readback_failed or untrusted_readback or not self._verify_readback:
             # 写命令已经发出去了，但没有可信的回读证据——既不能算 applied，
@@ -917,6 +1285,31 @@ class CommandGateway:
 
     # -- 辅助 -------------------------------------------------------------- #
 
+    def _mark_shadow_stale(
+        self, device_id: str, point: str, fallback: PointValue | None = None
+    ) -> None:
+        """写入结果不可验证时把影子读数降级为 STALE（保留值/时刻供排查）。
+
+        缺少证据时旧 GOOD 读数可能已经是过时的写前值；互锁对非 GOOD 读数
+        fail-closed，后续受保护写入会立即被拒绝，而不是等 stale_after 到期。
+        影子本来没有该点时补一条 STALE 占位读数，避免点看起来"未知/缺失"之外
+        还被当作没有变化。
+        """
+        current = self._shadow.get(device_id, point)
+        if current is not None:
+            if current.quality is not Quality.STALE:
+                self._shadow.update(current.with_quality(Quality.STALE))
+            return
+        if fallback is not None:
+            self._shadow.update(
+                PointReading(
+                    device_id=device_id,
+                    point=point,
+                    value=fallback,
+                    quality=Quality.STALE,
+                )
+            )
+
     async def _refresh_interlock_points(self) -> None:
         """写前刷新陈旧/缺失的互锁条件点。
 
@@ -941,11 +1334,11 @@ class CommandGateway:
                     # 解码层异常不应让写入直接抛出去；保持 fail-closed 语义。
                     continue
 
-    def _confirm_rejection(
+    async def _confirm_rejection_async(
         self, command: DeviceCommand, token: str
     ) -> CommandReceipt | None:
         """确认前的廉价检查（不碰总线）。返回非 None 表示拒绝。"""
-        snapshot = self._estop_snapshot()
+        snapshot = await self._estop_snapshot_async()
         if snapshot.halted:
             return self._rejected(
                 command, "estop_latch", "急停尚未复位，确认被拒绝"
@@ -981,7 +1374,7 @@ class CommandGateway:
         if snapshot.estop_at is None:
             return False
         parts = token.split(".")
-        if len(parts) != 8:
+        if len(parts) not in (8, 9):
             return False
         try:
             issued = int(parts[2]) / 1_000_000
@@ -1000,22 +1393,25 @@ class CommandGateway:
             return ""
 
     def _prune_used_tokens(self) -> None:
-        now = utcnow().timestamp()
+        # 清理按单调时钟：墙钟向前跳再去掉已用记录、随后回拨会让同一 token
+        # 重新可用。保留截止时刻以单调时钟存，回拨也不影响。
+        now_mono = time.monotonic()
         for token in [
             token
-            for token, expires in self._used_tokens.items()
-            if expires + _USED_TOKEN_GRACE_S <= now
+            for token, deadline in self._used_tokens.items()
+            if deadline <= now_mono
         ]:
             del self._used_tokens[token]
 
     def _mark_token_used(self, token: str) -> None:
-        """记录 token 已用；过期时间从 token 自带的时间段解析。"""
+        """记录 token 已用；保留截止时刻用单调时钟（抗墙钟回拨）。"""
         parts = token.split(".")
         try:
-            expires = float(parts[1])
+            expires = float(parts[1]) / 1_000_000
         except (IndexError, ValueError):
             expires = utcnow().timestamp() + self._policy.config.confirm_ttl_s
-        self._used_tokens[token] = expires
+        remaining = max(expires - utcnow().timestamp(), 0.0)
+        self._used_tokens[token] = time.monotonic() + remaining + _USED_TOKEN_GRACE_S
 
     def _rejected(
         self,

@@ -70,6 +70,8 @@ afterEach(() => {
 function wireServer(options: {
   stateCalls: () => void
   failState: () => boolean
+  /** 半开流被看门狗判死后，重连 `/api/events` 也失败（模拟网络仍断）。 */
+  failEventsReconnect?: () => boolean
 }): { close: () => void } {
   let streamHandle: { response: Response; close: () => void } | null = null
   fetchMock.mockImplementation((path: string) => {
@@ -102,6 +104,7 @@ function wireServer(options: {
       return Promise.resolve(response(state))
     }
     if (path === '/api/events') {
+      if (options.failEventsReconnect?.()) return Promise.reject(new Error('network down'))
       streamHandle = openStream(['event: hello\ndata: {"ok":true}\n\n'])
       return Promise.resolve(streamHandle.response)
     }
@@ -154,9 +157,14 @@ describe('SSE 模式下的遥测采样（回归）', () => {
   it('SSE 静默超过心跳窗口且轮询失败时停止采样，不凭空累计电量', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     let failState = false
+    let eventsCalls = 0
     wireServer({
       stateCalls: () => {},
       failState: () => failState,
+      failEventsReconnect: () => {
+        eventsCalls += 1
+        return eventsCalls > 1
+      },
     })
 
     const board = useSwitchboard()

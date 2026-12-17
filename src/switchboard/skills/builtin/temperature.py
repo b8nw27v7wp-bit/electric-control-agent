@@ -19,7 +19,7 @@ from switchboard.models import (
     SkillResult,
 )
 from switchboard.skills.base import Skill, SkillContext
-from switchboard.skills.builtin._helpers import summarize_receipts
+from switchboard.skills.builtin._helpers import StrictNumber, summarize_receipts
 from switchboard.weather.config import WeatherSnapshot
 from switchboard.weather.service import TargetDecision, compute_target_c
 
@@ -53,7 +53,7 @@ class SetTemperatureArgs(BaseModel):
             "不确定时先调用 list_devices"
         )
     )
-    temperature_c: float = Field(
+    temperature_c: StrictNumber = Field(
         description="目标温度（摄氏度），必须在设备与策略允许范围内",
         allow_inf_nan=False,
     )

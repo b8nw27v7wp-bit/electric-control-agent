@@ -6,19 +6,24 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from switchboard.errors import SignalError
 from switchboard.models import DeviceCommand, RiskLevel, SkillResult
 from switchboard.skills.base import Skill, SkillContext
-from switchboard.skills.builtin._helpers import summarize_receipts
+from switchboard.skills.builtin._helpers import (
+    StrictNumber,
+    percent_to_engineering,
+    summarize_receipts,
+)
 
 
 class SetSwitchArgs(BaseModel):
     target: str = Field(
         description="信号名，如 fresh_air_unit_1_enable。不确定时先调用 list_devices"
     )
-    on: bool = Field(description="true 启动/打开，false 停止/关闭")
+    #: StrictBool：拒绝 "off" / 1 这类被宽松校验静默转换的写法。
+    on: StrictBool = Field(description="true 启动/打开，false 停止/关闭")
 
 
 class SetSwitchSkill(Skill[SetSwitchArgs]):
@@ -70,7 +75,9 @@ class SetLevelArgs(BaseModel):
     target: str = Field(
         description="信号名，如 air_valve_1_setpoint。不确定时先调用 list_devices"
     )
-    percent: float = Field(ge=0, le=100, description="目标百分比，0 为全关，100 为全开")
+    percent: StrictNumber = Field(
+        ge=0, le=100, description="目标百分比，0 为全关，100 为全开"
+    )
 
 
 class SetLevelSkill(Skill[SetLevelArgs]):
@@ -90,26 +97,15 @@ class SetLevelSkill(Skill[SetLevelArgs]):
         except SignalError as exc:
             return SkillResult.failure(str(exc))
 
-        if spec.kind.is_bit:
-            return SkillResult.failure(
-                f"{args.target} 是开关量而不是数值量，请改用 set_switch。"
-            )
         # 百分比只能用于真正的百分比调节量（开度/风量/调光/调速）：
         # 必须带 '%' 单位与完整量程；温度设定点（°C）等其它工程值请用
         # set_temperature 等专用 Skill，避免把 50% 误写成 23℃。
-        if spec.unit != "%":
-            return SkillResult.failure(
-                f"{args.target} 的单位是 {spec.unit!r} 而不是 '%'，不能用百分比设定；"
-                "温度设定点请用 set_temperature。"
+        try:
+            target_value = percent_to_engineering(
+                spec, args.percent, name=args.target
             )
-        if spec.min_value is None or spec.max_value is None:
-            return SkillResult.failure(
-                f"{args.target} 没有配置 min/max 量程，无法把百分比换算成工程值。"
-            )
-
-        low = spec.min_value
-        high = spec.max_value
-        target_value = round(low + (high - low) * (args.percent / 100.0), 3)
+        except ValueError as exc:
+            return SkillResult.failure(str(exc))
 
         receipt = await ctx.write(
             DeviceCommand(

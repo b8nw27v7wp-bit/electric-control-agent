@@ -70,8 +70,22 @@ def normalize_error(exc: BaseException, where: str = "") -> TransportError:
     except ImportError:  # pragma: no cover - 没装 pymodbus 时才会走到
         return TransportError(str(exc))
 
-    if isinstance(exc, (ConnectionException, ModbusIOException)):
+    if isinstance(exc, ConnectionException):
         return TransportUnavailable(str(exc))
+    if isinstance(exc, ModbusIOException):
+        # pymodbus 3.x 的超时不是 TimeoutError：事务管理器内部吞掉
+        # asyncio.TimeoutError 后抛 ModbusIOException("No response received ...")。
+        # 写路径必须把它当作"可能已执行、结果未知"的 TransportTimeout，
+        # 否则 gateway 会报 FAILED 并允许立即重试（非幂等动作被执行两次）。
+        message = str(exc)
+        lowered = message.lower()
+        if (
+            "no response received" in lowered
+            or "timed out" in lowered
+            or "timeout" in lowered
+        ):
+            return TransportTimeout(f"{where} 超时: {message}" if where else message)
+        return TransportUnavailable(message)
     if isinstance(exc, ModbusException):
         return ProtocolError(str(exc))
     return ProtocolError(f"{type(exc).__name__}: {exc}")
@@ -260,20 +274,29 @@ class ModbusTransportBase:
     # -- 读 ---------------------------------------------------------------- #
 
     async def read(self, kind: PointKind, address: int, count: int) -> list[int]:
-        """读 `count` 个裸 16 位字；读失败按 `config.retries` 重试。"""
+        """读 `count` 个裸 16 位字；读失败按 `config.retries` 重试。
+
+        每次尝试单独取传输锁，重试退避在锁外等待：一次慢超时读不能把
+        共享总线（尤其 RTU 多从站）上的写命令和急停堵在整段重试之后。
+        单帧尝试与失败后的连接清理仍在同一把锁内，保持帧原子性。
+        """
         _check_read_request(kind, count)
-        async with self._lock:
-            return await self._read_with_retry(kind, address, count)
+        return await self._read_with_retry(kind, address, count)
 
     async def _read_with_retry(self, kind: PointKind, address: int, count: int) -> list[int]:
         attempts = self._config.retries + 1
         last: TransportError | None = None
         for attempt in range(attempts):
             try:
-                return await self._read_once(kind, address, count)
+                async with self._lock:
+                    try:
+                        return await self._read_once(kind, address, count)
+                    except (TransportTimeout, TransportUnavailable):
+                        # 在同一把锁内丢弃坏连接，避免释放锁后别的请求复用陈旧 client。
+                        await self._reset_connection()
+                        raise
             except (TransportTimeout, TransportUnavailable) as exc:
                 last = exc
-                await self._reset_connection()
                 if attempt + 1 < attempts:
                     await asyncio.sleep(min(_BACKOFF_BASE_S * 2**attempt, _BACKOFF_MAX_S))
             except ProtocolError as exc:

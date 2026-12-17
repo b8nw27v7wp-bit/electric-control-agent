@@ -38,6 +38,17 @@ _STALE_RUNNING_S = 3600.0
 #: 其他调度器实例的心跳超过该时长且进程不可确认存活，才允许回收它占用的 running。
 _OWNER_STALE_S = 300.0
 
+#: 急停钩子写入调度库的超时上限。急停路径不能被普通数据库事务长时间阻塞；
+#: 短超时失败时，共享急停代次仍会在授权核验处兜底作废旧批准。
+_ESTOP_HOOK_TIMEOUT_S = 1.0
+_ESTOP_HOOK_BUSY_TIMEOUT_MS = 500
+
+#: 读写共享急停状态（`estop_state.db`）的连接超时。
+_SHARED_ESTOP_TIMEOUT_S = 2.0
+
+#: 调度库同目录下共享急停状态的默认文件名（与 config.py 装配约定一致）。
+_SHARED_ESTOP_FILENAME = "estop_state.db"
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schedules (
     id TEXT PRIMARY KEY,
@@ -215,12 +226,20 @@ class ScheduleStore:
         timezone: str = "Asia/Shanghai",
         approval_ttl_days: int = 30,
         default_catch_up_grace_s: int = 1800,
+        estop_state_path: str | Path | None = None,
     ) -> None:
         _parse_tz(timezone)
         self.path = Path(path)
         self.timezone = timezone
         self.approval_ttl_days = approval_ttl_days
         self.default_catch_up_grace_s = default_catch_up_grace_s
+        # 共享急停状态默认与调度库同目录；文件存在时，授权核验会同时核对共享
+        # 急停代次，避免钩子写入失败时旧授权在急停复位后复活。
+        self._estop_state_path = (
+            Path(estop_state_path)
+            if estop_state_path is not None
+            else self.path.parent / _SHARED_ESTOP_FILENAME
+        )
         self._owner_host = socket.gethostname()
         self._owner_pid = os.getpid()
         self.owner_id = f"{self._owner_host}:{self._owner_pid}:{uuid.uuid4().hex[:8]}"
@@ -270,11 +289,13 @@ class ScheduleStore:
         return True
 
     @contextlib.contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.path, timeout=10.0)
+    def _connect(
+        self, *, timeout_s: float = 10.0, busy_timeout_ms: int = 5000
+    ) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.path, timeout=timeout_s)
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute("PRAGMA busy_timeout = 5000")
+            conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
             yield conn
             conn.commit()
         except Exception:
@@ -282,6 +303,99 @@ class ScheduleStore:
             raise
         finally:
             conn.close()
+
+    # -- 共享急停代次 ------------------------------------------------------ #
+
+    def _read_shared_estop(self) -> tuple[bool, int] | None:
+        """读取共享急停状态 `(halted, generation)`。
+
+        共享文件不存在时返回 None（未启用跨进程急停状态，退回调度库自带代次）。
+        文件存在但读取失败时异常向上抛出，由调用方按 fail-closed 处理。
+        """
+        path = self._estop_state_path
+        if not path.exists():
+            return None
+        conn = sqlite3.connect(path, timeout=_SHARED_ESTOP_TIMEOUT_S)
+        try:
+            conn.execute("PRAGMA busy_timeout = 2000")
+            row = conn.execute(
+                "SELECT halted, generation FROM shared_estop_state WHERE id = 1"
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            return False, 0
+        return bool(row[0]), int(row[1] or 0)
+
+    def _sync_shared_estop_generation(
+        self, *, observed: int, target: int
+    ) -> tuple[bool, int]:
+        """在共享急停库事务里复核并推进代次，返回 `(halted, generation)`。
+
+        只增不减：若调度库代次高于共享代次（例如之前共享闩锁写失败但钩子成功），
+        把共享代次推进到同一值，使两边对"当前代次"达成一致；若期间发生了新的
+        急停（代次变化或已闩锁），抛 `ScheduleError` 让调用方重新批准。
+        """
+        path = self._estop_state_path
+        conn = sqlite3.connect(path, timeout=_SHARED_ESTOP_TIMEOUT_S, isolation_level=None)
+        try:
+            conn.execute("PRAGMA busy_timeout = 2000")
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT halted, generation FROM shared_estop_state WHERE id = 1"
+            ).fetchone()
+            if row is None:
+                raise ScheduleError("共享急停状态缺少主记录，拒绝批准定时任务")
+            halted = bool(row[0])
+            current = int(row[1] or 0)
+            if halted:
+                raise ScheduleError("急停闩锁生效中，不能批准定时任务")
+            if current != observed:
+                raise ScheduleError("急停状态已变化，请重新批准定时任务")
+            new_generation = max(current, target)
+            if new_generation != current:
+                conn.execute(
+                    "UPDATE shared_estop_state SET generation = ? WHERE id = 1",
+                    (new_generation,),
+                )
+            conn.execute("COMMIT")
+            return False, new_generation
+        except sqlite3.Error as exc:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise ScheduleError(f"无法更新共享急停状态，拒绝批准定时任务: {exc}") from exc
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+    def _approval_estop_token(self, conn: sqlite3.Connection) -> int:
+        """批准时冻结的急停代次：共享急停存在时同时同步两边代次。"""
+        schedule_generation = self._estop_generation(conn)
+        try:
+            shared = self._read_shared_estop()
+        except sqlite3.Error as exc:
+            raise ScheduleError(f"无法读取共享急停状态，拒绝批准定时任务: {exc}") from exc
+        if shared is None:
+            return schedule_generation
+        halted, shared_generation = shared
+        if halted:
+            raise ScheduleError("急停闩锁生效中，不能批准定时任务")
+        target = max(schedule_generation, shared_generation)
+        try:
+            _, synced = self._sync_shared_estop_generation(
+                observed=shared_generation, target=target
+            )
+        except sqlite3.Error as exc:  # pragma: no cover - 已在 helper 内归一化
+            raise ScheduleError(f"无法同步共享急停代次，拒绝批准定时任务: {exc}") from exc
+        if synced > schedule_generation:
+            conn.execute(
+                "UPDATE schedule_meta SET value = ? WHERE key = 'estop_generation'",
+                (str(synced),),
+            )
+        return synced
 
     @staticmethod
     def _task_from_row(row: sqlite3.Row) -> ScheduledTask:
@@ -455,12 +569,19 @@ class ScheduleStore:
         policy_confirm_hash: str,
         approval_expires_at: datetime,
         now: datetime | None = None,
+        expected_estop_generation: int | None = None,
     ) -> ScheduledTask:
         """批准任务并签发无人值守授权。
 
         确认策略指纹与**存储中的**急停代次在批准时冻结（不依赖调用方进程的
         内存状态，跨进程 CLI/HTTP 批准一致）；任务到期时间与授权到期时间取更早者。
-        任务不存在/已取消/已过期/下一执行时刻已过期时抛 `ScheduleError`。
+        共享急停状态（`estop_state.db`）存在时，同时在事务内复核急停闩锁并核对
+        共享代次，避免"批准与急停并发"产生可在复位后执行的授权。
+        任务不存在/已取消/已过期/下一执行时刻已过期/急停闩锁生效或状态不可读时
+        抛 `ScheduleError`。
+
+        `expected_estop_generation` 可由调用方传入其检查前观察到的代次；
+        事务内当前代次与之不一致时拒绝批准。
 
         只有用户取消（`revoked`）的任务不能重新批准；授权到期（`expired`）或
         需重新批准（`needs_reapproval`）的任务会重新启用并按当前时刻计算下次执行。
@@ -506,7 +627,12 @@ class ScheduleStore:
                     expires = task.expires_at
                 if expires <= moment:
                     raise ScheduleError("授权到期时间必须晚于当前时间")
-                generation = self._estop_generation(conn)
+                generation = self._approval_estop_token(conn)
+                if (
+                    expected_estop_generation is not None
+                    and generation != expected_estop_generation
+                ):
+                    raise ScheduleError("急停状态已变化，请重新批准定时任务")
                 conn.execute(
                     "UPDATE schedules SET enabled = 1, approval_status = ?, "
                     "approval_policy_hash = ?, approval_estop_generation = ?, "
@@ -585,7 +711,11 @@ class ScheduleStore:
         旧内存代次误判失效。
         """
         moment = _moment(now)
-        with self._connect() as conn:
+        # 急停关键路径：超时收紧，数据库长时间被占用时放弃等待交给共享代次兜底。
+        with self._connect(
+            timeout_s=_ESTOP_HOOK_TIMEOUT_S,
+            busy_timeout_ms=_ESTOP_HOOK_BUSY_TIMEOUT_MS,
+        ) as conn:
             conn.execute("BEGIN IMMEDIATE")
             generation = self._estop_generation(conn) + 1
             conn.execute(
@@ -667,7 +797,11 @@ class ScheduleStore:
             return len(eligible)
 
     def get_write_grant(self, grant_id: str) -> WriteGrant | None:
-        """供网关查询任务授权快照；未批准/已撤销/代次过期/无到期时间一律视为无授权。"""
+        """供网关查询任务授权快照；未批准/已撤销/代次过期/无到期时间一律视为无授权。
+
+        共享急停状态存在时，授权代次必须同时等于调度库代次与共享急停代次；
+        共享状态不可读或处于急停闩锁期间一律返回 None（fail-closed）。
+        """
         with self._connect() as conn:
             task = self._get(conn, grant_id)
             if task is None:
@@ -679,6 +813,14 @@ class ScheduleStore:
             current_generation = self._estop_generation(conn)
         if task.approval_estop_generation != current_generation:
             return None
+        try:
+            shared = self._read_shared_estop()
+        except sqlite3.Error:
+            return None
+        if shared is not None:
+            halted, shared_generation = shared
+            if halted or task.approval_estop_generation != shared_generation:
+                return None
         expires = task.approval_expires_at
         if task.expires_at is not None and task.expires_at < expires:
             expires = task.expires_at
@@ -699,6 +841,16 @@ class ScheduleStore:
         claimed: list[tuple[ScheduledTask, ScheduleRun]] = []
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            try:
+                shared = self._read_shared_estop()
+            except sqlite3.Error as exc:
+                # 急停状态不可读时 fail-closed：本轮不领取任何任务，也不改写批准状态。
+                raise ScheduleError(f"读取共享急停状态失败，跳过领取: {exc}") from exc
+            if shared is not None and shared[0]:
+                # 急停闩锁生效期间不领取；授权作废由急停钩子/执行器负责。
+                return []
+            schedule_generation = self._estop_generation(conn)
+            shared_generation = shared[1] if shared is not None else None
             # 同 _get：只有常量列名进入 SQL 文本。
             rows = conn.execute(
                 f"SELECT {_COLUMNS} FROM schedules WHERE enabled = 1 AND approval_status = ? "  # nosec
@@ -707,7 +859,24 @@ class ScheduleStore:
                 (ApprovalStatus.APPROVED.value, _iso(moment), limit),
             ).fetchall()
             for row in rows:
-                task = self._task_from_row(row)
+                try:
+                    task = self._task_from_row(row)
+                except Exception as exc:  # noqa: BLE001 - 单行损坏不能毒死整个领取事务
+                    self._quarantine_corrupt_row(conn, row, moment, exc)
+                    continue
+                if task.approval_estop_generation != schedule_generation or (
+                    shared_generation is not None
+                    and task.approval_estop_generation != shared_generation
+                ):
+                    # 急停钩子写入失败或共享闩锁失败导致两边代次曾不一致：
+                    # 批准时的代次已不等于当前急停代次，任务需人工重新批准。
+                    self._mark_needs_reapproval_in_tx(
+                        conn,
+                        task.id,
+                        moment=moment,
+                        reason="急停后任务授权已失效，需重新批准",
+                    )
+                    continue
                 scheduled_for = task.next_run_at
                 if scheduled_for is None:
                     continue
@@ -869,6 +1038,59 @@ class ScheduleStore:
         return claimed
 
     @staticmethod
+    def _mark_needs_reapproval_in_tx(
+        conn: sqlite3.Connection,
+        task_id: str,
+        *,
+        moment: datetime,
+        reason: str,
+    ) -> None:
+        conn.execute(
+            "UPDATE schedules SET approval_status = ?, approval_revoked_at = ?, "
+            "approval_reason = ?, updated_at = ? WHERE id = ? AND approval_status = ?",
+            (
+                ApprovalStatus.NEEDS_REAPPROVAL.value,
+                _iso(moment),
+                reason[:500],
+                _iso(moment),
+                task_id,
+                ApprovalStatus.APPROVED.value,
+            ),
+        )
+
+    @staticmethod
+    def _quarantine_corrupt_row(
+        conn: sqlite3.Connection,
+        row: sqlite3.Row,
+        moment: datetime,
+        exc: Exception,
+    ) -> None:
+        """损坏的任务行：停用该任务并记一条失败执行记录，其余到期任务继续处理。"""
+        task_id = str(row["id"])
+        detail = (
+            f"任务数据损坏，已停用：{type(exc).__name__}: {exc}"[:2000]
+        )
+        try:
+            scheduled_for = _dt(row["next_run_at"]) or moment
+        except ScheduleError:
+            scheduled_for = moment
+        ScheduleStore._insert_run(
+            conn,
+            task_id=task_id,
+            scheduled_for=scheduled_for,
+            started_at=moment,
+            finished_at=moment,
+            status=RunStatus.FAILED,
+            detail=detail,
+            result={},
+        )
+        conn.execute(
+            "UPDATE schedules SET enabled = 0, next_run_at = NULL, "
+            "last_status = ?, last_detail = ?, updated_at = ? WHERE id = ?",
+            (RunStatus.FAILED.value, detail, _iso(moment), task_id),
+        )
+
+    @staticmethod
     def _compute_next_or_failure(
         task: ScheduledTask, moment: datetime
     ) -> datetime | None | str:
@@ -980,23 +1202,18 @@ class ScheduleStore:
                 detail[:2000],
                 _iso(moment),
             ]
-            if status is RunStatus.NEEDS_REAPPROVAL:
-                sets.extend(
-                    [
-                        "approval_status = ?",
-                        "approval_revoked_at = ?",
-                        "approval_reason = ?",
-                    ]
-                )
-                params.extend(
-                    [ApprovalStatus.NEEDS_REAPPROVAL.value, _iso(moment), detail[:500]]
-                )
             params.append(task_id)
             # sets 只由本方法的固定列名片段组成，值全在 params 里。
             conn.execute(
                 f"UPDATE schedules SET {', '.join(sets)} WHERE id = ?",  # nosec
                 params,
             )
+            if status is RunStatus.NEEDS_REAPPROVAL:
+                # 只从 approved 迁移：已取消（revoked）/已过期（expired）的任务
+                # 不能因在途运行收尾被改写成待重新批准而复活。
+                self._mark_needs_reapproval_in_tx(
+                    conn, task_id, moment=moment, reason=detail[:500]
+                )
             return self._get(conn, task_id)
 
     def list_runs(self, task_id: str | None = None, *, limit: int = 50) -> list[ScheduleRun]:

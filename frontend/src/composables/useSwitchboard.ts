@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
-import { api, fetchEventStream, setApiToken } from '../api'
-import { applyReading, applySnapshot, parseSseFrame } from '../events'
+import { api, fetchEventStream, isAbortError, setApiToken } from '../api'
+import { applyReading, applySnapshot, mergeStateSnapshot, parseSseFrame } from '../events'
 import type {
   AuditRecord,
   AuditResponse,
@@ -163,7 +163,8 @@ export function useSwitchboard() {
     try {
       const data = await api<StateResponse>('/api/state')
       setConnection('已连接', 'ok')
-      devices.value = data.devices
+      // 不整表替换：响应在途期间 SSE 可能已推来更新的读数，按 read_at 保留较新者。
+      devices.value = mergeStateSnapshot(devices.value, data.devices)
       poller.value = data.poller
       halted.value = Boolean(data.halted)
       bannerText.value = data.audit_degraded
@@ -216,10 +217,38 @@ export function useSwitchboard() {
     stopSampleTicker()
     sampleTimer = window.setInterval(() => {
       if (!running || !sseActive) return
-      if (Date.now() - lastStreamActivity > STREAM_LIVENESS_MS) return
+      if (Date.now() - lastStreamActivity > STREAM_LIVENESS_MS) {
+        // 半开连接不会让 reader.read() 返回；看门狗主动判死流：
+        // 停采样、退回 1s 轮询并按退避重连，不等 finally。
+        handleStreamStalled()
+        return
+      }
       if (!devices.value.length) return
       devices.value = devices.value.slice()
     }, TELEMETRY_SAMPLE_MS)
+  }
+
+  /** 安排一次 SSE 重连（已有排队则忽略），按指数退避递增等待时长。 */
+  function scheduleEventRetry(): void {
+    if (!running || eventRetry !== undefined) return
+    eventRetry = window.setTimeout(() => {
+      eventRetry = undefined
+      void connectEvents()
+    }, eventRetryDelayMs)
+    eventRetryDelayMs = Math.min(eventRetryDelayMs * 2, EVENT_RETRY_MAX_MS)
+  }
+
+  /** 流静默超过心跳窗口：丢弃当前流并恢复 1s 轮询兜底，再排队重连。 */
+  function handleStreamStalled(): void {
+    const stalled = eventController
+    if (!stalled) return
+    eventController = null
+    sseActive = false
+    stopSampleTicker()
+    stalled.abort()
+    if (!running) return
+    startPolling()
+    scheduleEventRetry()
   }
 
   /**
@@ -306,13 +335,7 @@ export function useSwitchboard() {
       }
       if (running && !controller.signal.aborted) {
         startPolling()
-        if (eventRetry === undefined) {
-          eventRetry = window.setTimeout(() => {
-            eventRetry = undefined
-            void connectEvents()
-          }, eventRetryDelayMs)
-          eventRetryDelayMs = Math.min(eventRetryDelayMs * 2, EVENT_RETRY_MAX_MS)
-        }
+        scheduleEventRetry()
       }
     }
   }
@@ -407,16 +430,32 @@ export function useSwitchboard() {
     }
   }
 
+  /**
+   * 长请求（对话/场景/确认）失败时的文案。
+   *
+   * 超时或中止只说明「客户端不再等」，不代表服务端没执行：写路径可能已经
+   * 落盘，必须明确提示结果未知并让用户核对，而不是说成普通失败。
+   */
+  function longRequestError(label: string, error: unknown): string {
+    const message = (error as Error).message
+    if (!isAbortError(error)) return `${label}：${message}`
+    return `${label}：请求已中断（${message}）。服务端可能仍在处理或已执行部分操作，请先核对设备状态与审计记录，再决定是否重试，避免重复执行。`
+  }
+
   async function runScene(name: string): Promise<void> {
     try {
       const result = await api<SceneRunResponse>(`/api/scenes/${encodeURIComponent(name)}`, {
         method: 'POST',
+        // 场景可能包含多次写入+回读，不能沿用 20s 轮询超时。
+        timeoutMs: 0,
       })
       addMessage(result.ok ? 'assistant' : 'error', result.summary)
       void refreshState()
       void refreshAudit()
     } catch (error) {
-      addMessage('error', (error as Error).message)
+      addMessage('error', longRequestError('场景执行', error))
+      void refreshState()
+      void refreshAudit()
     }
   }
 
@@ -438,6 +477,8 @@ export function useSwitchboard() {
         const result = await api<{ receipt: import('../types').Receipt }>('/api/confirm', {
           method: 'POST',
           body: JSON.stringify({ token: item.token }),
+          // 确认会触发写+回读；慢设备上可能超过 20s，超时中断不能谎报失败。
+          timeoutMs: 0,
         })
         const receipt = result.receipt
         const note = receipt.detail ? ` · ${receipt.detail}` : ''
@@ -447,7 +488,7 @@ export function useSwitchboard() {
           `${receipt.device}.${receipt.point}：${receipt.status}${note}${warning}`,
         )
       } catch (error) {
-        addMessage('error', `确认失败：${(error as Error).message}`)
+        addMessage('error', longRequestError('确认', error))
       }
     }
     closeModals()
@@ -528,6 +569,8 @@ export function useSwitchboard() {
           session_id: sessionId.value,
           provider: provider.value,
         }),
+        // 一轮对话可包含多轮 LLM 调用与工具写入，不接受客户端超时中止。
+        timeoutMs: 0,
       })
       sessionId.value = result.session_id
       model.value = result.model
@@ -538,7 +581,11 @@ export function useSwitchboard() {
       void refreshAudit()
       void loadHistory()
     } catch (error) {
-      addMessage('error', (error as Error).message)
+      addMessage('error', longRequestError('对话请求', error))
+      // 中断可能发生在服务端已执行写入之后：刷新状态/审计/历史以便核对。
+      void refreshState()
+      void refreshAudit()
+      void loadHistory()
     } finally {
       chatBusy.value = false
     }
@@ -625,19 +672,28 @@ export function useSwitchboard() {
     running = true
     try {
       await loadModels(false)
+      if (!running) return
       await loadScenes()
+      if (!running) return
       await loadDeviceProfiles()
+      if (!running) return
       // 先把上次的对话接上，再开始状态轮询：打开页面即可继续，而不是从空白开始。
       await loadHistory()
+      if (!running) return
       if (!sessionId.value && historySessions.value.length) {
         await openHistorySession(historySessions.value[0].session_id)
+        if (!running) return
       }
       await refreshState()
+      if (!running) return
       await refreshAudit()
     } catch (error) {
+      if (!running) return
       setConnection('连接失败', 'bad')
       bannerText.value = `初始化失败：${(error as Error).message}`
     }
+    // start() 的初始化请求在途时可能已被 stop()：此时不能再建轮询/审计定时器。
+    if (!running) return
     startPolling()
     auditTimer = window.setInterval(refreshAudit, 4000)
     void connectEvents()
@@ -656,8 +712,14 @@ export function useSwitchboard() {
     stopPolling()
     stopSampleTicker()
     sseActive = false
-    if (auditTimer !== undefined) window.clearInterval(auditTimer)
-    if (toastTimer !== undefined) window.clearTimeout(toastTimer)
+    if (auditTimer !== undefined) {
+      window.clearInterval(auditTimer)
+      auditTimer = undefined
+    }
+    if (toastTimer !== undefined) {
+      window.clearTimeout(toastTimer)
+      toastTimer = undefined
+    }
   }
 
   return {

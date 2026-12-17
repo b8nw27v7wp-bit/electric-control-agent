@@ -14,12 +14,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import math
 import os
+import sqlite3
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import ValidationError
 
 from switchboard.agent.factory import build_llm, describe_llm
 from switchboard.agent.llm import LLMClient
@@ -28,11 +33,16 @@ from switchboard.config import (
     CONFIRM_SECRET_ENV,
     DEVICES_DIRNAME,
     POLICY_FILENAME,
+    SCENES_FILENAME,
+    SIGNALS_FILENAME,
     Runtime,
     build_runtime,
     default_transport_factory,
     load_devices,
     load_policy,
+    load_scenes,
+    load_signals,
+    validate_scenes,
 )
 from switchboard.devices.profile import PointSpec
 from switchboard.devices.registry import DeviceRegistry
@@ -40,10 +50,12 @@ from switchboard.errors import (
     PolicyConfigError,
     ProfileError,
     SettingsError,
+    SignalError,
     SwitchboardError,
 )
 from switchboard.models import (
     CommandReceipt,
+    DataType,
     DeviceCommand,
     PointValue,
     PolicyVerdict,
@@ -71,11 +83,6 @@ def _common() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument(
         "--config", default="config", help="配置目录（默认 ./config）"
-    )
-    parser.add_argument(
-        "--no-verify",
-        action="store_true",
-        help="跳过写后回读校验（不推荐；回执为 unverified，set 退出码 1）",
     )
     return parser
 
@@ -191,6 +198,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--host", default=None, help="覆盖 runtime.yaml 的 bind")
     p_serve.add_argument("--port", type=int, default=None, help="覆盖 runtime.yaml 的 port")
 
+    # `--no-verify` 只对真正会执行写入的 set/chat 生效；其它子命令不接受它，
+    # 避免出现「传了却静默忽略」的参数与文档不一致（stop/serve 永远回读）。
+    no_verify_help = "跳过写后回读校验（不推荐；回执为 unverified，退出码 1）"
+    p_set.add_argument("--no-verify", action="store_true", help=no_verify_help)
+    p_chat.add_argument("--no-verify", action="store_true", help=no_verify_help)
+
     return parser
 
 
@@ -206,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("\n已中断。", file=sys.stderr)
         return 130
-    except (ProfileError, PolicyConfigError, SettingsError) as exc:
+    except (ProfileError, PolicyConfigError, SettingsError, ValidationError) as exc:
         print(f"配置错误：{exc}", file=sys.stderr)
         return 2
     except SwitchboardError as exc:
@@ -248,13 +261,18 @@ async def _dispatch(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------- #
 
 
-async def _prepare(args: argparse.Namespace, *, prewarm: bool = True) -> Runtime:
-    rt = build_runtime(args.config, verify_readback=not args.no_verify)
+def _build_runtime_for(args: argparse.Namespace) -> Runtime:
+    return build_runtime(
+        args.config,
+        verify_readback=not getattr(args, "no_verify", False),
+    )
+
+
+async def _start_runtime(rt: Runtime, *, prewarm: bool = True) -> None:
     results = await rt.start(prewarm=prewarm)
     for device_id, error in results.items():
         if error:
             print(f"[warn] {device_id} 连接失败：{error}", file=sys.stderr)
-    return rt
 
 
 # --------------------------------------------------------------------------- #
@@ -263,91 +281,119 @@ async def _prepare(args: argparse.Namespace, *, prewarm: bool = True) -> Runtime
 
 
 async def _devices(args: argparse.Namespace) -> int:
-    rt = await _prepare(args)
+    # 只读本地档案，不连接/预热设备：设备离线时这条命令也应立即返回。
+    rt = _build_runtime_for(args)
     print(rt.registry.describe())
-    await rt.stop()
     return 0
 
 
 async def _read(args: argparse.Namespace) -> int:
-    rt = await _prepare(args)
-    reading = await rt.gateway.read(args.device, args.point)
-    unit = f" {reading.unit}" if reading.unit else ""
-    print(f"{reading.device_id}.{reading.point} = {reading.value}{unit}  [{reading.quality}]")
-    if reading.error:
-        print(f"  读取失败：{reading.error}")
-    if args.raw:
-        device = rt.registry.get(args.device)
-        spec = device.spec(args.point)
-        raw = " ".join(f"0x{word:04X}" for word in reading.raw or [])
+    rt = _build_runtime_for(args)
+    # 先校验设备/点位（本地档案），再连接设备；避免为一条拼错的命令等总线超时。
+    device = rt.registry.get(args.device)
+    spec = device.spec(args.point)
+    try:
+        await _start_runtime(rt)
+        reading = await rt.gateway.read(device.id, spec.name)
+        unit = f" {reading.unit}" if reading.unit else ""
         print(
-            f"  raw=[{raw}]  address={spec.address}  kind={spec.kind.value}  "
-            f"dtype={spec.dtype.value}  word_order={device.profile.word_order.value}  "
-            f"read_at={reading.read_at.isoformat()}"
+            f"{reading.device_id}.{reading.point} = {reading.value}{unit}"
+            f"  [{reading.quality}]"
         )
-    await rt.stop()
-    # 设备离线/地址错/传感器越界都要非零退出：巡检脚本不能把失败当成功。
-    return 0 if reading.quality is Quality.GOOD else 1
+        if reading.error:
+            print(f"  读取失败：{reading.error}")
+        if args.raw:
+            raw = " ".join(f"0x{word:04X}" for word in reading.raw or [])
+            print(
+                f"  raw=[{raw}]  address={spec.address}  kind={spec.kind.value}  "
+                f"dtype={spec.dtype.value}  word_order={device.profile.word_order.value}  "
+                f"read_at={reading.read_at.isoformat()}"
+            )
+        # 设备离线/地址错/传感器越界都要非零退出：巡检脚本不能把失败当成功。
+        return 0 if reading.quality is Quality.GOOD else 1
+    finally:
+        await rt.stop()
 
 
 async def _set(args: argparse.Namespace) -> int:
-    # 预演只连设备、不预热全部点、不起后台轮询：preview() 会按需刷新
-    # 互锁条件点，没必要为了"看一眼判定"把整条总线读一遍。
-    rt = await _prepare(args, prewarm=not args.dry_run)
+    rt = _build_runtime_for(args)
+    # 未知设备/点位/非法数值在连接设备之前就报错，不触发任何总线访问。
     device = rt.registry.get(args.device)
     spec = device.spec(args.point)
     value = _parse_value(args.value, spec)
 
     command = DeviceCommand(
-        device_id=args.device,
-        point=args.point,
+        device_id=device.id,
+        point=spec.name,
         value=value,
         actor="cli",
         reason=args.reason,
     )
 
     risk = RiskLevel[args.risk.upper()]
-    if args.dry_run:
-        decision = await rt.gateway.preview(command, risk=risk)
-        print(f"预演（未写入）：{args.device}.{args.point} → {value!r}")
-        print(f"  判定：{decision.verdict.value}  rule={decision.rule_id or '-'}")
-        if decision.reason:
-            print(f"  {decision.reason}")
+    try:
+        # 预演只连设备、不预热全部点、不起后台轮询：preview() 会按需刷新
+        # 互锁条件点，没必要为了"看一眼判定"把整条总线读一遍。
+        await _start_runtime(rt, prewarm=not args.dry_run)
+        if args.dry_run:
+            # 真实写入前会预热全部点，目标点读失败时影子读数是 ERROR，
+            # 策略的 device_state 检查会拒绝。预演必须看到同一份目标点质量，
+            # 否则预演 allow 而真实写入 rejected。
+            await rt.gateway.read(device.id, spec.name)
+            decision = await rt.gateway.preview(command, risk=risk)
+            print(f"预演（未写入）：{args.device}.{args.point} → {value!r}")
+            print(f"  判定：{decision.verdict.value}  rule={decision.rule_id or '-'}")
+            if decision.reason:
+                print(f"  {decision.reason}")
+            return 0 if decision.verdict is PolicyVerdict.ALLOW else 1
+
+        if args.confirm:
+            receipt = await rt.gateway.confirm(command, args.confirm)
+        else:
+            receipt = await rt.gateway.write(command, risk=risk)
+
+        _print_receipt(receipt)
+        return 0 if receipt.status is ReceiptStatus.APPLIED and receipt.audit_ok else 1
+    finally:
         await rt.stop()
-        return 0 if decision.verdict is PolicyVerdict.ALLOW else 1
-
-    if args.confirm:
-        receipt = await rt.gateway.confirm(command, args.confirm)
-    else:
-        receipt = await rt.gateway.write(command, risk=risk)
-
-    _print_receipt(receipt)
-    await rt.stop()
-    return 0 if receipt.status is ReceiptStatus.APPLIED and receipt.audit_ok else 1
 
 
 async def _stop(args: argparse.Namespace) -> int:
     # 急停不做全量预热、不起后台轮询，也**不允许**跳过回读：
     # 总线慢或设备离线时，预热能让第一条断开命令等几十秒。
-    rt = build_runtime(args.config, verify_readback=True)
-    results = await rt.start(prewarm=False)
-    for device_id, error in results.items():
-        if error:
-            print(f"[warn] {device_id} 连接失败：{error}", file=sys.stderr)
-    receipts = await rt.gateway.emergency_stop(device_id=args.device, actor="cli-estop")
-    # 共享任务库的急停代次推进与授权作废由 gateway 的运行时钩子在急停时完成，
-    # 这里不再重复调用 register_estop（否则会双重递增代次）。
-    if not receipts:
-        print("没有可断开的开关点。")
+    rt = build_runtime(
+        args.config, verify_readback=True, include_scheduler=False
+    )
+    if args.device is not None:
+        # 先校验目标设备与可断开的输出点：拼错的设备名/无输出点的设备
+        # 不能在置位共享急停闩锁、作废定时任务授权之后才报错退出。
+        device = rt.registry.get(args.device)
+        if not any(
+            spec.emergency_stop for spec in device.profile.writable_points()
+        ):
+            print(
+                f"配置错误：设备 {args.device!r} 没有可急停断开的输出点。",
+                file=sys.stderr,
+            )
+            return 2
+    try:
+        await _start_runtime(rt, prewarm=False)
+        receipts = await rt.gateway.emergency_stop(
+            device_id=args.device, actor="cli-estop"
+        )
+        # 共享任务库的急停代次推进与授权作废由 gateway 的运行时钩子在急停时完成，
+        # 这里不再重复调用 register_estop（否则会双重递增代次）。
+        if not receipts:
+            print("没有可断开的开关点。")
+            return 1
+        for receipt in receipts:
+            _print_receipt(receipt)
+        # 审计降级时即使硬件动作成功，也要非零退出：让脚本/现场人员看见「这次操作没落账」。
+        ok = all(r.ok and r.audit_ok for r in receipts)
+        print(f"\n共 {len(receipts)} 个回路，成功 {sum(r.ok for r in receipts)} 个。")
+        return 0 if ok else 1
+    finally:
         await rt.stop()
-        return 1
-    for receipt in receipts:
-        _print_receipt(receipt)
-    # 审计降级时即使硬件动作成功，也要非零退出：让脚本/现场人员看见「这次操作没落账」。
-    ok = all(r.ok and r.audit_ok for r in receipts)
-    print(f"\n共 {len(receipts)} 个回路，成功 {sum(r.ok for r in receipts)} 个。")
-    await rt.stop()
-    return 0 if ok else 1
 
 
 async def _audit(args: argparse.Namespace) -> int:
@@ -436,14 +482,30 @@ async def _policy(args: argparse.Namespace) -> int:
 
     契约：配置合法时返回 0 并打印规则摘要；档案/策略错误抛
     `ProfileError` / `PolicyConfigError`，由 `main()` 统一映射为退出码 2。
+    与热更新前置自检语义一致：`policy.yaml` 缺失不算「0 条规则通过」，
+    场景/信号引用也在这里一并校验。
     """
     if getattr(args, "policy_action", None) != "check":
         print("用法：switchboard policy check --config DIR", file=sys.stderr)
         return 2
     root = Path(args.config)
+    policy_path = root / POLICY_FILENAME
+    if not policy_path.exists():
+        print(
+            f"配置错误：{POLICY_FILENAME} 不存在（{policy_path}）；"
+            "热更新会拒绝用空策略替换，拒绝校验通过",
+            file=sys.stderr,
+        )
+        return 2
     profiles = load_devices(root / DEVICES_DIRNAME)
     registry = DeviceRegistry.build(profiles, default_transport_factory)
-    config = load_policy(root / POLICY_FILENAME, registry)
+    config = load_policy(policy_path, registry)
+    try:
+        resolver = load_signals(root / SIGNALS_FILENAME, registry)
+    except SignalError as exc:
+        raise PolicyConfigError(str(exc)) from exc
+    scenes = load_scenes(root / SCENES_FILENAME)
+    validate_scenes(scenes, resolver)
     print(
         f"策略校验通过：{len(config.rules)} 条规则，"
         f"确认阈值 {config.confirm_threshold.name.lower()}"
@@ -473,69 +535,114 @@ async def _schedule(args: argparse.Namespace) -> int:
         print("定时任务未启用或存储不可用（检查 runtime.yaml 的 scheduler）。", file=sys.stderr)
         return 2
     if action == "list":
-        tasks = store.list_tasks()
-        if getattr(args, "json", False):
-            payload = {
-                "timezone": store.timezone,
-                "tasks": [item.model_dump(mode="json") for item in tasks],
-                "runs": [run.model_dump(mode="json") for run in store.list_runs(limit=30)],
-            }
-            print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
-            return 0
+        try:
+            tasks = await asyncio.to_thread(store.list_tasks)
+            if getattr(args, "json", False):
+                runs = await asyncio.to_thread(store.list_runs, limit=30)
+                payload = {
+                    "timezone": store.timezone,
+                    "tasks": [item.model_dump(mode="json") for item in tasks],
+                    "runs": [run.model_dump(mode="json") for run in runs],
+                }
+                print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
+                return 0
+        except (SwitchboardError, sqlite3.Error, OSError) as exc:
+            print(f"操作失败：{exc}", file=sys.stderr)
+            return 1
         if not tasks:
             print("还没有定时任务。")
             return 0
         for item in tasks:
-            when = f"cron {item.cron}" if item.cron else f"单次 {item.run_at}"
+            when = (
+                f"cron {item.cron}"
+                if item.cron
+                else f"单次 {_local_time(item.run_at, item.timezone)}"
+            )
             print(
                 f"{item.id}  [{item.approval_status.value}]  {item.name}\n"
                 f"  动作 {item.action_skill} {item.action_args}\n"
-                f"  计划 {when}（{item.timezone}）；下次 {item.next_run_at or '无'}\n"
+                f"  计划 {when}（{item.timezone}）；"
+                f"下次 {_local_time(item.next_run_at, item.timezone)}\n"
                 f"  上次 {item.last_status or '未执行'} {item.last_detail}".rstrip()
             )
         return 0
 
     task_id = args.task_id
     now = datetime.now(UTC)
-    selected: ScheduledTask | None
+    selected: ScheduledTask | None = None
+    event = ""
+    detail = ""
     try:
         if action == "approve":
-            if rt.gateway.halted:
+            if await asyncio.to_thread(lambda: rt.gateway.halted):
                 print("急停闩锁生效中，不能批准定时任务。", file=sys.stderr)
                 return 1
-            selected = store.approve_task(
+            selected = await asyncio.to_thread(
+                store.approve_task,
                 task_id,
                 approved_by=args.by,
                 policy_confirm_hash=rt.policy.confirm_policy_fingerprint(),
                 approval_expires_at=now + timedelta(days=store.approval_ttl_days),
                 now=now,
             )
+            if await asyncio.to_thread(lambda: rt.gateway.halted):
+                # 检查-再执行竞态兜底（原子检查在 ScheduleStore.approve_task 的
+                # 同一事务里）：批准落库后若共享急停闩锁已置位，立即撤回批准。
+                with contextlib.suppress(SwitchboardError, sqlite3.Error, OSError):
+                    await asyncio.to_thread(
+                        store.mark_needs_reapproval,
+                        task_id,
+                        reason="批准期间急停闩锁生效，需解除急停后重新批准",
+                        now=now,
+                    )
+                print(
+                    "急停闩锁在批准期间生效，已撤销本次批准；"
+                    "任务需解除急停后重新批准。",
+                    file=sys.stderr,
+                )
+                return 1
             event = "schedule_approved"
             detail = f"批准定时任务「{selected.name}」"
             print(
-                f"已批准 {selected.id}「{selected.name}」；下次执行 {selected.next_run_at}；"
+                f"已批准 {selected.id}「{selected.name}」；"
+                f"下次执行 {_local_time(selected.next_run_at, selected.timezone)}；"
                 f"授权到期 {selected.approval_expires_at}。"
                 "任务只在 switchboard serve 运行时执行。"
             )
         else:
-            selected = store.cancel_task(task_id, actor="cli", now=now)
+            selected = await asyncio.to_thread(
+                store.cancel_task, task_id, actor="cli", now=now
+            )
             if selected is None:
                 print(f"没有找到定时任务 {task_id!r}。", file=sys.stderr)
                 return 1
             event = "schedule_cancelled"
             detail = f"取消定时任务「{selected.name}」"
             print(f"已取消 {selected.id}「{selected.name}」，后续不会再执行。")
-    except SwitchboardError as exc:
+    except (SwitchboardError, sqlite3.Error, OSError) as exc:
         print(f"操作失败：{exc}", file=sys.stderr)
         return 1
-    await rt.audit.start()
-    rt.audit.record_event(
-        event,
-        actor=f"cli:{getattr(args, 'by', 'cli')}",
-        detail=detail,
-        data={"task_id": selected.id},
-    )
-    await rt.audit.stop()
+    if selected is None:  # pragma: no cover - 两个分支都赋值或已返回
+        print("操作失败：未找到定时任务。", file=sys.stderr)
+        return 1
+    audit_ok = True
+    try:
+        await rt.audit.start()
+        audit_ok = rt.audit.record_event(
+            event,
+            actor=f"cli:{getattr(args, 'by', 'cli')}",
+            detail=detail,
+            data={"task_id": selected.id},
+        )
+    finally:
+        await rt.audit.stop()
+    # 与 _set/_stop 一致：审批事件没有落盘时不能当成功退出。
+    if not audit_ok or rt.audit.degraded:
+        print(
+            f"[warn] 审计降级：{rt.audit.last_error or '审批事件未落盘'}",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 
@@ -560,6 +667,13 @@ async def _selftest(args: argparse.Namespace) -> int:
         }
     )
     rt = build_runtime(args.config, settings=settings)
+    try:
+        return await _selftest_body(rt)
+    finally:
+        await rt.stop()
+
+
+async def _selftest_body(rt: Runtime) -> int:
     await rt.start()
     checks: list[tuple[str, bool, str]] = []
 
@@ -679,8 +793,6 @@ async def _selftest(args: argparse.Namespace) -> int:
         rt.audit.last_error or "ok",
     )
 
-    await rt.stop()
-
     print("\nswitchboard selftest\n" + "-" * 48)
     for name, ok, detail in checks:
         mark = "[ok]  " if ok else "[FAIL]"
@@ -700,9 +812,10 @@ async def _selftest(args: argparse.Namespace) -> int:
 
 
 async def _chat(args: argparse.Namespace) -> int:
-    rt = await _prepare(args)
+    rt = _build_runtime_for(args)
     session: AgentSession | None = None
     try:
+        await _start_runtime(rt)
         llm_config = load_llm_config(args.config)
 
         llm: LLMClient = build_llm(llm_config, provider=args.provider, model=args.model)
@@ -842,9 +955,37 @@ def _parse_value(raw: str, spec: PointSpec) -> PointValue:
         value = int(text) if text.lstrip("-").isdigit() else float(text)
     except ValueError:
         raise ProfileError(f"无法把 {raw!r} 解析为数值") from None
-    if isinstance(value, float) and not math.isfinite(value):
+    try:
+        numeric = float(value)
+    except OverflowError:
+        raise ProfileError(
+            f"无法把 {raw!r} 解析为可表示的有限数值（超出范围）"
+        ) from None
+    if not math.isfinite(numeric):
         raise ProfileError(f"无法把 {raw!r} 解析为有限数值（NaN/Inf 不能写入设备）")
+    # 按档案 dtype 归一化数值类型：整型点一律 int，float32 点一律 float，
+    # 保证 "26" 与 "26.0" 编码相同、确认 token 指纹也相同。
+    if spec.dtype is DataType.FLOAT32:
+        return numeric
+    if (
+        spec.dtype is not DataType.BOOL
+        and isinstance(value, float)
+        and value.is_integer()
+    ):
+        return int(value)
     return value
+
+
+def _local_time(moment: datetime | None, tz_name: str) -> str:
+    """按任务时区展示存储里的 UTC 时间（带偏移的 ISO 8601）。"""
+    if moment is None:
+        return "无"
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    try:
+        return moment.astimezone(ZoneInfo(tz_name)).isoformat()
+    except (ValueError, ZoneInfoNotFoundError):
+        return moment.isoformat()
 
 
 def _default_audit_path(config_dir: str) -> Path:

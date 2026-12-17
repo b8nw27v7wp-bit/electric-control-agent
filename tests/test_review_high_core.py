@@ -351,7 +351,16 @@ async def test_emergency_stop_isolates_bad_point(
 
     points = {receipt.point for receipt in receipts}
     assert "r2" in points and "dim" in points, "坏点不能阻止其余点位急停"
-    assert all(receipt.status is ReceiptStatus.APPLIED for receipt in receipts)
+    assert {receipt.point for receipt in receipts} == {"r1", "r2", "dim"}
+    bad = next(receipt for receipt in receipts if receipt.point == "r1")
+    assert bad.status is not ReceiptStatus.APPLIED, "无法构造安全值的点必须留下非 ok 回执"
+    assert bad.emergency is True
+    assert all(
+        receipt.status is ReceiptStatus.APPLIED
+        for receipt in receipts
+        if receipt.point != "r1"
+    )
+    assert any(record.emergency and record.point == "r1" for record in gateway.audit)
     assert (await gateway.read("board", "r2")).value is False
 
 

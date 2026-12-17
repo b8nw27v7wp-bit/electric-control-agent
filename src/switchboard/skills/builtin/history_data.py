@@ -7,14 +7,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from switchboard.history import HistoryCatalog, HistoryError
 from switchboard.models import RiskLevel, SkillResult
 from switchboard.skills.base import Skill, SkillContext
+from switchboard.skills.builtin._helpers import StrictInteger, StrictNumber
 
 #: 汇总里单条消息最多展示的字符数；完整内容在 `data` 里。
 _MESSAGE_PREVIEW = 240
@@ -31,6 +33,17 @@ def _since_ms(hours: float) -> int | None:
     return int((datetime.now(UTC) - timedelta(hours=hours)).timestamp() * 1000)
 
 
+def _cutoff(hours: float) -> datetime | None:
+    """时间窗起点（UTC aware）；`hours <= 0` 表示不设下限。"""
+    if hours <= 0:
+        return None
+    return datetime.now(UTC) - timedelta(hours=hours)
+
+
+def _aware(moment: datetime) -> datetime:
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
 class QueryHistoryArgs(BaseModel):
     kind: Literal["sessions", "session", "energy", "energy_series"] = Field(
         description=(
@@ -41,13 +54,16 @@ class QueryHistoryArgs(BaseModel):
     session_id: str = Field(
         default="", description="kind=session 时必填；其余留空字符串"
     )
-    hours: float = Field(
+    hours: StrictNumber = Field(
         default=0.0,
         ge=0,
         le=8760,
-        description="只看最近多少小时；0 表示全部（energy_series 默认最近 24h）",
+        description=(
+            "只看最近多少小时；0 表示全部（energy_series 默认最近 24h）。"
+            "sessions 按会话最近更新时间过滤，session 按消息时间过滤"
+        ),
     )
-    limit: int = Field(default=20, ge=1, le=200, description="返回条数上限")
+    limit: StrictInteger = Field(default=20, ge=1, le=200, description="返回条数上限")
 
 
 class QueryHistorySkill(Skill[QueryHistoryArgs]):
@@ -66,26 +82,44 @@ class QueryHistorySkill(Skill[QueryHistoryArgs]):
         if store is None:
             return SkillResult.failure("使用历史未启用（runtime.yaml 的 history.enabled=false）。")
 
+        # HistoryCatalog 的 SQLite 调用是阻塞 IO：放到线程里执行，
+        # 不能卡住同进程的事件循环（Web / SSE / 急停入口共用它）。
         if args.kind == "sessions":
-            return self._sessions(store, args)
+            return await asyncio.to_thread(self._sessions, store, args)
         if args.kind == "session":
-            return self._session(store, args)
+            return await asyncio.to_thread(self._session, store, args)
         if args.kind == "energy":
-            return self._energy(store, args)
-        return self._energy_series(store, args)
+            return await asyncio.to_thread(self._energy, store, args)
+        return await asyncio.to_thread(self._energy_series, store, args)
 
     def _sessions(self, store: HistoryCatalog, args: QueryHistoryArgs) -> SkillResult:
+        cutoff = _cutoff(args.hours)
         items = store.list_sessions(args.limit)
+        if cutoff is not None:
+            items = [item for item in items if _aware(item.updated_at) >= cutoff]
         if not items:
+            if cutoff is not None:
+                return SkillResult.success(
+                    f"最近 {args.hours:g} 小时内没有会话。",
+                    data={"sessions": [], "hours": args.hours},
+                )
             return SkillResult.success("还没有保存过对话。", data={"sessions": []})
+        prefix = (
+            f"最近 {args.hours:g} 小时内的会话："
+            if cutoff is not None
+            else "最近会话："
+        )
         lines = [
             f"- {item.session_id}  {item.updated_at.isoformat()}  "
             f"{item.message_count} 条  {item.title or '未命名'}"
             for item in items
         ]
         return SkillResult.success(
-            "最近会话：\n" + "\n".join(lines),
-            data={"sessions": [item.model_dump(mode="json") for item in items]},
+            prefix + "\n" + "\n".join(lines),
+            data={
+                "sessions": [item.model_dump(mode="json") for item in items],
+                "hours": args.hours,
+            },
         )
 
     def _session(self, store: HistoryCatalog, args: QueryHistoryArgs) -> SkillResult:
@@ -94,23 +128,33 @@ class QueryHistorySkill(Skill[QueryHistoryArgs]):
         record = store.load_session(args.session_id.strip())
         if record is None:
             return SkillResult.failure(f"没有找到会话 {args.session_id!r}。")
+        cutoff = _cutoff(args.hours)
+        messages = record.messages
+        if cutoff is not None:
+            messages = [entry for entry in messages if _aware(entry.ts) >= cutoff]
+        window = (
+            f"，最近 {args.hours:g} 小时内 {len(messages)} 条"
+            if cutoff is not None
+            else f"，{len(record.messages)} 条"
+        )
         lines = []
-        for entry in record.messages[-args.limit :]:
+        for entry in messages[-args.limit :]:
             text = entry.text.replace("\n", " ")
             if len(text) > _MESSAGE_PREVIEW:
                 text = text[:_MESSAGE_PREVIEW] + "…"
             lines.append(f"[{entry.ts.isoformat()}] {entry.role}: {text}")
+        body = "\n".join(lines) if lines else "（该时间窗内没有消息）"
         return SkillResult.success(
-            f"会话 {record.session_id}（{record.title or '未命名'}，"
-            f"{len(record.messages)} 条，provider={record.provider or '-'}）：\n"
-            + "\n".join(lines),
+            f"会话 {record.session_id}（{record.title or '未命名'}"
+            f"{window}，provider={record.provider or '-'}）：\n" + body,
             data={
                 "session_id": record.session_id,
                 "title": record.title,
                 "provider": record.provider,
                 "model": record.model,
+                "hours": args.hours,
                 "messages": [
-                    entry.model_dump(mode="json") for entry in record.messages[-args.limit :]
+                    entry.model_dump(mode="json") for entry in messages[-args.limit :]
                 ],
             },
         )
@@ -181,7 +225,7 @@ class UpdateHistoryArgs(BaseModel):
     title: str = Field(
         default="", max_length=80, description="action=rename_session 时的新标题"
     )
-    confirm: bool = Field(
+    confirm: StrictBool = Field(
         default=False,
         description="action=delete_session 必须由用户明确同意后设为 true",
     )
@@ -209,7 +253,9 @@ class UpdateHistorySkill(Skill[UpdateHistoryArgs]):
             if not args.title.strip():
                 return SkillResult.failure("rename_session 需要提供非空 title。")
             try:
-                updated = store.rename_session(session_id, args.title, actor=ctx.actor)
+                updated = await asyncio.to_thread(
+                    store.rename_session, session_id, args.title, actor=ctx.actor
+                )
             except HistoryError as exc:
                 return SkillResult.failure(str(exc))
             if updated is None:
@@ -230,7 +276,9 @@ class UpdateHistorySkill(Skill[UpdateHistoryArgs]):
                 "请先向用户确认，得到明确同意后再用 confirm=true 重试；不要自行确认。"
             )
         try:
-            deleted = store.delete_session(session_id, actor=ctx.actor)
+            deleted = await asyncio.to_thread(
+                store.delete_session, session_id, actor=ctx.actor
+            )
         except HistoryError as exc:
             return SkillResult.failure(str(exc))
         if not deleted:

@@ -92,7 +92,9 @@ class DeviceRegistry:
             try:
                 await device.connect()
                 return device.id, None
-            except TransportError as exc:
+            except (TransportError, ProfileError) as exc:
+                # RTU 重连时串口帧格式冲突抛 ProfileError；它同样只应
+                # 让这一台设备失败，不能中止整批连接。
                 return device.id, str(exc)
 
         results = await asyncio.gather(*(_connect(d) for d in self.all()))

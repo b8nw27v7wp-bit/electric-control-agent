@@ -447,7 +447,7 @@ async def test_busy_session_is_retired_after_turn(
         monkeypatch.setattr("switchboard.server.build_llm", lambda *a, **k: BlockingLLM())
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://testserver"
+            transport=transport, base_url="http://127.0.0.1"
         ) as client:
             chat_task = asyncio.create_task(
                 client.post("/api/chat", json={"message": "你好"})
@@ -576,7 +576,7 @@ async def test_schedule_endpoints_use_worker_thread(
         monkeypatch.setattr(store, "list_runs", fake_list_runs)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://testserver"
+            transport=transport, base_url="http://127.0.0.1"
         ) as client:
             response = await client.get("/api/schedules")
             assert response.status_code == 200
@@ -613,7 +613,7 @@ async def test_chat_reset_happens_inside_session_lock(
         monkeypatch.setattr("switchboard.server.build_llm", lambda *a, **k: ControlledLLM())
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://testserver"
+            transport=transport, base_url="http://127.0.0.1"
         ) as client:
             first = await client.post("/api/chat", json={"message": "hello"})
             assert first.status_code == 200

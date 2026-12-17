@@ -21,7 +21,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-_SQLITE_TIMEOUT_S = 5.0
+#: 急停关键路径：连接/忙等超时收紧（同步调用在事件循环或急停下发之前），
+#: 数据库被占用时宁可快速失败交给本地闩锁兜底，也不能拖住硬件断开。
+_SQLITE_TIMEOUT_S = 0.5
+_SQLITE_BUSY_TIMEOUT_MS = 500
 
 
 @dataclass(frozen=True)
@@ -98,13 +101,17 @@ class SqliteEstopState:
         conn = sqlite3.connect(
             self._path, timeout=_SQLITE_TIMEOUT_S, isolation_level=None
         )
-        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute(f"PRAGMA busy_timeout = {_SQLITE_BUSY_TIMEOUT_MS}")
         return conn
 
     def _init_schema(self) -> None:
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type = 'table' AND name = 'shared_estop_state'"
+            ).fetchone()
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS shared_estop_state ("
                 "id INTEGER PRIMARY KEY CHECK (id = 1), "
@@ -112,6 +119,17 @@ class SqliteEstopState:
                 "generation INTEGER NOT NULL DEFAULT 0, "
                 "estop_at REAL)"
             )
+            if existing is not None and (
+                conn.execute(
+                    "SELECT 1 FROM shared_estop_state WHERE id = 1"
+                ).fetchone()
+                is None
+            ):
+                # 已存在的状态库丢了唯一状态行：不能重新插入一条"未急停、
+                # 代次 0"的安全状态把事故掩盖过去（fail-closed）。
+                raise sqlite3.DatabaseError(
+                    "shared_estop_state 状态行缺失，急停状态不可信"
+                )
             conn.execute(
                 "INSERT OR IGNORE INTO shared_estop_state (id) VALUES (1)"
             )
@@ -179,7 +197,9 @@ class SqliteEstopState:
 
 def _row_to_snapshot(row: tuple[Any, ...] | None) -> EstopSnapshot:
     if row is None:
-        return EstopSnapshot()
+        # 状态行缺失（被清理/文件损坏/换成了空库）绝不能按「未急停」放行：
+        # 抛错让网关的 fail-closed 包装把状态当作已闩锁处理。
+        raise sqlite3.DatabaseError("shared_estop_state 状态行缺失，急停状态不可信")
     halted = bool(row[0])
     generation = int(row[1]) if row[1] is not None else 0
     raw_at = row[2]

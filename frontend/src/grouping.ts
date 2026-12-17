@@ -70,6 +70,8 @@ export interface DeviceGroup {
   analogRoles: string[]
   running: number
   faults: number
+  /** 运行/故障点位中存在非 good 质量（stale/error/unknown）的台数。 */
+  stale: number
   /** 属于该组的全部点名（供热力图聚合取值）。 */
   points: string[]
 }
@@ -78,6 +80,8 @@ export interface DeviceSummary {
   units: number
   running: number
   faults: number
+  /** 汇总范围内读数质量异常的台数（按台去重，跨组累加）。 */
+  stale: number
 }
 
 const ROLE_ORDER = ['enable', 'run', 'fault']
@@ -140,6 +144,12 @@ export function groupPoints(
     const analogRoles = roles.filter((role) => !ROLE_ORDER.includes(role))
     const running = units.filter((unit) => unit.roles.run?.value === true).length
     const faults = units.filter((unit) => unit.roles.fault?.value === true).length
+    const stale = units.filter((unit) =>
+      (['run', 'fault'] as const).some((role) => {
+        const member = unit.roles[role]
+        return member !== undefined && member.quality !== 'good'
+      }),
+    ).length
     result.push({
       key,
       label: groups[key] ?? key,
@@ -151,6 +161,7 @@ export function groupPoints(
       analogRoles,
       running,
       faults,
+      stale,
       points: pointNames.get(key) ?? [],
     })
   }
@@ -182,5 +193,6 @@ export function summarizeGroups(groups: DeviceGroup[]): DeviceSummary {
     units: equipment.reduce((sum, group) => sum + group.unitCount, 0),
     running: equipment.reduce((sum, group) => sum + group.running, 0),
     faults: equipment.reduce((sum, group) => sum + group.faults, 0),
+    stale: equipment.reduce((sum, group) => sum + group.stale, 0),
   }
 }

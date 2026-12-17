@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from datetime import UTC, datetime, timedelta
 from enum import IntEnum, StrEnum
@@ -190,21 +191,55 @@ class DeviceCommand(BaseModel):
     reason: str = Field(default="", description="人类可读的操作理由，进审计日志")
     requested_at: datetime = Field(default_factory=utcnow)
 
+    @field_validator("value", mode="before")
+    @classmethod
+    def _reject_string_coercion(cls, value: Any) -> Any:
+        """拒绝字符串/字节被宽松联合静默转成 bool/int/float。
+
+        `"on"`/`"50"` 这类值从配置或界面漏进来时，必须在构造期报错，
+        不能悄悄变成 `True`/`50` 写到硬件上。
+        """
+        if isinstance(value, (str, bytes, bytearray)):
+            raise ValueError(f"value 必须是 bool/int/float，不接受字符串 {value!r}")
+        return value
+
     @field_validator("value")
     @classmethod
     def _finite_value(cls, value: PointValue) -> PointValue:
-        """NaN/Inf 不是可下发的工程值。
+        """NaN/Inf 与无法表示为有限浮点的大整数都不是可下发的工程值。
 
         让它进入编码层会在整数点变成 `ValueError`、在 float32 点被原样写进
         寄存器（`0x7FC00000`），两种结果都不可接受。在构造期拒绝。
         """
-        if isinstance(value, float) and not math.isfinite(value):
-            raise ValueError(f"value 必须是有限数值，收到 {value!r}")
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise ValueError(f"value 必须是有限数值，收到 {value!r}")
+            return value
+        if isinstance(value, int):
+            try:
+                numeric = float(value)
+            except OverflowError:
+                raise ValueError(
+                    f"value 超出可表示范围，收到 {value!r}"
+                ) from None
+            if not math.isfinite(numeric):
+                raise ValueError(f"value 超出可表示范围，收到 {value!r}")
+            return value
         return value
 
     def fingerprint(self) -> str:
-        """确认 token 的绑定内容。设备、点、值任一变化则 token 失效。"""
-        return f"{self.device_id}|{self.point}|{self.value!r}"
+        """确认 token 的绑定内容。设备、点、值任一变化则 token 失效。
+
+        用 JSON 数组做长度无关的无歧义编码：设备/点名里即使含 `|` 也不会
+        与另一组不同名字拼出相同的指纹。
+        """
+        return json.dumps(
+            [self.device_id, self.point, self.value],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
 
 
 class WriteGrant(BaseModel):

@@ -47,6 +47,7 @@ from switchboard.config import Runtime, build_runtime
 from switchboard.devices.profile import PointSpec
 from switchboard.errors import ProfileError, SwitchboardError
 from switchboard.models import (
+    CommandReceipt,
     DeviceCommand,
     PointReading,
     PointValue,
@@ -207,19 +208,34 @@ async def _run_checks(runtime: Runtime, args: argparse.Namespace) -> int:
         )
 
     # --- 写入（可选）：一律走 gateway，写后回读 ------------------------- #
+    # `--device` 是整份验收的范围：写入目标也必须落在范围内，否则它的连接、
+    # 全点读与期望值核对都不会进入前置检查，等于绕过「检查不过就不写」。
+    parsed_writes: list[tuple[str, str, PointValue]] = []
+    for assignment in args.write:
+        device_id, point, value_text = _parse_assignment(assignment, "--write")
+        spec = runtime.registry.get(device_id).spec(point)
+        parsed_writes.append((device_id, point, _parse_scalar(value_text, spec)))
+    out_of_scope = sorted(
+        {device_id for device_id, _point, _value in parsed_writes}
+        - set(device_ids)
+    )
+    if out_of_scope:
+        check(
+            "写入范围",
+            False,
+            f"--write 目标设备 {', '.join(out_of_scope)} 不在 --device 范围"
+            f"（{', '.join(device_ids)}）内，已跳过全部 --write",
+        )
     # 前置检查（连接/读点/原始字/工程值）任一失败即停止写入：现场验收不能
     # 在读数不可信时继续对设备动手。急停仍可按显式参数执行。
-    if args.write and any(not item["ok"] for item in checks):
+    if parsed_writes and any(not item["ok"] for item in checks):
         check(
             "写入前置检查",
             False,
             "连接/读点/期望值核对存在失败，已跳过全部 --write",
         )
     else:
-        for assignment in args.write:
-            device_id, point, value_text = _parse_assignment(assignment, "--write")
-            spec = runtime.registry.get(device_id).spec(point)
-            value = _parse_scalar(value_text, spec)
+        for device_id, point, value in parsed_writes:
             command = DeviceCommand(
                 device_id=device_id,
                 point=point,
@@ -233,7 +249,7 @@ async def _run_checks(runtime: Runtime, args: argparse.Namespace) -> int:
                 receipt = await runtime.gateway.write(
                     command, risk=RiskLevel[args.risk.upper()]
                 )
-            writes.append(receipt.model_dump(mode="json"))
+            writes.append(_receipt_payload(receipt))
             detail = (
                 f"status={receipt.status.value} verified={receipt.verified} "
                 f"detail={receipt.detail or '-'} warning={receipt.warning or '-'}"
@@ -254,7 +270,7 @@ async def _run_checks(runtime: Runtime, args: argparse.Namespace) -> int:
             devices=device_ids if args.device else None,
             actor="hardware_check-estop",
         )
-        estop = [receipt.model_dump(mode="json") for receipt in receipts]
+        estop = [_receipt_payload(receipt) for receipt in receipts]
         check(
             "急停",
             bool(receipts) and all(receipt.ok for receipt in receipts),
@@ -286,8 +302,20 @@ async def _run_checks(runtime: Runtime, args: argparse.Namespace) -> int:
     return 0 if not failures else 1
 
 
+def _receipt_payload(receipt: CommandReceipt) -> dict[str, Any]:
+    """回执转可输出字典；只有待确认回执保留 `confirm_token`，其余一律剥离。"""
+    payload = receipt.model_dump(mode="json")
+    if receipt.status is not ReceiptStatus.CONFIRM_PENDING:
+        payload.pop("confirm_token", None)
+    return payload
+
+
 def _print_text(report: dict[str, Any], warnings: list[dict[str, Any]]) -> None:
-    """人类可读报告。警告来自回执的 warning 字段，不计入失败。"""
+    """人类可读报告。
+
+    警告来自回执的 warning 字段，仅用于说明原因，不改变验收结论：现场验收
+    要求写后回读一致，`verify_mismatch + warning` 仍按写入检查项判失败。
+    """
     print("\nswitchboard hardware_check\n" + "=" * 60)
     print(f"配置：{report['config']}  设备：{', '.join(report['devices'])}")
     print(f"时间：{report['started_at']} → {report['finished_at']}")
@@ -318,7 +346,7 @@ def _print_text(report: dict[str, Any], warnings: list[dict[str, Any]]) -> None:
         mark = "PASS" if item["ok"] else "FAIL"
         print(f"  [{mark}] {item['name']}  {item['detail']}")
     if warnings:
-        print(f"\n告警 {len(warnings)} 条（不判失败）：")
+        print(f"\n告警 {len(warnings)} 条（仅说明原因，写入验收仍判失败）：")
         for receipt in warnings:
             print(
                 f"  - {receipt['device_id']}.{receipt['point']}: {receipt['warning']}"
@@ -334,7 +362,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--config", default="config", help="配置目录（默认 ./config）")
     parser.add_argument(
-        "--device", action="append", default=None, help="只检查这台设备（可重复）"
+        "--device",
+        action="append",
+        default=None,
+        help="只检查这台设备（可重复）；同时限制 --write 与 --estop 的范围",
     )
     parser.add_argument(
         "--expect",

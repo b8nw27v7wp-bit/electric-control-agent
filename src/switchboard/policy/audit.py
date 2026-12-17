@@ -106,11 +106,19 @@ class AuditRecord(BaseModel):
         payload = _finite_json(self.model_dump(mode="json"))
         # allow_nan=False：任何漏网的非有限值都必须在这里失败，
         # 绝不能写出带 NaN/Infinity 字面量的非法 JSON。
-        return json.dumps(
+        text = json.dumps(
             payload,
             ensure_ascii=False,
             separators=(",", ":"),
             allow_nan=False,
+        )
+        # U+2028/U+2029/U+0085 在 JSON 字符串里合法，但会被很多按
+        # "行" 处理的工具（包括 Python 的 splitlines）当成换行符，把一条
+        # 记录劈成两段。转成等价的 \uXXXX 转义，物理行始终只有一个。
+        return (
+            text.replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+            .replace("\u0085", "\\u0085")
         )
 
     @classmethod
@@ -135,7 +143,10 @@ def read_jsonl(path: str | Path) -> tuple[list[AuditRecord], list[str]]:
     # 一条记录都看不到。
     data = Path(path).read_bytes()
     text = data.decode("utf-8-sig", errors="replace")
-    for lineno, line in enumerate(text.splitlines(), start=1):
+    # 只按写盘时使用的 `\n` 分行：`splitlines()` 还会在 U+2028/U+2029/
+    # U+0085 等 Unicode 行分隔符处切开，旧文件里这些字符在 JSON 字符串
+    # 里是合法的，按 splitlines 会把一条记录拆成两条坏行并丢掉。
+    for lineno, line in enumerate(text.split("\n"), start=1):
         stripped = line.strip()
         if not stripped:
             continue
@@ -282,6 +293,9 @@ class JsonlSink:
         self._delay = self._retry_delay_s
         self._queue: asyncio.Queue[AuditRecord | None] = asyncio.Queue(maxsize=_QUEUE_MAX)
         self._stopping = asyncio.Event()
+        #: stop() 开始后不再接受新记录：此时 writer 正在排空/退出，
+        #: 再入队只会留下永远不会落盘的"已接受"记录。
+        self._stopped = False
         self._task: asyncio.Task[None] | None = None
         self._handle: Any | None = None
         #: 当前正在写的文件。正常是活动文件；Windows 上轮转 rename 失败后
@@ -326,6 +340,7 @@ class JsonlSink:
         if self._task is not None and not self._task.done():
             return
         self._stopping.clear()
+        self._stopped = False
         try:
             await asyncio.to_thread(self._open)
         except OSError as exc:
@@ -334,7 +349,10 @@ class JsonlSink:
         self._task = asyncio.create_task(self._run(), name="switchboard-audit-writer")
 
     async def stop(self) -> None:
+        # 同步置位：在 `_drain` 的第一次 await 之前就不再接受新记录，
+        # 避免与 stop() 并发的 write() 被报告为已接受却永远不落盘。
         self._stopping.set()
+        self._stopped = True
         await self._drain()
         await asyncio.to_thread(self._close)
 
@@ -396,7 +414,12 @@ class JsonlSink:
 
         降级时仍然入队（受队列上限约束），让 writer 在磁盘恢复后补写；
         返回值表示**当前是否健康**——False 会让回执标 `audit_ok=False`。
+        `stop()` 开始后不再接受记录（返回 False 并标降级），不会留下
+        "已接受但永远不会写盘"的记录。
         """
+        if self._stopped:
+            self._mark_degraded("审计 sink 已停止，记录被拒绝")
+            return False
         if self._task is not None and self._task.done():
             # writer 意外退出时不能再假装健康：队列只会涨不会落。
             self._mark_degraded("审计 writer 已停止，记录只进队列不落盘")
@@ -541,7 +564,6 @@ class JsonlSink:
             self._open(rotated)
             self._prune(protect=rotated)
             return
-        self._prune(protect=rotated)
         if active == self.path:
             # 活动文件已被搬走，回到原路径继续写。
             self._open(self.path)
@@ -549,16 +571,24 @@ class JsonlSink:
             # 已经在分片模式：继续开新分片，不要回到可能仍被占用的活动文件
             # （它已经超过阈值，回去会立刻再次触发轮转）。
             self._open(self._new_shard())
+        # 先打开下一个活动文件再清理：保留预算必须把新活动分片也算进去，
+        # 否则分片模式下稳定保留 keep+1 个分片。
+        self._prune(protect=rotated)
 
     def _prune(self, *, protect: Path | None = None) -> None:
         pattern = f"{self.path.stem}-*{self.path.suffix}"
-        files = sorted(self.path.parent.glob(pattern), key=_mtime)
-        # 正在写的分片永远不删：删掉打开中的文件在 POSIX 上会静默丢记录。
-        # 数量上限按全部分片（含 protect）计算，但只从可删除分片里淘汰；
-        # 刚轮转出的分片即使 mtime 早于其它分片也不会被误删。
-        files = [item for item in files if item != self._active]
+        # 文件名里的时间戳+补零序号才是创建顺序（与 audit_files 一致）；
+        # mtime 在粗粒度时钟（Windows ~16ms）下会打平，只作并列时的次序。
+        files = sorted(
+            self.path.parent.glob(pattern),
+            key=lambda item: (item.name, _mtime(item)),
+        )
+        # 保留预算按全部分片（含正在写的分片与 protect）计算，总数不超过
+        # keep；但这两类永远不删（删打开中的文件在 POSIX 上会静默丢记录）。
         excess = max(len(files) - self._keep, 0)
-        removable = [item for item in files if item != protect]
+        removable = [
+            item for item in files if item != self._active and item != protect
+        ]
         for old in removable[:excess]:
             with suppress(OSError):
                 os.remove(old)

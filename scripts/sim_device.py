@@ -50,6 +50,8 @@ from switchboard.models import PointKind, PointValue
 ROOT = Path(__file__).resolve().parent.parent
 #: 复制配置时绝不带走的本地/敏感文件。
 _IGNORED_PATTERNS = ("*.local.yaml", "*.local.yml", ".env", ".env.*")
+#: `emit_config` 生成目录的归属标记；`--force` 只覆盖带该标记的目录。
+MARKER_FILENAME = ".sim-generated"
 
 #: pymodbus 是可选依赖；导入失败时给可执行提示，而不是 traceback。
 ServerModbusTcpServer: Any
@@ -230,6 +232,9 @@ def _copy_ignore(directory: str, names: list[str]) -> set[str]:
     ignored: set[str] = set()
     base = Path(directory)
     for name in names:
+        if name == MARKER_FILENAME:
+            ignored.add(name)
+            continue
         if any(fnmatch.fnmatch(name, pattern) for pattern in _IGNORED_PATTERNS):
             ignored.add(name)
             continue
@@ -268,14 +273,18 @@ def _check_emit_target(source: Path, target: Path, *, force: bool) -> None:
     if not force:
         raise SystemExit(f"{target} 已存在；加 --force 覆盖")
     # 只允许覆盖空目录或此前由 sim_device 生成的配置目录，防止误删无关文件。
+    # `devices/ + runtime.yaml` 是所有配置备份/副本都有的结构，不能作为归属
+    # 依据；必须存在 emit_config 写入的 `.sim-generated` 标记。
     is_empty = not any(target.iterdir())
-    looks_emitted = (target / DEVICES_DIRNAME).is_dir() and (
-        target / "runtime.yaml"
-    ).is_file()
+    looks_emitted = (
+        (target / MARKER_FILENAME).is_file()
+        and (target / DEVICES_DIRNAME).is_dir()
+        and (target / "runtime.yaml").is_file()
+    )
     if not is_empty and not looks_emitted:
         raise SystemExit(
-            f"拒绝 --force 覆盖 {target}：它不是空目录，也不像 --emit-config "
-            "生成的配置目录（缺少 devices/ 与 runtime.yaml）"
+            f"拒绝 --force 覆盖 {target}：它不是空目录，也不是 --emit-config "
+            f"生成的配置目录（缺少 {MARKER_FILENAME} 标记）"
         )
 
 
@@ -290,8 +299,8 @@ def emit_config(
 ) -> None:
     """复制配置，把每台设备的 transport 改成本机 TCP 模拟器。
 
-    `force=True` 仅允许覆盖空目录或此前生成过的模拟器配置目录；
-    复制时跳过 `*.local.yaml`、`.env*` 与符号链接。
+    `force=True` 仅允许覆盖空目录或带 `.sim-generated` 标记的模拟器配置目录；
+    复制时跳过 `*.local.yaml`、`.env*` 与符号链接，写入后打上归属标记。
     """
     _check_emit_target(source, target, force=force)
     if target.exists():
@@ -328,6 +337,17 @@ def emit_config(
             yaml.safe_dump(runtime, allow_unicode=True, sort_keys=False),
             encoding="utf-8",
         )
+
+    # 归属标记：证明这个目录是 sim_device --emit-config 生成的，`--force`
+    # 才允许覆盖（现场配置备份目录没有这个标记，必须拒绝而不是 rmtree）。
+    (target / MARKER_FILENAME).write_text(
+        json.dumps(
+            {"generator": "sim_device", "version": 1, "source": str(source.resolve())},
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
 
 def _server_port(server: Any) -> int:

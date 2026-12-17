@@ -28,6 +28,15 @@ export interface ProviderFormState {
 
 const KIND_VALUES = new Set(['openai_compat', 'anthropic'])
 
+/** 服务端对敏感请求头的掩码占位值（GET/PUT 响应都不回显明文）。 */
+export const MASKED_HEADER_VALUE = '***'
+
+/** 基线里被服务端掩码的请求头键名：它们的 `***` 是占位符，不是真实值。 */
+export function maskedHeaderKeys(headers: Record<string, string> | undefined): string[] {
+  if (!headers) return []
+  return Object.keys(headers).filter((key) => headers[key] === MASKED_HEADER_VALUE)
+}
+
 function asKind(value: string): ProviderDraft['kind'] {
   return (KIND_VALUES.has(value) ? value : 'openai_compat') as ProviderDraft['kind']
 }
@@ -108,15 +117,42 @@ function positiveFloat(text: string, label: string): number {
 /**
  * 把表单转成提交体。
  *
- * 两条容易写错的规则：
+ * 三条容易写错的规则：
  * - `api_key` 只在用户填了新值时才发送；空串在后端等于「清除」，
  *   不填却被当成清除就等于每次保存都把密钥删了。
  * - `temperature` 空串要发 `null`（显式清空），不能省略。
+ * - 服务端返回的敏感请求头是 `***` 掩码占位，绝不能把占位符当真实值回传；
+ *   `maskedHeaders` 是 GET 得到的基线（含掩码），保持 `***` 的键会被省略，
+ *   改了非敏感头时也不会带上 `***`。
  */
+function rawHeaderKeys(text: string): Set<string> {
+  const trimmed = text.trim()
+  if (!trimmed) return new Set()
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return new Set()
+    }
+    return new Set(Object.keys(parsed))
+  } catch {
+    return new Set()
+  }
+}
+
 export function draftFromForm(
   form: ProviderFormState,
-  options: { clearKey?: boolean } = {},
+  options: { clearKey?: boolean; maskedHeaders?: Record<string, string> } = {},
 ): ProviderDraft {
+  const headers: Record<string, string | null> = parseHeaders(
+    form.extraHeaders,
+    maskedHeaderKeys(options.maskedHeaders),
+  )
+  // 基线里的键若已从文本框删除，显式发送 null：服务端按「缺省保留」合并，
+  // 不显式标记删除就永远删不掉。保留 `***` 占位或新值的键不在此列。
+  const present = rawHeaderKeys(form.extraHeaders)
+  for (const key of Object.keys(options.maskedHeaders ?? {})) {
+    if (!present.has(key)) headers[key] = null
+  }
   const draft: ProviderDraft = {
     kind: asKind(form.kind),
     model: form.model.trim(),
@@ -129,7 +165,7 @@ export function draftFromForm(
     max_tokens_field: form.maxTokensField,
     max_tokens: positiveInt(form.maxTokens, 'max_tokens'),
     timeout_s: positiveFloat(form.timeoutS, 'timeout_s'),
-    extra_headers: parseHeaders(form.extraHeaders),
+    extra_headers: headers,
   }
 
   if (form.temperature.trim() === '') {
@@ -149,8 +185,16 @@ export function draftFromForm(
   return draft
 }
 
-/** 附加请求头：空文本视为无；非对象或非字符串值直接报错，不静默丢弃。 */
-export function parseHeaders(text: string): Record<string, string> {
+/**
+ * 附加请求头：空文本视为无；非对象或非字符串值直接报错，不静默丢弃。
+ *
+ * `maskedKeys` 里的键若值仍是 `***`，是服务端掩码占位：省略不提交。
+ * 其它键出现字面量 `***` 一律拒绝——把掩码当请求头值写进配置会让鉴权失败。
+ */
+export function parseHeaders(
+  text: string,
+  maskedKeys: string[] = [],
+): Record<string, string> {
   const trimmed = text.trim()
   if (!trimmed) return {}
   let parsed: unknown
@@ -165,6 +209,10 @@ export function parseHeaders(text: string): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [key, value] of Object.entries(parsed)) {
     if (typeof value !== 'string') throw new Error(`请求头 ${key} 的值必须是字符串`)
+    if (value === MASKED_HEADER_VALUE) {
+      if (maskedKeys.includes(key)) continue
+      throw new Error(`请求头 ${key} 不能使用掩码值 ${MASKED_HEADER_VALUE}`)
+    }
     out[key] = value
   }
   return out
@@ -182,7 +230,7 @@ export function diffFromForm(
   form: ProviderFormState,
   options: { clearKey?: boolean } = {},
 ): ProviderDraft {
-  const full = draftFromForm(form, options)
+  const full = draftFromForm(form, { ...options, maskedHeaders: provider.extra_headers })
   const base = formFromProvider(provider)
   const out: ProviderDraft = {}
 

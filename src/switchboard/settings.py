@@ -23,7 +23,14 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from switchboard.errors import SettingsError
 from switchboard.secrets import secret_store
@@ -63,7 +70,7 @@ EDITABLE_PROVIDER_FIELDS = frozenset(
 class ProviderConfig(BaseModel):
     """一个模型提供方。`kind` 决定用哪个适配器。"""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
     kind: Literal["anthropic", "openai_compat"] = "openai_compat"
     model: str = ""
@@ -107,7 +114,7 @@ class ProviderConfig(BaseModel):
 class LLMConfig(BaseModel):
     """`config/llm.yaml` + `config/llm.local.yaml` 合并后的模型配置。"""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
     #: 空字符串只在「一个 provider 都没有」时合法；调用模型前必须配置。
     default: str = ""
@@ -153,7 +160,7 @@ class StateRefreshSettings(BaseModel):
     `pull` 保持旧行为，只在读写发生时更新。
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
     mode: Literal["pull", "poll"] = "poll"
     interval_s: float = Field(default=1.0, gt=0.05)
@@ -161,7 +168,7 @@ class StateRefreshSettings(BaseModel):
 
 
 class AuditSettings(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
     enabled: bool = True
     path: str = "audit/audit.jsonl"
@@ -177,7 +184,7 @@ class HistorySettings(BaseModel):
     目录的上一级（项目根）为基准。
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
     enabled: bool = False
     dir: str = Field(default="history", min_length=1)
@@ -197,7 +204,7 @@ class SchedulerSettings(BaseModel):
     保存的 Skill 参数执行，不调用 LLM。
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
     enabled: bool = False
     path: str = Field(default="schedules/schedules.db", min_length=1)
@@ -225,7 +232,7 @@ class ServerSettings(BaseModel):
     这是刻意的 fail-closed，避免“以为只在本机，其实暴露到局域网”。
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
     bind: str = "127.0.0.1"
     port: int = Field(default=8080, ge=1, le=65535)
@@ -236,21 +243,57 @@ class ServerSettings(BaseModel):
         return self.bind in {"127.0.0.1", "::1", "localhost"}
 
 
+class EstopStateSettings(BaseModel):
+    """跨进程共享急停状态（`estop_state.db`）。
+
+    默认启用且独立于 `scheduler.enabled`：即使调度器关闭，`switchboard stop`
+    与运行中的 `serve` 也必须共享同一个急停闩锁/代次。`path` 为空时沿用调度
+    库同目录的 `estop_state.db`（即 `scheduler.path` 所在目录）。
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    enabled: bool = True
+    path: str = ""
+
+
 class RuntimeSettings(BaseModel):
     """`config/runtime.yaml` 的模型。"""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
     state_refresh: StateRefreshSettings = Field(default_factory=StateRefreshSettings)
     audit: AuditSettings = Field(default_factory=AuditSettings)
     history: HistorySettings = Field(default_factory=HistorySettings)
     scheduler: SchedulerSettings = Field(default_factory=SchedulerSettings)
     server: ServerSettings = Field(default_factory=ServerSettings)
+    estop_state: EstopStateSettings = Field(default_factory=EstopStateSettings)
 
 
 # --------------------------------------------------------------------------- #
 # 装载
 # --------------------------------------------------------------------------- #
+
+
+def format_validation_error(exc: BaseException) -> str:
+    """把校验异常格式化成**不含原始输入**的可回显文本。
+
+    契约：pydantic 默认 `str(ValidationError)` 会打印 `input_value={...}`，
+    里面可能带回 `extra_headers` 密钥或 `api_keys` 明文。设置界面、HTTP 响应
+    与日志一律使用本函数，只保留字段位置与错误消息（不序列化 input/url/ctx）。
+    非 ValidationError 只返回异常类型名，避免把任意内部对象文本带出去。
+    """
+    if not isinstance(exc, ValidationError):
+        return type(exc).__name__
+    parts: list[str] = []
+    for error in exc.errors(
+        include_url=False, include_input=False, include_context=False
+    ):
+        loc = ".".join(str(item) for item in error.get("loc", ()))
+        msg = str(error.get("msg", "")).strip()
+        parts.append(f"{loc}: {msg}" if loc else msg)
+    text = "; ".join(parts) or "配置不合法"
+    return text[:1000]
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
@@ -355,9 +398,12 @@ def load_llm_config(config_dir: str | Path) -> LLMConfig:
     merged, api_keys = _merge_llm(base, local)
     try:
         return LLMConfig.model_validate({**merged, "api_keys": api_keys})
+    except ValidationError as exc:
+        where = LOCAL_LLM_FILENAME if local else LLM_FILENAME
+        raise SettingsError(f"{where} 非法: {format_validation_error(exc)}") from None
     except Exception as exc:
         where = LOCAL_LLM_FILENAME if local else LLM_FILENAME
-        raise SettingsError(f"{where} 非法: {exc}") from exc
+        raise SettingsError(f"{where} 非法: {format_validation_error(exc)}") from None
 
 
 def resolve_api_key(config: LLMConfig, name: str) -> str | None:
@@ -426,7 +472,9 @@ def _validate_local(config_dir: str | Path, local: dict[str, Any]) -> None:
     except SettingsError:
         raise
     except Exception as exc:
-        raise SettingsError(f"配置未通过校验，未写入: {exc}") from exc
+        raise SettingsError(
+            f"配置未通过校验，未写入: {format_validation_error(exc)}"
+        ) from None
 
 
 def _commit_local(config_dir: str | Path, local: dict[str, Any]) -> LLMConfig:
@@ -622,5 +670,9 @@ def load_runtime_settings(config_dir: str | Path) -> RuntimeSettings:
         return RuntimeSettings()
     try:
         return RuntimeSettings.model_validate(_read_yaml(path))
+    except SettingsError:
+        raise
     except Exception as exc:
-        raise SettingsError(f"{RUNTIME_FILENAME} 非法: {exc}") from exc
+        raise SettingsError(
+            f"{RUNTIME_FILENAME} 非法: {format_validation_error(exc)}"
+        ) from None

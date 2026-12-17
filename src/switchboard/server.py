@@ -18,6 +18,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -35,7 +36,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from switchboard.agent.factory import build_llm, build_one
 from switchboard.agent.session import AgentSession
@@ -96,6 +97,17 @@ MAX_CHAT_MESSAGE_CHARS = 16_000
 
 #: 会话 id 的字符上限：只作为进程内与历史库的键，超出正常长度的直接拒绝。
 MAX_SESSION_ID_CHARS = 128
+
+#: provider 名称的字符上限（路径参数，限制反射长度与存储键大小）。
+MAX_PROVIDER_NAME_CHARS = 128
+
+#: Anthropic SDK 未配置自定义端点时使用的默认地址。探测沿用已保存密钥时
+#: 用它作为「已保存目标」，防止改 kind 把 key 发到另一家厂商。
+_ANTHROPIC_DEFAULT_ORIGIN = "https://api.anthropic.com"
+
+#: pydantic 错误文本里的 `input_value=...` 会带出完整输入（含已存密钥 /
+#: extra_headers）；回给客户端前整段抹掉。
+_PYDANTIC_INPUT_RE = re.compile(r"input_value=.*?, input_type=", re.DOTALL)
 
 #: 所有响应统一附带的加固头。CSP 只允许同源脚本/样式/字体与 data: 图片
 #: （Vue 构建产物全部走 /static 外部资源，无内联脚本）。
@@ -216,6 +228,13 @@ class SessionState:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     #: 配置变更时该会话正在处理对话：不立即关闭客户端，等本轮结束后回收。
     retire_after_turn: bool = False
+    #: 已取到该会话但尚未完成收尾的请求数（含在信号量上排队的请求）。
+    #: 大于 0 时不允许淘汰或即时关闭，避免关闭仍被引用的客户端。
+    inflight: int = 0
+    #: 会话历史已被用户删除：本轮结束后的 record_chat 不得把记录写回。
+    deleted: bool = False
+    #: 会话被回收且最后一个在途请求收尾完成时置位，供同 session_id 的新请求等待。
+    retired: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
 
 
 #: 名称可能携带凭据的请求头；设置界面只返回掩码，绝不回显原值。
@@ -245,21 +264,98 @@ def _mask_headers(headers: dict[str, str]) -> dict[str, str]:
     }
 
 
+def _merge_extra_headers(
+    stored: dict[str, str], incoming: dict[str, str | None]
+) -> dict[str, str]:
+    """把请求头补丁合并到已生效请求头上（PUT 与探测共用）。
+
+    契约：
+    - `incoming` 里未出现的键保留已存值（界面回传的掩码头会被省略）；
+    - 值为 `None` 表示删除该键；
+    - 值为 `***` 视为掩码占位：保留已存值，绝不把占位符写进配置；
+    - 其余字符串覆盖为新区值。
+    返回新字典，不修改入参。
+    """
+    merged = dict(stored)
+    for key, value in incoming.items():
+        if value is None:
+            merged.pop(key, None)
+        elif value == _MASK:
+            # 掩码占位符不落盘：已存值保持；不存在的键直接忽略。
+            continue
+        else:
+            merged[key] = value
+    return merged
+
+
 def _same_origin(left: str | None, right: str | None) -> bool:
-    """比较两个 base_url 的 scheme/host/port 是否同源（缺省端口按协议补全）。"""
+    """比较两个 base_url 的 scheme/host/port 是否同源（缺省端口按协议补全）。
+
+    非法 URL / 端口（`http://x:abc`、`http://[::1` 等）一律返回 False，
+    不向上抛 ValueError。
+    """
     if not left or not right:
         return False
-    a = urlsplit(left)
-    b = urlsplit(right)
-    if not a.hostname or not b.hostname:
+    try:
+        a = urlsplit(left)
+        b = urlsplit(right)
+        if not a.hostname or not b.hostname:
+            return False
+        a_port = a.port or (443 if a.scheme == "https" else 80)
+        b_port = b.port or (443 if b.scheme == "https" else 80)
+        a_host = a.hostname.lower()
+        b_host = b.hostname.lower()
+    except ValueError:
         return False
-    a_port = a.port or (443 if a.scheme == "https" else 80)
-    b_port = b.port or (443 if b.scheme == "https" else 80)
     return (
         a.scheme.lower() == b.scheme.lower()
-        and a.hostname.lower() == b.hostname.lower()
+        and a_host == b_host
         and a_port == b_port
     )
+
+
+def _effective_destination(kind: str | None, base_url: str | None) -> str | None:
+    """provider 实际会发请求的目标地址：anthropic 忽略 base_url，走 SDK 默认端点。"""
+    if kind == "anthropic":
+        return _ANTHROPIC_DEFAULT_ORIGIN
+    if kind == "openai_compat":
+        return base_url
+    return None
+
+
+def _valid_http_url(value: str | None) -> bool:
+    """宽松校验 base_url：必须是带主机名的 http/https URL，端口合法。"""
+    if not value or not isinstance(value, str):
+        return False
+    try:
+        parts = urlsplit(value)
+        hostname = parts.hostname
+        _ = parts.port
+    except ValueError:
+        return False
+    return parts.scheme.lower() in {"http", "https"} and bool(hostname)
+
+
+def _validation_error_text(exc: BaseException) -> str | None:
+    """从异常链里提取 pydantic ValidationError 的 loc+msg（不含 input）。"""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ValidationError):
+            parts: list[str] = []
+            for item in current.errors(include_input=False, include_url=False)[:8]:
+                loc = ".".join(str(part) for part in item.get("loc", ()))
+                msg = str(item.get("msg", "invalid"))
+                parts.append(f"{loc}: {msg}" if loc else msg)
+            return "; ".join(parts) or "invalid"
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def _strip_validation_inputs(text: str) -> str:
+    """抹掉 pydantic 错误文本里的 input_value 片段（可能带明文密钥）。"""
+    return _PYDANTIC_INPUT_RE.sub("input_value=***, input_type=", text)
 
 
 # --------------------------------------------------------------------------- #
@@ -283,17 +379,23 @@ class ChatRequest(BaseModel):
 
 
 class ConfirmRequest(BaseModel):
-    token: str
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(max_length=512)
 
 
 class SeedRequest(BaseModel):
-    device: str
-    point: str
+    model_config = ConfigDict(extra="forbid")
+
+    device: str = Field(max_length=128)
+    point: str = Field(max_length=128)
     value: PointValue
 
 
 class FaultRequest(BaseModel):
-    device: str
+    model_config = ConfigDict(extra="forbid")
+
+    device: str = Field(max_length=128)
     mode: Literal["offline", "fail_next_write", "exception_code"]
     enabled: bool = True
     code: int = Field(default=2, ge=1, le=255)
@@ -310,9 +412,9 @@ class ProviderEditRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: Literal["anthropic", "openai_compat"] | None = None
-    model: str | None = None
-    base_url: str | None = None
-    api_key_env: str | None = None
+    model: str | None = Field(default=None, max_length=128)
+    base_url: str | None = Field(default=None, max_length=2048)
+    api_key_env: str | None = Field(default=None, max_length=128)
     supports_tools: bool | None = None
     supports_tool_choice: bool | None = None
     strict_tools: bool | None = None
@@ -321,10 +423,29 @@ class ProviderEditRequest(BaseModel):
     max_tokens: int | None = Field(default=None, gt=0, le=200_000)
     temperature: float | None = Field(default=None, ge=0, le=2)
     timeout_s: float | None = Field(default=None, gt=0, le=600)
-    effort: str | None = None
-    extra_headers: dict[str, str] | None = None
-    api_key: str | None = None
+    effort: str | None = Field(default=None, max_length=64)
+    extra_headers: dict[str, str | None] | None = None
+    api_key: str | None = Field(default=None, max_length=1024)
     clear_api_key: bool = False
+
+    @field_validator("extra_headers")
+    @classmethod
+    def _bound_extra_headers(
+        cls, value: dict[str, str | None] | None
+    ) -> dict[str, str | None] | None:
+        if value is None:
+            return value
+        if len(value) > 64:
+            raise ValueError("extra_headers 最多 64 项")
+        for key, item in value.items():
+            if len(key) > 128:
+                raise ValueError("extra_headers 名称过长（最多 128 字符）")
+            if item is None:
+                # `null` 是删除已存请求头的显式标记，由 `_merge_extra_headers` 处理。
+                continue
+            if len(item) > 8192:
+                raise ValueError("extra_headers 值过长（最多 8192 字符）")
+        return value
 
     def patch_fields(self) -> dict[str, Any]:
         """去掉密钥字段后的可写字段（交给 `save_provider`）。
@@ -340,11 +461,15 @@ class ProviderEditRequest(BaseModel):
 class ProbeRequest(BaseModel):
     """连通性探测。`draft` 允许「先测再存」，不落盘。"""
 
+    model_config = ConfigDict(extra="forbid")
+
     draft: ProviderEditRequest | None = None
 
 
 class DefaultProviderRequest(BaseModel):
-    name: str = Field(min_length=1)
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=MAX_PROVIDER_NAME_CHARS)
 
 
 class RenameSessionRequest(BaseModel):
@@ -357,6 +482,8 @@ class RenameSessionRequest(BaseModel):
 
 class ScheduleApproveRequest(BaseModel):
     """人工批准定时任务。调用者身份只用于审计；权限由 HTTP 鉴权中间件负责。"""
+
+    model_config = ConfigDict(extra="forbid")
 
     approved_by: str = Field(default="web", min_length=1, max_length=80)
 
@@ -544,67 +671,103 @@ def create_app(
                 logger.warning("用电采样失败：%s", exc)
             await asyncio.sleep(store.telemetry.interval_s)
 
+    def _safe_broadcaster_close() -> None:
+        try:
+            broadcaster.close()
+        except Exception as exc:  # noqa: BLE001 - 清理失败不能掩盖其余清理
+            logger.warning("关闭影子状态广播器失败：%s", exc)
+
+    async def _safe_runtime_stop() -> None:
+        try:
+            await runtime.stop()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("停止运行时时出错：%s", exc)
+
+    async def _close_all_sessions() -> None:
+        states = list(app.state.sessions.values())
+        app.state.sessions.clear()
+        for state in states:
+            try:
+                await state.session.aclose()
+            except Exception as exc:  # noqa: BLE001 - 单个会话关闭失败不影响其余会话
+                logger.warning(
+                    "关闭会话 %s 失败：%s", state.session.session_id, exc
+                )
+
+    async def _cancel_history_task(task: asyncio.Task[None]) -> None:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("历史采样任务结束异常：%s", exc)
+
+    async def _safe_runner_stop(runner: SchedulerRunner) -> None:
+        try:
+            await runner.stop()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("停止定时任务调度器失败：%s", exc)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        server = runtime.settings.server
-        if not _is_loopback(effective_bind) and not os.environ.get(server.token_env):
-            raise RuntimeError(
-                f"bind={effective_bind} 不是本机地址，"
-                f"必须设置环境变量 {server.token_env}"
-            )
+        # 用 AsyncExitStack 按获取顺序登记清理：启动中途失败或某个清理抛错时，
+        # 已获取的资源（广播器监听、runtime、历史采样、调度器、会话）仍会全部释放。
+        async with contextlib.AsyncExitStack() as stack:
+            stack.callback(_safe_broadcaster_close)
 
-        # 早期版本把明文 key 写在 llm.local.yaml；凭据库可用后迁走它。
-        try:
-            moved = migrate_plaintext_keys(runtime.config_dir)
-        except SecretStoreError as exc:  # 迁移失败不拦启动，但要说出来
-            logger.warning("明文密钥迁移到系统凭据库失败：%s", exc)
-            moved = []
-        if moved:
-            logger.warning(
-                "已把 %s 的明文密钥迁入系统凭据库，并删除 llm.local.yaml 中的明文",
-                "、".join(moved),
-            )
-            app.state.llm_config = load_llm_config(runtime.config_dir)
+            server = runtime.settings.server
+            if not _is_loopback(effective_bind) and not os.environ.get(server.token_env):
+                raise RuntimeError(
+                    f"bind={effective_bind} 不是本机地址，"
+                    f"必须设置环境变量 {server.token_env}"
+                )
 
-        await runtime.start()
-        history_task: asyncio.Task[None] | None = None
-        if runtime.history is not None:
-            history_task = asyncio.create_task(
-                _sample_history(), name="switchboard-history-sampler"
-            )
-        scheduler_runner: SchedulerRunner | None = None
-        if runtime.scheduler_store is not None:
-            await asyncio.to_thread(
-                runtime.scheduler_store.recover_interrupted_runs, now=utcnow()
-            )
-            scheduler_runner = SchedulerRunner(
-                store=runtime.scheduler_store,
-                gateway=runtime.gateway,
-                shadow=runtime.shadow,
-                registry=runtime.registry,
-                resolver=runtime.resolver,
-                skills=runtime.skills,
-                audit=runtime.audit,
-                settings=runtime.settings.scheduler,
-                scenes=runtime.scenes,
-                weather=runtime.weather,
-            )
-            await scheduler_runner.start()
-        app.state.scheduler_runner = scheduler_runner
-        try:
+            # 早期版本把明文 key 写在 llm.local.yaml；凭据库可用后迁走它。
+            try:
+                moved = migrate_plaintext_keys(runtime.config_dir)
+            except SecretStoreError as exc:  # 迁移失败不拦启动，但要说出来
+                logger.warning("明文密钥迁移到系统凭据库失败：%s", exc)
+                moved = []
+            if moved:
+                logger.warning(
+                    "已把 %s 的明文密钥迁入系统凭据库，并删除 llm.local.yaml 中的明文",
+                    "、".join(moved),
+                )
+                app.state.llm_config = load_llm_config(runtime.config_dir)
+
+            # 即使 start() 半途失败也尝试 stop()（未启动时是空操作）。
+            stack.push_async_callback(_safe_runtime_stop)
+            await runtime.start()
+            stack.push_async_callback(_close_all_sessions)
+
+            if runtime.history is not None:
+                history_task = asyncio.create_task(
+                    _sample_history(), name="switchboard-history-sampler"
+                )
+                stack.push_async_callback(_cancel_history_task, history_task)
+
+            scheduler_runner: SchedulerRunner | None = None
+            if runtime.scheduler_store is not None:
+                await asyncio.to_thread(
+                    runtime.scheduler_store.recover_interrupted_runs, now=utcnow()
+                )
+                scheduler_runner = SchedulerRunner(
+                    store=runtime.scheduler_store,
+                    gateway=runtime.gateway,
+                    shadow=runtime.shadow,
+                    registry=runtime.registry,
+                    resolver=runtime.resolver,
+                    skills=runtime.skills,
+                    audit=runtime.audit,
+                    settings=runtime.settings.scheduler,
+                    scenes=runtime.scenes,
+                    weather=runtime.weather,
+                )
+                stack.push_async_callback(_safe_runner_stop, scheduler_runner)
+                await scheduler_runner.start()
+            app.state.scheduler_runner = scheduler_runner
             yield
-        finally:
-            if scheduler_runner is not None:
-                await scheduler_runner.stop()
-            if history_task is not None:
-                history_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await history_task
-            broadcaster.close()
-            for state in list(app.state.sessions.values()):
-                await state.session.aclose()
-            app.state.sessions.clear()
-            await runtime.stop()
 
     app = FastAPI(title="switchboard", lifespan=lifespan)
     # 先注册（后注册的 http 中间件会包在它外层）：请求体上限位于最内层，
@@ -616,11 +779,62 @@ def create_app(
     app.state.sessions = {}
     #: 全局并发上限；同一会话另有会话级锁。
     app.state.chat_semaphore = asyncio.Semaphore(MAX_CONCURRENT_CHATS)
+    #: 串行化会话查找/恢复/创建：同一 session_id 不会并发构造两个 SessionState。
+    session_create_lock = asyncio.Lock()
+
+    def _known_secret_values() -> list[str]:
+        """当前配置里不应出现在错误文本中的凭据值（已存 key / extra_headers）。"""
+        config: LLMConfig | None = getattr(app.state, "llm_config", None)
+        if config is None:
+            return []
+        found: set[str] = set()
+        for value in config.api_keys.values():
+            if isinstance(value, str) and len(value.strip()) >= 4:
+                found.add(value.strip())
+        for provider_name, spec in config.providers.items():
+            for value in spec.extra_headers.values():
+                if isinstance(value, str) and len(value) >= 4:
+                    found.add(value)
+            try:
+                resolved = resolve_api_key(config, provider_name)
+            except Exception:  # noqa: BLE001 - 凭据库异常不影响错误脱敏
+                resolved = None
+            if isinstance(resolved, str) and len(resolved.strip()) >= 4:
+                found.add(resolved.strip())
+        return sorted(found, key=len, reverse=True)
+
+    def _redact_secrets(text: str, extra: tuple[str | None, ...] = ()) -> str:
+        values = set(_known_secret_values())
+        for item in extra:
+            if isinstance(item, str) and len(item.strip()) >= 4:
+                values.add(item.strip())
+        for secret in sorted(values, key=len, reverse=True):
+            if secret in text:
+                text = text.replace(secret, _MASK)
+        return text
+
+    def _settings_error_detail(
+        exc: BaseException, extra: tuple[str | None, ...] = ()
+    ) -> str:
+        """把设置/校验异常收敛成可安全回显的文本：不含 pydantic input 与已存密钥。"""
+        summary = _validation_error_text(exc)
+        if summary is not None:
+            message = f"配置校验失败：{summary}"
+        else:
+            message = _strip_validation_inputs(str(exc))
+        message = _redact_secrets(message, extra).strip()
+        return message[:500] or "配置不合法"
+
+    async def _gateway_halted() -> bool:
+        """读取急停闩锁：共享状态在 SQLite 上，放工作线程避免阻塞事件循环。"""
+        return await asyncio.to_thread(lambda: runtime.gateway.halted)
 
     loopback = _is_loopback(effective_bind)
     #: 只监听本机时，只接受这些 Host——挡住 DNS rebinding（攻击者域名解析到
     #: 127.0.0.1 后，浏览器仍会把攻击者域名放进 Host 头）。非回环监听靠 token。
-    allowed_hosts = {"127.0.0.1", "localhost", "::1", "testserver"}
+    #: `testserver` 是 Starlette TestClient 的合成 Host，不在生产白名单里；
+    #: 仅在 ASGI scope 的 client host 为 `testclient` 时单独放行（见 `_auth`）。
+    allowed_hosts = {"127.0.0.1", "localhost", "::1"}
     if not loopback:
         allowed_hosts.add(effective_bind.lower())
         if effective_bind.startswith("[") and effective_bind.endswith("]"):
@@ -651,16 +865,23 @@ def create_app(
         return None
 
     def _origin_allowed(origin: str, host_header: str = "") -> bool:
-        parts = urlsplit(origin)
-        if parts.scheme not in {"http", "https"} or not parts.hostname:
+        try:
+            parts = urlsplit(origin)
+            hostname = parts.hostname
+        except ValueError:
+            return False
+        if parts.scheme not in {"http", "https"} or not hostname:
             return False
         if not loopback:
             return True  # 非回环监听由 token 兜底，Origin 不构成额外权限
-        if parts.hostname.lower() not in {"127.0.0.1", "localhost", "::1"}:
+        if hostname.lower() not in {"127.0.0.1", "localhost", "::1"}:
             return False
         # 只接受本服务实际监听端口的页面：同机的其它 localhost 端口
         # （如开发服务器上的页面）也是独立的来源，不能拿到写权限。
-        origin_port = parts.port or (443 if parts.scheme == "https" else 80)
+        try:
+            origin_port = parts.port or (443 if parts.scheme == "https" else 80)
+        except ValueError:
+            return False
         allowed_ports = {effective_port}
         host_port = _host_port(host_header)
         if host_port is not None:
@@ -688,8 +909,18 @@ def create_app(
                 return JSONResponse({"detail": "服务未配置 token"}, status_code=503)
 
             # Host / Origin / Sec-Fetch-Site：状态变更接口拒绝跨站来源。
-            if loopback and _hostname(request.headers.get("host", "")) not in allowed_hosts:
-                return JSONResponse({"detail": "不接受的 Host"}, status_code=400)
+            if loopback:
+                hostname = _hostname(request.headers.get("host", ""))
+                # `testserver` 只对 Starlette TestClient 的合成客户端地址放行；
+                # 真实服务器的 scope.client 来自 socket 对端地址，客户端无法伪造。
+                client_host = (
+                    request.client.host if request.client is not None else ""
+                )
+                is_test_client = client_host == "testclient"
+                if hostname not in allowed_hosts and not (
+                    is_test_client and hostname == "testserver"
+                ):
+                    return JSONResponse({"detail": "不接受的 Host"}, status_code=400)
             if request.method in _STATE_CHANGING:
                 origin = request.headers.get("origin")
                 if origin is not None and not _origin_allowed(
@@ -730,35 +961,46 @@ def create_app(
     async def _evict_sessions() -> None:
         """超出上限时淘汰最旧的空闲会话，并关闭其模型客户端（避免连接泄漏）。
 
-        正在处理对话的会话不淘汰：关闭正在使用的 LLM 客户端会让该请求失败。
+        正在处理对话（持有会话锁）或已被请求取用（inflight>0，含在信号量上排队）
+        的会话不淘汰：关闭仍被引用的 LLM 客户端会让该请求失败。
         """
         while len(app.state.sessions) > MAX_SESSIONS:
             victim_id = next(
                 (
                     session_id
                     for session_id, state in app.state.sessions.items()
-                    if not state.lock.locked()
+                    if not state.lock.locked() and state.inflight == 0
                 ),
                 None,
             )
             if victim_id is None:
                 return
             oldest = app.state.sessions.pop(victim_id)
-            await oldest.session.aclose()
+            try:
+                await oldest.session.aclose()
+            except Exception as exc:  # noqa: BLE001 - 单个客户端关闭失败不影响淘汰
+                logger.warning(
+                    "淘汰会话 %s 时关闭客户端失败：%s", victim_id, exc
+                )
 
     async def _retire_session(state: SessionState) -> None:
-        """丢弃一个会话：空闲则立即关闭；正在处理对话则等本轮结束后回收。
+        """丢弃一个会话：空闲则立即关闭；仍被请求引用则等最后一个请求收尾后回收。
 
-        直接关闭使用中的 LLM 客户端会让进行中的请求失败，所以锁被占用时只做标记，
-        由 `/api/chat` 在释放会话锁后统一关闭。
+        直接关闭使用中的 LLM 客户端会让进行中的请求失败，所以锁被占用或仍有
+        在途请求（含等信号量的）时只做标记，由 `/api/chat` 在收尾时统一关闭。
         """
         sid = state.session.session_id
-        if state.lock.locked():
+        if state.lock.locked() or state.inflight > 0:
             state.retire_after_turn = True
             return
         if app.state.sessions.get(sid) is state:
             app.state.sessions.pop(sid, None)
-        await state.session.aclose()
+        try:
+            await state.session.aclose()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("丢弃会话 %s 时关闭客户端失败：%s", sid, exc)
+        finally:
+            state.retired.set()
 
     async def _drop_sessions(reason: str) -> None:
         """配置变更后丢弃全部会话。
@@ -810,8 +1052,16 @@ def create_app(
         config: LLMConfig = app.state.llm_config
         name = config.resolve_name(provider)
         state = build_session(config, name, model)
+        # 先记在途再插入/淘汰：保证刚返回的新会话不会被 _evict_sessions 自己淘汰。
+        state.inflight += 1
         app.state.sessions[state.session.session_id] = state
-        await _evict_sessions()
+        try:
+            await _evict_sessions()
+        except BaseException:
+            # 被取消/淘汰失败：撤销在途计数，避免会话永远不可回收。
+            if state.inflight > 0:
+                state.inflight -= 1
+            raise
         return state
 
     async def restore_session(body: ChatRequest) -> SessionState | None:
@@ -851,36 +1101,67 @@ def create_app(
             session_id=record.session_id,
             messages=transcript,
         )
+        state.inflight += 1
         app.state.sessions[state.session.session_id] = state
-        await _evict_sessions()
+        try:
+            await _evict_sessions()
+        except BaseException:
+            if state.inflight > 0:
+                state.inflight -= 1
+            raise
         return state
 
     async def session_for(body: ChatRequest) -> tuple[SessionState, bool]:
-        current = app.state.sessions.get(body.session_id) if body.session_id else None
-        if current is not None and current.retire_after_turn:
-            # 旧会话已被新配置淘汰、正在收尾；不要再往它上面派新请求。
-            current = None
-        switched = current is not None and (
-            (body.provider is not None and body.provider != current.provider)
-            or (body.model is not None and body.model != current.model)
-        )
-        if current is None:
-            # 重启后前端带着上次的 session_id 回来：从历史恢复上下文，而不是新开。
-            restored = await restore_session(body)
-            if restored is not None:
-                return restored, False
-            return await new_session(body.provider, body.model), False
-        if switched:
-            # 先构造并校验新会话（provider/model 可能非法、缺 key），成功后再替换；
-            # 构造失败时旧会话保持原样，不会因切换失败丢掉上下文。
-            config: LLMConfig = app.state.llm_config
-            name = config.resolve_name(body.provider)
-            replacement = build_session(config, name, body.model)
-            await _retire_session(current)
-            app.state.sessions[replacement.session.session_id] = replacement
-            await _evict_sessions()
-            return replacement, True
-        return current, False
+        while True:
+            waiter: SessionState | None = None
+            async with session_create_lock:
+                current = (
+                    app.state.sessions.get(body.session_id)
+                    if body.session_id
+                    else None
+                )
+                if current is not None and current.retire_after_turn:
+                    # 旧会话被新配置淘汰/删除、仍在收尾：不能在同一个 session_id 上
+                    # 并发持有两把锁；等它彻底结束后再从最新历史恢复或新开。
+                    waiter = current
+                else:
+                    switched = current is not None and (
+                        (
+                            body.provider is not None
+                            and body.provider != current.provider
+                        )
+                        or (
+                            body.model is not None
+                            and body.model != current.model
+                        )
+                    )
+                    if current is None:
+                        # 重启后前端带着上次的 session_id 回来：从历史恢复上下文，而不是新开。
+                        restored = await restore_session(body)
+                        if restored is not None:
+                            return restored, False
+                        return await new_session(body.provider, body.model), False
+                    if switched:
+                        # 先构造并校验新会话（provider/model 可能非法、缺 key），成功后再替换；
+                        # 构造失败时旧会话保持原样，不会因切换失败丢掉上下文。
+                        config: LLMConfig = app.state.llm_config
+                        name = config.resolve_name(body.provider)
+                        replacement = build_session(config, name, body.model)
+                        await _retire_session(current)
+                        replacement.inflight += 1
+                        app.state.sessions[replacement.session.session_id] = replacement
+                        try:
+                            await _evict_sessions()
+                        except BaseException:
+                            if replacement.inflight > 0:
+                                replacement.inflight -= 1
+                            raise
+                        return replacement, True
+                    current.inflight += 1
+                    return current, False
+            # 在创建锁外等待，避免阻塞其它会话的新建/恢复。
+            assert waiter is not None
+            await waiter.retired.wait()
 
     async def record_chat(
         state_obj: SessionState,
@@ -890,9 +1171,13 @@ def create_app(
         role: Literal["assistant", "error"] = "assistant",
         reset_transcript: bool = False,
     ) -> None:
-        """把一轮对话写进历史。失败只记日志，不影响已经返回的答复。"""
+        """把一轮对话写进历史。失败只记日志，不影响已经返回的答复。
+
+        本轮进行中该会话历史被用户删除（`state_obj.deleted`）时跳过写入；
+        若删除与写入交错导致记录已被写回，则补偿删除，避免已删记录复活。
+        """
         store = runtime.history
-        if store is None:
+        if store is None or state_obj.deleted:
             return
         try:
             await asyncio.to_thread(
@@ -906,6 +1191,13 @@ def create_app(
                 transcript=list(state_obj.session.messages),
                 reset_transcript=reset_transcript,
             )
+            if state_obj.deleted:
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(
+                        store.chats.delete,
+                        state_obj.session.session_id,
+                        actor="web:chat",
+                    )
         except Exception as exc:  # noqa: BLE001 - 历史不是控制路径
             logger.warning("对话记录写入失败：%s", exc)
 
@@ -917,7 +1209,7 @@ def create_app(
             "ok": True,
             "sessions": len(app.state.sessions),
             "audit_degraded": runtime.audit.degraded,
-            "halted": runtime.gateway.halted,
+            "halted": await _gateway_halted(),
             "policy": runtime.policy_summary(),
             "history": runtime.history is not None,
         }
@@ -1036,6 +1328,8 @@ def create_app(
         name: str, body: ProviderEditRequest
     ) -> dict[str, Any]:
         """保存一个 provider 的覆盖项；`name` 不存在时按其字段新建（需 model）。"""
+        if len(name) > MAX_PROVIDER_NAME_CHARS:
+            raise HTTPException(status_code=400, detail="provider 名称过长")
         config: LLMConfig = app.state.llm_config
         if name not in config.providers and not body.model:
             raise HTTPException(status_code=400, detail="新增 provider 必须提供 model")
@@ -1044,12 +1338,27 @@ def create_app(
             api_key = ""
         elif body.api_key is not None:
             api_key = body.api_key
+        patch = body.patch_fields()
+        if "extra_headers" in patch:
+            incoming = patch["extra_headers"]
+            if incoming is None:
+                # 显式 null 不表示清空；省略/`null` 都保持已存值。
+                patch.pop("extra_headers")
+            else:
+                stored_spec = config.providers.get(name)
+                stored_headers = (
+                    dict(stored_spec.extra_headers) if stored_spec is not None else {}
+                )
+                patch["extra_headers"] = _merge_extra_headers(stored_headers, incoming)
         try:
             updated = save_provider(
-                runtime.config_dir, name, body.patch_fields(), api_key=api_key
+                runtime.config_dir, name, patch, api_key=api_key
             )
         except (SettingsError, SecretStoreError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=400,
+                detail=_settings_error_detail(exc, (body.api_key,)),
+            ) from exc
         app.state.llm_config = updated
         await _drop_sessions(f"provider:{name}")
         origins = list_provider_origins(runtime.config_dir)
@@ -1061,10 +1370,14 @@ def create_app(
 
     @app.delete("/api/settings/providers/{name}")
     async def settings_delete_provider(name: str) -> dict[str, Any]:
+        if len(name) > MAX_PROVIDER_NAME_CHARS:
+            raise HTTPException(status_code=400, detail="provider 名称过长")
         try:
             updated = delete_provider(runtime.config_dir, name)
         except (SettingsError, SecretStoreError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=400, detail=_settings_error_detail(exc)
+            ) from exc
         app.state.llm_config = updated
         await _drop_sessions(f"delete:{name}")
         return {"ok": True, "default": updated.default}
@@ -1074,7 +1387,9 @@ def create_app(
         try:
             updated = save_default(runtime.config_dir, body.name)
         except (SettingsError, SecretStoreError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=400, detail=_settings_error_detail(exc)
+            ) from exc
         app.state.llm_config = updated
         await _drop_sessions(f"default:{body.name}")
         return {"ok": True, "default": updated.default}
@@ -1086,46 +1401,76 @@ def create_app(
         探测失败是预期结果，不是接口故障：返回 200 + `ok:false`，
         错误文本来自适配器（只带状态码与响应片段），不含 key。
         """
+        if len(name) > MAX_PROVIDER_NAME_CHARS:
+            raise HTTPException(status_code=404, detail="provider 名称过长")
         config: LLMConfig = app.state.llm_config
         if name not in config.providers:
             raise HTTPException(status_code=404, detail=f"没有 provider {name!r}")
         spec = config.providers[name]
         api_key = resolve_api_key(config, name)
         merged = spec.model_dump()
+        draft_secrets: list[str | None] = []
 
         draft = body.draft
         if draft is not None:
             patch = draft.patch_fields()
-            # 防密钥外泄：草稿改 base_url 但沿用已保存密钥时，目标必须与
-            # 已保存的 base_url 同源（scheme/host/port 一致）。否则诱导探测
-            # 就能让服务端把真实 key 发到攻击者地址；显式提供新 api_key 时
-            # 用的是调用方自己的草稿密钥，不涉及已存凭据。
-            uses_stored_key = draft.api_key is None and not draft.clear_api_key
-            new_base_url = patch.get("base_url")
-            if (
-                uses_stored_key
-                and api_key
-                and new_base_url is not None
-                and new_base_url != spec.base_url
-                and not _same_origin(new_base_url, spec.base_url)
-            ):
-                return {
-                    "ok": False,
-                    "error": (
-                        "草稿修改了 base_url，但沿用已保存密钥；"
-                        "只允许探测与已保存地址同源的目标，请显式提供新 api_key"
-                    ),
-                    "latency_ms": 0,
-                }
+            draft_secrets.append(draft.api_key)
+            if draft.extra_headers:
+                draft_secrets.extend(
+                    value
+                    for value in draft.extra_headers.values()
+                    if isinstance(value, str) and value != _MASK
+                )
+            if "extra_headers" in patch:
+                incoming = patch["extra_headers"]
+                if incoming is None:
+                    patch.pop("extra_headers")
+                else:
+                    patch["extra_headers"] = _merge_extra_headers(
+                        dict(spec.extra_headers), incoming
+                    )
             merged.update(patch)
             if draft.clear_api_key:
                 api_key = None
             elif draft.api_key is not None:
                 api_key = draft.api_key.strip() or None
+            # 防密钥外泄：草稿沿用已保存密钥时，**实际目标地址**必须与已保存
+            # 目标同源（scheme/host/port 一致）。改 kind 也会改变目标（例如
+            # anthropic 忽略 base_url、走 SDK 默认端点），因此按 kind 解析出
+            # 真实目的地再比较，而不只看显式传入的 base_url。
+            uses_stored_key = draft.api_key is None and not draft.clear_api_key
+            if uses_stored_key and api_key:
+                saved_dest = _effective_destination(spec.kind, spec.base_url)
+                draft_kind = merged.get("kind")
+                draft_base = merged.get("base_url")
+                draft_dest = _effective_destination(
+                    draft_kind if isinstance(draft_kind, str) else None,
+                    draft_base if isinstance(draft_base, str) else None,
+                )
+                if not _same_origin(draft_dest, saved_dest):
+                    return {
+                        "ok": False,
+                        "error": (
+                            "草稿修改了目标地址或 kind，但沿用已保存密钥；"
+                            "只允许探测与已保存地址同源的目标，请显式提供新 api_key"
+                        ),
+                        "latency_ms": 0,
+                    }
+        merged_base = merged.get("base_url")
+        if merged_base is not None and not _valid_http_url(merged_base):
+            return {
+                "ok": False,
+                "error": "草稿 base_url 不是合法的 http(s) 地址",
+                "latency_ms": 0,
+            }
         try:
             probe_spec = ProviderConfig.model_validate(merged)
         except Exception as exc:  # noqa: BLE001 - 草稿不合法直接回给界面
-            return {"ok": False, "error": f"草稿不合法: {exc}", "latency_ms": 0}
+            return {
+                "ok": False,
+                "error": f"草稿不合法: {_settings_error_detail(exc, tuple(draft_secrets))}",
+                "latency_ms": 0,
+            }
 
         try:
             llm = build_one(probe_spec, api_key=api_key)
@@ -1138,7 +1483,7 @@ def create_app(
                 "reply": "",
                 "tools_sent": False,
                 "tool_calls": 0,
-                "error": str(exc),
+                "error": _redact_secrets(str(exc), tuple(draft_secrets))[:500],
             }
 
         # 带一个空工具去探：能正常返回就说明该端点接受 tools 参数，
@@ -1172,7 +1517,10 @@ def create_app(
                 "reply": "",
                 "tools_sent": bool(tools),
                 "tool_calls": 0,
-                "error": f"{type(exc).__name__}: {exc}",
+                "error": (
+                    f"{type(exc).__name__}: "
+                    f"{_redact_secrets(str(exc), tuple(draft_secrets))[:500]}"
+                ),
             }
         finally:
             close = getattr(llm, "aclose", None)
@@ -1270,7 +1618,7 @@ def create_app(
         poller = runtime.poller
         return {
             "devices": devices,
-            "halted": runtime.gateway.halted,
+            "halted": await _gateway_halted(),
             "audit_degraded": runtime.audit.degraded,
             "audit_error": runtime.audit.last_error,
             "poller": (
@@ -1394,7 +1742,15 @@ def create_app(
         if store is None:
             raise HTTPException(status_code=404, detail="定时任务未启用")
         requester = body or ScheduleApproveRequest()
-        if runtime.gateway.halted:
+
+        def _estop_state() -> tuple[int, bool]:
+            # 先读代次再读闩锁：两者之间若发生急停+复位，代次变化会在批准后被复核发现。
+            gateway = runtime.gateway
+            generation = gateway.estop_generation
+            return generation, gateway.halted
+
+        generation_before, halted_before = await asyncio.to_thread(_estop_state)
+        if halted_before:
             raise HTTPException(status_code=409, detail="急停闩锁生效中，不能批准定时任务")
         now = utcnow()
         try:
@@ -1407,7 +1763,30 @@ def create_app(
                 now=now,
             )
         except ScheduleError as exc:
+            # 批准事务内也可能因急停/代次变化被存储层拒绝；如果确实是批准期间
+            # 发生了急停，按 409 返回（契约：急停闩锁生效中不能批准）。
+            generation_after, halted_after = await asyncio.to_thread(_estop_state)
+            if halted_after or generation_after != generation_before:
+                raise HTTPException(
+                    status_code=409, detail="批准期间发生急停，请重新批准"
+                ) from exc
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # 批准事务与急停闩锁不是原子的：批准期间若急停代次前进或闩锁生效，
+        # 该授权不能存活（急停钩子可能已经扫过这条尚未批准的任务）。
+        generation_after, halted_after = await asyncio.to_thread(_estop_state)
+        if halted_after or generation_after != generation_before:
+            try:
+                await asyncio.to_thread(
+                    store.mark_needs_reapproval,
+                    task_id,
+                    reason="批准期间发生急停，任务授权已失效，请重新批准",
+                    now=utcnow(),
+                )
+            except Exception as exc:  # noqa: BLE001 - 仍返回 409，不让交错批准生效
+                logger.warning("批准交错急停后撤销任务 %s 失败：%s", task_id, exc)
+            raise HTTPException(
+                status_code=409, detail="批准期间发生急停，请重新批准"
+            )
         expires_text = (
             task.approval_expires_at.isoformat() if task.approval_expires_at else None
         )
@@ -1462,25 +1841,25 @@ def create_app(
                 try:
                     reply = await state_obj.session.send(body.message)
                 except LLMError as exc:
+                    logger.exception("对话模型调用失败")
                     await record_chat(
                         state_obj,
                         body.message,
-                        str(exc),
+                        "模型调用失败",
                         role="error",
                         reset_transcript=reset,
                     )
-                    raise HTTPException(status_code=502, detail=str(exc)) from exc
+                    raise HTTPException(status_code=502, detail="模型调用失败") from exc
                 except Exception as exc:  # noqa: BLE001 - 返回给界面而不是崩服务
+                    logger.exception("对话处理内部错误")
                     await record_chat(
                         state_obj,
                         body.message,
-                        f"{type(exc).__name__}: {exc}",
+                        "内部错误",
                         role="error",
                         reset_transcript=reset,
                     )
-                    raise HTTPException(
-                        status_code=500, detail=f"{type(exc).__name__}: {exc}"
-                    ) from exc
+                    raise HTTPException(status_code=500, detail="内部错误") from exc
 
                 await record_chat(
                     state_obj, body.message, reply, reset_transcript=reset
@@ -1498,12 +1877,18 @@ def create_app(
                     "audit_degraded": runtime.audit.degraded,
                 }
         finally:
-            if state_obj.retire_after_turn:
+            if state_obj.inflight > 0:
+                state_obj.inflight -= 1
+            if state_obj.retire_after_turn and state_obj.inflight == 0:
                 sid = state_obj.session.session_id
                 if app.state.sessions.get(sid) is state_obj:
                     app.state.sessions.pop(sid, None)
-                with contextlib.suppress(Exception):
+                try:
                     await state_obj.session.aclose()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("关闭会话 %s 失败：%s", sid, exc)
+                finally:
+                    state_obj.retired.set()
 
     @app.post("/api/confirm")
     async def confirm(body: ConfirmRequest) -> dict[str, Any]:
@@ -1517,32 +1902,54 @@ def create_app(
 
     # -- 急停与复位 -------------------------------------------------------- #
 
+    #: 并发急停共享的刷新暂停计数：只有最后一个急停完成才恢复轮询。
+    estop_pause_depth = 0
+
     @app.post("/api/estop")
     async def estop() -> dict[str, Any]:
-        runtime.pause_refresh()
+        nonlocal estop_pause_depth
+        if estop_pause_depth == 0:
+            runtime.pause_refresh()
+        estop_pause_depth += 1
         try:
             receipts = await runtime.gateway.emergency_stop(actor="web:estop")
         finally:
-            runtime.resume_refresh()
-            # 无论急停命令执行结果如何（含抛出异常），待确认操作都必须作废：
-            # 确认弹窗还开着时点急停，之后点"确认执行"不该把负载重新合闸。
-            for state_obj in app.state.sessions.values():
-                state_obj.pending.clear()
-                state_obj.session.clear_pending()
+            try:
+                # 无论急停命令执行结果如何（含抛出异常），待确认操作都必须作废：
+                # 确认弹窗还开着时点急停，之后点"确认执行"不该把负载重新合闸。
+                for state_obj in app.state.sessions.values():
+                    state_obj.pending.clear()
+                    state_obj.session.clear_pending()
+            finally:
+                estop_pause_depth -= 1
+                if estop_pause_depth == 0:
+                    runtime.resume_refresh()
         # 无人值守授权与共享急停代次由 gateway.emergency_stop() 的运行时钩子
         # 统一推进（任何调用入口都生效），这里不再重复登记，避免双重递增。
         return {
             "count": len(receipts),
             "receipts": [_receipt(receipt) for receipt in receipts],
-            "halted": runtime.gateway.halted,
+            "halted": await _gateway_halted(),
         }
 
     @app.post("/api/resume")
     async def resume() -> dict[str, Any]:
         """复位急停闩锁。调用前操作员必须确认现场安全；复位动作记审计事件。"""
-        was_halted = runtime.gateway.halted
+        was_halted = await _gateway_halted()
+        store = runtime.scheduler_store
+        if was_halted and store is not None:
+            # 复位前把仍在 approved 的任务全部标成待重新批准：即使急停钩子
+            # 漏扫，复位后也不会带着旧授权自动执行。
+            try:
+                await asyncio.to_thread(
+                    store.require_reapproval_for_all,
+                    actor="web:resume",
+                    reason="急停复位前任务授权失效，需重新批准",
+                )
+            except Exception as exc:  # noqa: BLE001 - 标记失败不阻止人工复位
+                logger.warning("急停复位前标记任务待重新批准失败：%s", exc)
         runtime.reset_estop()
-        halted = runtime.gateway.halted
+        halted = await _gateway_halted()
         runtime.audit.record_event(
             "estop_reset",
             actor="web:resume",
@@ -1627,18 +2034,28 @@ def create_app(
         store = runtime.history
         if store is None:
             raise HTTPException(status_code=404, detail="使用历史未启用")
+        live = app.state.sessions.get(session_id)
+        marked = False
+        if live is not None and not live.deleted:
+            # 先标记再删库：在途对话的 record_chat 看到 deleted 就不再写回。
+            live.deleted = True
+            marked = True
         try:
             deleted = await asyncio.to_thread(
                 store.chats.delete, session_id, actor="web"
             )
         except HistoryError as exc:
+            if marked and live is not None:
+                live.deleted = False
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not deleted:
+            if marked and live is not None:
+                live.deleted = False
             raise HTTPException(status_code=404, detail="没有这段对话记录")
-        # 进程内还挂着这个会话时一并丢弃，避免下一条消息把刚删的记录又写回来。
-        live = app.state.sessions.pop(session_id, None)
+        # 进程内还挂着这个会话时走锁感知回收：空闲立即关闭；有在途请求则等它
+        # 收尾后再关闭客户端，避免删库打断正在进行的对话。
         if live is not None:
-            await live.session.aclose()
+            await _retire_session(live)
         return {"ok": True}
 
     @app.post("/api/history/sql")
@@ -1665,6 +2082,17 @@ def create_app(
                 "kind": "write",
                 "message": "这条 SQL 会修改历史数据库；确认后再提交 confirm_write=true。",
             }
+        existed_before: dict[str, bool] = {}
+        if kind == "write":
+            # 记录写前哪些进程内会话在库里有记录：只有「写前存在、写后消失」
+            # 才算被 SQL 删除；首轮尚未落库的新会话不能误判为已删。
+            for session_id in list(app.state.sessions):
+                try:
+                    existed_before[session_id] = await asyncio.to_thread(
+                        store.chats.exists, session_id
+                    )
+                except Exception:  # noqa: BLE001 - 查询失败按未存在处理
+                    existed_before[session_id] = False
         try:
             result = await asyncio.to_thread(store.db.execute_sql, body.sql)
         except HistoryError as exc:
@@ -1681,16 +2109,29 @@ def create_app(
                 )
             except HistoryError as exc:
                 logger.warning("SQL 修改事件写入失败：%s", exc)
-            # SQL 可能把某段会话删了：进程内还挂着的会话也要跟着丢弃，
-            # 否则下一条消息会把它重新写回库里。
-            for session_id in list(app.state.sessions):
-                still_exists = await asyncio.to_thread(
-                    store.chats.exists, session_id
-                )
-                if not still_exists:
-                    state = app.state.sessions.pop(session_id, None)
-                    if state is not None:
-                        await state.session.aclose()
+            # SQL 可能把某段会话删了：进程内还挂着的会话也要跟着回收并阻止
+            # 在途对话把已删记录写回（与 DELETE 接口同一套语义）。
+            for session_id, was_present in existed_before.items():
+                if not was_present:
+                    continue
+                state = app.state.sessions.get(session_id)
+                if state is None:
+                    continue
+                try:
+                    still_exists = await asyncio.to_thread(
+                        store.chats.exists, session_id
+                    )
+                except Exception:  # noqa: BLE001 - 查不清就不动在途会话
+                    continue
+                if still_exists:
+                    continue
+                state.deleted = True
+                # 补偿删除：若在途对话刚把记录写回，这里再清一次。
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(
+                        store.chats.delete, session_id, actor="web:sql"
+                    )
+                await _retire_session(state)
         return {"ok": True, **result.model_dump(mode="json")}
 
     @app.get("/api/history/telemetry")

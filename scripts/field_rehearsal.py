@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import sys
 import tempfile
@@ -176,8 +177,38 @@ async def _stop_simulator(
     return None
 
 
+def _soak_command(
+    args: argparse.Namespace, sim_config: Path, audit_path: Path
+) -> list[str]:
+    """构造 soak 子进程命令。
+
+    `--write-every 0` 是只读浸泡：不能再传 `--write-target`（soak 会因
+    参数组合非法直接退出），只传 `--write-every 0`。
+    """
+    command = [
+        PYTHON,
+        str(ROOT / "scripts" / "soak.py"),
+        "--config",
+        str(sim_config),
+        "--duration",
+        str(args.soak_duration),
+        "--poll-interval",
+        str(args.poll_interval),
+        "--write-every",
+        str(args.write_every),
+        "--audit-path",
+        str(audit_path),
+    ]
+    if args.write_every > 0:
+        command.extend(["--write-target", args.soak_target])
+    command.append("--json")
+    return command
+
+
 async def _run_rehearsal(args: argparse.Namespace) -> dict[str, Any]:
-    source = Path(args.config)
+    # 绝对路径：子进程 cwd 固定为 ROOT，相对 --config 若按调用者目录解析，
+    # 主进程与模拟器会读到两份不同的配置。
+    source = Path(args.config).resolve()
     profiles = load_devices(source / DEVICES_DIRNAME)
     word_point = args.word_point or _find_word_point(profiles)
     device_id = point = None
@@ -192,7 +223,7 @@ async def _run_rehearsal(args: argparse.Namespace) -> dict[str, Any]:
 
     started = datetime.now(UTC)
     with tempfile.TemporaryDirectory(prefix="switchboard-rehearsal-") as temp:
-        temp_path = Path(temp)
+        temp_path = Path(temp).resolve()
         ready_path = temp_path / "ready.json"
         sim_config = temp_path / "field-sim"
         sim_cmd = [
@@ -270,23 +301,9 @@ async def _run_rehearsal(args: argparse.Namespace) -> dict[str, Any]:
                 commands.append(
                     (
                         "soak",
-                        [
-                            PYTHON,
-                            str(ROOT / "scripts" / "soak.py"),
-                            "--config",
-                            str(sim_config),
-                            "--duration",
-                            str(args.soak_duration),
-                            "--poll-interval",
-                            str(args.poll_interval),
-                            "--write-every",
-                            str(args.write_every),
-                            "--write-target",
-                            args.soak_target,
-                            "--audit-path",
-                            str(temp_path / "audit-soak.jsonl"),
-                            "--json",
-                        ],
+                        _soak_command(
+                            args, sim_config, temp_path / "audit-soak.jsonl"
+                        ),
                         args.soak_duration + 30.0,
                     )
                 )
@@ -386,6 +403,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    if not math.isfinite(args.write_every) or args.write_every < 0:
+        print("--write-every 必须是非负的有限数值", file=sys.stderr)
+        return 2
     try:
         report = asyncio.run(_run_rehearsal(args))
     except (KeyboardInterrupt, SystemExit):

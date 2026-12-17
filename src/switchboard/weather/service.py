@@ -240,10 +240,11 @@ class WeatherService:
             if now.tzinfo is None:
                 now = now.replace(tzinfo=UTC)
             cached = self._cache
+            fresh_ttl = min(self._config.cache_ttl_s, self._config.max_age_s)
             if (
                 not force
                 and cached is not None
-                and self._usable(cached, now, self._config.cache_ttl_s)
+                and self._usable(cached, now, fresh_ttl)
             ):
                 return cached.model_copy(update={"cached": True})
             try:

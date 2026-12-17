@@ -46,6 +46,13 @@ MAX_STEPS = 8
 #: 避免下一轮或恢复后的历史被 provider 拒绝。
 _ABORTED_TURN_TEXT = "（本轮因模型调用失败或中断而中止；已执行的工具结果仍保留在会话历史中。）"
 
+#: 模型输出被 max_tokens 截断时的明确提示。截断的文本/工具调用都不完整，
+#: 不能当作最终答复返回，也不能下发被截断的工具调用。
+_TRUNCATED_TURN_TEXT = (
+    "模型输出被 max_tokens 截断，本轮已中止；被截断的文本与工具调用均未采用。"
+    "请缩短请求或拆分为更小的步骤后重试。"
+)
+
 
 @dataclass
 class TurnDeps:
@@ -82,9 +89,18 @@ def _tool_use_ids(message: dict[str, Any]) -> list[str]:
             if isinstance(call_id, str) and call_id:
                 ids.append(call_id)
         elif block.get("_openai_message"):
-            for call in block.get("tool_calls") or []:
-                if isinstance(call, dict) and isinstance(call.get("id"), str):
-                    ids.append(call["id"])
+            for index, call in enumerate(block.get("tool_calls") or []):
+                if not isinstance(call, dict):
+                    continue
+                # 与 openai_compat._tool_calls_of 的兜底保持一致：
+                # 缺失/空 id 的调用在 ToolCall 侧合成 call_{index}。
+                raw_id = call.get("id")
+                if isinstance(raw_id, str) and raw_id:
+                    ids.append(raw_id)
+                elif raw_id:
+                    ids.append(str(raw_id))
+                else:
+                    ids.append(f"call_{index}")
     return ids
 
 
@@ -180,6 +196,29 @@ async def _run_steps(deps: TurnDeps, messages: list[dict[str, Any]]) -> str:
 
         # 原样回灌：thinking 块与 tool_use 的配对不能被拆开
         messages.append(_assistant_message(turn))
+
+        if turn.stop_reason == "max_tokens":
+            # 输出被截断：不把半截文本当最终答复，也不执行可能被截断的工具调用。
+            # 先把悬空的 tool_use 补成 error tool_result，保持下一轮 transcript 合法。
+            ids = _tool_use_ids(messages[-1])
+            if ids:
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": call_id,
+                                "content": "模型输出被 max_tokens 截断，本工具调用未执行",
+                                "is_error": True,
+                            }
+                            for call_id in ids
+                        ],
+                    }
+                )
+            if messages[-1].get("role") == "user":
+                messages.append({"role": "assistant", "content": _TRUNCATED_TURN_TEXT})
+            return _TRUNCATED_TURN_TEXT
 
         if not turn.tool_calls:
             return turn.text or "（模型没有给出答复）"

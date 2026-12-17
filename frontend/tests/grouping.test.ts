@@ -53,7 +53,7 @@ describe('groupPoints', () => {
     expect(group.faults).toBe(1)
     expect(group.roles).toEqual(['enable', 'run', 'fault', 'valve_setpoint'])
     expect(group.analogRoles).toEqual(['valve_setpoint'])
-    expect(summarizeGroups(groups)).toEqual({ units: 2, running: 1, faults: 1 })
+    expect(summarizeGroups(groups)).toEqual({ units: 2, running: 1, faults: 1, stale: 0 })
   })
 
   it('单台组不带序号后缀', () => {
@@ -82,7 +82,7 @@ describe('groupPoints', () => {
     }
     const groups = groupPoints(monitor, { power_monitor: '用电监测' })
     expect(isMonitorGroup(groups[0])).toBe(true)
-    expect(summarizeGroups(groups)).toEqual({ units: 0, running: 0, faults: 0 })
+    expect(summarizeGroups(groups)).toEqual({ units: 0, running: 0, faults: 0, stale: 0 })
   })
 
   it('热力图挑选项不超过 18 行（≤ 原 56 行的 1/3），且不重复画用电监测', () => {

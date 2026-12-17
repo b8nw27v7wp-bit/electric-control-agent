@@ -25,7 +25,7 @@ interface RoomRow {
   device: Device
   profile: DeviceProfile | null
   groups: DeviceGroup[]
-  summary: { units: number; running: number; faults: number }
+  summary: { units: number; running: number; faults: number; stale: number }
 }
 
 /** 实时设备与静态点表按 id 对齐；没有档案的设备只显示实时点，不显示点表。 */
@@ -103,9 +103,11 @@ function transportText(device: Device): string {
           <div class="device-summary">
             <span>{{ `${row.summary.units} 台设备` }}</span>
             <span class="summary-sep">·</span>
-            <span>运行 {{ row.summary.running }}</span>
+            <span :class="{ 'is-bad': row.summary.stale > 0 }">
+              运行 {{ row.summary.running }}<template v-if="row.summary.stale > 0">（{{ row.summary.stale }} 台陈旧）</template>
+            </span>
             <span class="summary-sep">·</span>
-            <span :class="{ 'is-bad': row.summary.faults > 0 }">
+            <span :class="{ 'is-bad': row.summary.faults > 0 || row.summary.stale > 0 }">
               故障 {{ row.summary.faults }}
             </span>
           </div>
@@ -114,13 +116,19 @@ function transportText(device: Device): string {
               <summary class="group-summary">
                 <span class="group-name">{{ group.label }}</span>
                 <span v-if="!isMonitorGroup(group)" class="group-num">{{ group.unitCount }} 台</span>
-                <span v-if="group.hasRun" class="group-stat">运行 {{ group.running }}</span>
+                <span
+                  v-if="group.hasRun"
+                  class="group-stat"
+                  :class="{ 'is-bad': group.stale > 0 }"
+                >
+                  运行 {{ group.running }}<template v-if="group.stale > 0">（{{ group.stale }} 台陈旧）</template>
+                </span>
                 <span
                   v-if="group.hasFault"
                   class="group-stat"
-                  :class="{ 'is-bad': group.faults > 0 }"
+                  :class="{ 'is-bad': group.faults > 0 || group.stale > 0 }"
                 >
-                  故障 {{ group.faults }}
+                  故障 {{ group.faults }}<template v-if="group.stale > 0">（{{ group.stale }} 台陈旧）</template>
                 </span>
               </summary>
               <div class="group-units">

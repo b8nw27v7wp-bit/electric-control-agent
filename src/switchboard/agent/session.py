@@ -26,14 +26,24 @@ if TYPE_CHECKING:
 MAX_HISTORY_MESSAGES = 200
 
 #: provider 报"上下文超限"时的典型措辞。命中后清空历史重试一次。
+#: 覆盖 Anthropic/OpenAI 英文措辞，以及通义千问等兼容口的输入长度报错。
 _CONTEXT_OVERFLOW_HINTS = (
     "context length",
-    "context_length_exceeded",
+    "context_length",
     "context window",
     "maximum context",
     "too many tokens",
+    "token limit",
+    "tokens exceed",
     "prompt is too long",
     "input is too long",
+    "input length",
+    "range of input length",
+    "maximum length",
+    "exceeds the maximum",
+    "too long",
+    "上下文",
+    "过长",
 )
 
 

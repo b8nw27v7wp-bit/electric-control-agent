@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from switchboard.errors import ProfileError
 from switchboard.models import RiskLevel, SkillResult
 from switchboard.skills.base import Skill, SkillContext
 from switchboard.skills.builtin._helpers import summarize_receipts
@@ -41,11 +42,32 @@ class EmergencyStopSkill(Skill[EmergencyStopArgs]):
 
     async def run(self, args: EmergencyStopArgs, ctx: SkillContext) -> SkillResult:
         args = self.require_args(args)
-        receipts = await ctx.gateway.emergency_stop(
-            device_id=args.device_id,
-            actor="estop",
-            reason=args.reason,
-        )
+        if args.device_id is not None:
+            # 先在 Skill 侧校验目标设备与可断开的输出点：未知设备或没有
+            # 急停点位的设备不能触发 gateway 置位闩锁/作废任务授权后才失败。
+            if args.device_id not in ctx.catalog:
+                known = "、".join(ctx.catalog.ids()) or "（无）"
+                return SkillResult.failure(
+                    f"没有设备 {args.device_id!r}；已注册: {known}"
+                )
+            view = ctx.catalog.get(args.device_id)
+            if not any(
+                view.spec(name).effective_writable
+                and view.spec(name).emergency_stop
+                for name in view.point_names()
+            ):
+                return SkillResult.failure(
+                    f"设备 {args.device_id!r} 没有可急停断开的输出点。"
+                )
+        try:
+            receipts = await ctx.gateway.emergency_stop(
+                device_id=args.device_id,
+                actor=ctx.actor or "estop",
+                reason=args.reason,
+            )
+        except ProfileError as exc:
+            # 兜底：设备清单在调用前后发生变化时，按业务失败回给调用方。
+            return SkillResult.failure(str(exc))
         if not receipts:
             return SkillResult.failure("没有找到任何可断开的开关点。")
 

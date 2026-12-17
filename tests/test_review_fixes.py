@@ -552,7 +552,7 @@ points:
         await runtime.gateway.read("nan_probe", "power")
 
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1"
         ) as client:
             response = await client.get("/api/state")
 

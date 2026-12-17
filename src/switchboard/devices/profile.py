@@ -37,7 +37,10 @@ def parse_duration(value: Any) -> timedelta:
     if isinstance(value, bool):
         raise ValueError(f"非法时长: {value!r}")
     if isinstance(value, (int, float)):
-        seconds = float(value)
+        try:
+            seconds = float(value)
+        except OverflowError as exc:
+            raise ValueError(f"时长超出可表示范围: {value!r}") from exc
         if not math.isfinite(seconds):
             raise ValueError(f"时长必须是有限数值，收到 {value!r}")
         try:
@@ -48,7 +51,8 @@ def parse_duration(value: Any) -> timedelta:
     if not match:
         raise ValueError(f"无法解析时长: {value!r}（示例: '500ms' / '5s' / '2m'）")
     number, unit = match.groups()
-    seconds = float(number) * _UNIT_SECONDS[unit or "s"]
+    # 正则带 IGNORECASE，单位表是小写键：先归一化，别让 "500MS" 抛 KeyError。
+    seconds = float(number) * _UNIT_SECONDS[(unit or "s").lower()]
     if not math.isfinite(seconds):
         raise ValueError(f"时长必须是有限数值，收到 {value!r}")
     try:
@@ -97,7 +101,7 @@ class PointSpec(BaseModel):
         default=None,
         description=(
             "急停时写入的目标值。留空按类型取安全值：开关点 False，"
-            "模拟量取 min_value（未配置则 0）"
+            "模拟量取 min_value（未配置时仅负量程取 max_value，否则 0）"
         ),
     )
     emergency_stop: bool = Field(
@@ -205,6 +209,26 @@ class PointSpec(BaseModel):
             raise ValueError(
                 f"{self.name}: emergency_stop=false 时不应配置 emergency_value"
             )
+        if (
+            self.emergency_value is None
+            and self.emergency_stop
+            and not self.kind.is_bit
+            and self.effective_writable
+        ):
+            # 隐式急停安全值（min_value / 仅负量程时的 max_value / 0）
+            # 也必须是量程内且能编码进目标寄存器的值：否则真正急停时
+            # 要么被策略量程检查拒绝，要么在 encode 阶段失败，等于没有安全目标。
+            fallback = float(self.emergency_safe_value)
+            try:
+                self.check_range(fallback)
+                self._check_raw_representable(
+                    (fallback - self.offset) / self.scale,
+                    what=f"隐式急停安全值 {fallback:g}",
+                )
+            except ProfileError as exc:
+                raise ValueError(
+                    f"{exc}；请配置 emergency_value 或调整量程/偏移"
+                ) from None
         return self
 
     # -- 派生属性 ---------------------------------------------------------- #
@@ -224,14 +248,20 @@ class PointSpec(BaseModel):
     def emergency_safe_value(self) -> PointValue:
         """急停时该点应写入的值。
 
-        优先级：显式 `emergency_value` > 开关点 False > 模拟量 `min_value` > 0。
-        取 `min_value` 而不是 0，是为了避免把"下限非 0"的设定值写成越界值。
+        优先级：显式 `emergency_value` > 开关点 False > 模拟量 `min_value`
+        > 仅负量程时的 `max_value` > 0。取 `min_value` 而不是 0，是为了避免
+        把"下限非 0"的设定值写成越界值；没有 `min_value` 但上限为负的点
+        （如 `max_value: -5`）取上限，保证安全值落在量程内。
         """
         if self.emergency_value is not None:
             return self.emergency_value
         if self.kind.is_bit:
             return False
-        return self.min_value if self.min_value is not None else 0
+        if self.min_value is not None:
+            return self.min_value
+        if self.max_value is not None and self.max_value < 0:
+            return self.max_value
+        return 0
 
     @property
     def occupied(self) -> tuple[int, int]:

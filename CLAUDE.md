@@ -47,7 +47,8 @@
   （稳定性浸泡）、`scripts/archive_release.py`（带 SHA256 manifest 的归档）。
 - 模拟证据：`tests/test_p1_simulation.py` 6 项（真实 pymodbus TCP）、
   `tests/test_p1_rtu_simulation.py` 3 项（假串口 client）、`tests/test_p2_drills.py` 3 项。
-- `switchboard selftest` 9/9（含审计未降级）；`tests/` 319 项；pytest / ruff / mypy 全绿。
+- `switchboard selftest` 9/9（含审计未降级）；`tests/` 799 passed + 1 skipped；
+  pytest / ruff / mypy / 前端 99 项 / `scripts/check.py` 全绿。
 - 审查收口（`coderevieproblem.md`）：gateway 全局写锁 + 急停代次/闩锁
   （急停后普通写入与旧确认 token 一律拒绝，`reset_estop()` 复位）；NaN/Inf 全链路
   fail-closed；整数位宽与 float32 回读容差；pull 模式写前刷新互锁条件点；
@@ -84,8 +85,8 @@
   只读互锁条件点并给出 allow/deny/confirm，不写硬件、不写审计。
 - 只读点表（C3）：`GET /api/devices` 返回 address/dtype/scale/量程/字序/独占写，
   Web 设备卡片可展开；不新增写路径。
-- 确认复核收紧（C4）：`confirm()` 跳过签发 token 的那条确认规则，其余规则仍须 ALLOW；
-  策略热更新新增的确认规则会让旧 token 返回 `rejected`。
+- 确认复核收紧（C4）：`confirm()` 跳过签发 token 时命中的全部确认规则（token 绑定
+  规则集合），其余规则仍须 ALLOW；策略热更新新增的确认规则会让旧 token 返回 `rejected`。
 - 策略重载审计（C8）：`AuditRecord` 增加 `kind/event/event_data` 与
   `ReceiptStatus.EVENT`；成功记 `policy_reload`，失败记 `policy_reload_failed`，
   旧 JSONL 按 command 记录兼容读取。
@@ -96,6 +97,12 @@
   （支持 `--fail-writes` / `--exception-code` / `--emit-config`）；
   `scripts/field_rehearsal.py` 串起字序、hardware_check、soak 并落证据。
   120s 演练通过，但真机/RTU/8h/物理急停仍未验收。
+- 全量审查与并行修复（2026-12-16）：报告 `docs/review-2026-12-16/README.md`（8 分片 106 项：
+  10 高 / 42 中 / 54 低），处理清单 `docs/review-2026-12-16/FIXES.md`；7 个并行修复分片 +
+  跨文件收口（掩码 `extra_headers` 服务端合并/前端 null 删除、CLI `ValidationError` 兜底、
+  `stop` 装配 `include_scheduler=False` 跳过急停前同步调度库）已落地。回归：
+  `uv run python -m pytest -q` 799 passed + 1 skipped，`ruff`/`mypy` 全绿，
+  前端 vitest 99 passed、`npm run build`/`scripts/check.py` 全通过。
 
 仍需现场或真实 key，不得写成已完成：
 

@@ -1,4 +1,4 @@
-import type { Device, ReadingEvent } from './types'
+import type { Device, DevicePoint, ReadingEvent } from './types'
 
 export type { ReadingEvent } from './types'
 
@@ -62,4 +62,39 @@ export function applyReading(devices: Device[], reading: ReadingEvent): Device[]
  */
 export function applySnapshot(devices: Device[], readings: ReadingEvent[]): Device[] {
   return readings.reduce(applyReading, devices)
+}
+
+function isNewerReading(current: DevicePoint, incoming: DevicePoint): boolean {
+  if (!current.read_at || !incoming.read_at) return false
+  const currentT = Date.parse(current.read_at)
+  const incomingT = Date.parse(incoming.read_at)
+  return Number.isFinite(currentT) && Number.isFinite(incomingT) && currentT > incomingT
+}
+
+/**
+ * 合并 `/api/state` 轮询响应与当前（可能已被 SSE 更新的）设备列表。
+ *
+ * 轮询请求发出到响应返回之间，SSE 可能已经推来更新的读数；整表替换会把
+ * 更新的值回退成旧值。这里按设备/点合并：当前点的 `read_at` 比轮询响应
+ * 更新时保留当前点，其余采用轮询值（含 `quality`/`connected` 等字段）。
+ * 轮询里没有的点保持原样，轮询里没有的设备以轮询为准（设备已被移除）。
+ */
+export function mergeStateSnapshot(current: Device[], incoming: Device[]): Device[] {
+  if (!current.length) return incoming
+  const currentById = new Map(current.map((device) => [device.id, device]))
+  return incoming.map((device) => {
+    const existing = currentById.get(device.id)
+    if (!existing) return device
+    const currentPoints = new Map(existing.points.map((point) => [point.name, point]))
+    const seen = new Set<string>()
+    const points = device.points.map((point) => {
+      seen.add(point.name)
+      const previous = currentPoints.get(point.name)
+      return previous && isNewerReading(previous, point) ? previous : point
+    })
+    for (const point of existing.points) {
+      if (!seen.has(point.name)) points.push(point)
+    }
+    return { ...device, points }
+  })
 }
