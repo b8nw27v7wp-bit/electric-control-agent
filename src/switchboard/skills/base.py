@@ -13,6 +13,9 @@ Skill 是**代码定义的**富操作，不是模型临时拼装的寄存器写�
 
 from __future__ import annotations
 
+import asyncio
+import math
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -30,9 +33,11 @@ from switchboard.models import (
     CommandReceipt,
     DeviceCommand,
     PointReading,
+    ReceiptStatus,
     RiskLevel,
     SceneConfig,
     SkillResult,
+    new_id,
 )
 from switchboard.state.shadow import ShadowState
 
@@ -40,6 +45,39 @@ if TYPE_CHECKING:
     from switchboard.scheduling.store import ScheduleStore
     from switchboard.skills.registry import SkillRegistry
     from switchboard.weather.service import WeatherService
+
+#: Agent/Skill 写入被最小变位间隔拒绝时，在本次工具调用内最多等待这么久再重试一次。
+#: 更长的间隔（例如策略配置的分钟级间隔）不等待，直接把拒绝结果如实返回。
+MIN_INTERVAL_RETRY_CAP_S = 5.0
+_MIN_INTERVAL_WAIT_RE = re.compile(r"需再等\s*([0-9]+(?:\.[0-9]+)?)s")
+_RETRY_MARGIN_S = 0.05
+
+
+def _min_interval_wait_s(receipt: CommandReceipt) -> float | None:
+    """从频率拒绝回执解析还需等待的秒数；不可等待/超过上限返回 None。"""
+    if receipt.status is not ReceiptStatus.REJECTED:
+        return None
+    decision = receipt.decision
+    text = receipt.detail or (decision.reason if decision is not None else "")
+    if "变位过快" not in text and "需再等" not in text:
+        return None
+    match = _MIN_INTERVAL_WAIT_RE.search(text)
+    if match is None:
+        return None
+    try:
+        remaining = float(match.group(1))
+    except ValueError:
+        return None
+    if not math.isfinite(remaining) or remaining < 0:
+        return None
+    if remaining > MIN_INTERVAL_RETRY_CAP_S:
+        return None
+    return remaining
+
+
+def _fresh_command(command: DeviceCommand) -> DeviceCommand:
+    """重试时换一个新的 command_id，避免审计里两条记录共用同一个 id。"""
+    return command.model_copy(update={"command_id": new_id("cmd")})
 
 
 @dataclass(frozen=True)
@@ -163,14 +201,47 @@ class SkillContext:
     async def write(
         self, command: DeviceCommand, *, risk: RiskLevel = RiskLevel.LOW
     ) -> CommandReceipt:
-        """经唯一写入口写一个点；任务授权只由服务端上下文透传，模型无法设置。"""
-        return await self.gateway.write(command, risk=risk, grant_id=self._grant_id)
+        """经唯一写入口写一个点；任务授权只由服务端上下文透传，模型无法设置。
+
+        若仅因最小变位间隔被拒且剩余等待不超过 `MIN_INTERVAL_RETRY_CAP_S`，
+        等待所需间隔后**经网关**重试一次（仍受策略、急停闩锁、回读与审计约束）。
+        """
+        receipt = await self.gateway.write(command, risk=risk, grant_id=self._grant_id)
+        wait = _min_interval_wait_s(receipt)
+        if wait is None:
+            return receipt
+        await asyncio.sleep(wait + _RETRY_MARGIN_S)
+        return await self.gateway.write(
+            _fresh_command(command), risk=risk, grant_id=self._grant_id
+        )
 
     async def write_many(
         self, commands: Sequence[DeviceCommand], *, risk: RiskLevel = RiskLevel.LOW
     ) -> list[CommandReceipt]:
-        """经唯一写入口批量写入；授权语义同 `write()`。"""
-        return await self.gateway.write_many(commands, risk=risk, grant_id=self._grant_id)
+        """经唯一写入口批量写入；授权语义与频率重试同 `write()`。"""
+        batch = list(commands)
+        receipts = await self.gateway.write_many(
+            batch, risk=risk, grant_id=self._grant_id
+        )
+        retry_indices = [
+            index
+            for index, receipt in enumerate(receipts)
+            if _min_interval_wait_s(receipt) is not None
+        ]
+        if not retry_indices:
+            return receipts
+        waits = [
+            _min_interval_wait_s(receipts[index]) or 0.0 for index in retry_indices
+        ]
+        await asyncio.sleep(max(waits) + _RETRY_MARGIN_S)
+        retry_commands = [_fresh_command(batch[index]) for index in retry_indices]
+        retried = await self.gateway.write_many(
+            retry_commands, risk=risk, grant_id=self._grant_id
+        )
+        merged = list(receipts)
+        for index, receipt in zip(retry_indices, retried, strict=True):
+            merged[index] = receipt
+        return merged
 
     def resolve(self, signal: str) -> tuple[DeviceView, PointSpec]:
         """信号名 → `(设备视图, 点定义)`。未定义时抛 `SignalError` 并附可用名字。"""

@@ -482,6 +482,10 @@ export function useSwitchboard() {
 
   async function confirmPending(): Promise<void> {
     const items = [...pending.value]
+    if (!items.length) return
+    let applied = 0
+    const problems: string[] = []
+    let requestError: string | null = null
     for (const item of items) {
       try {
         const result = await api<{ receipt: import('../types').Receipt }>('/api/confirm', {
@@ -491,17 +495,37 @@ export function useSwitchboard() {
           timeoutMs: 0,
         })
         const receipt = result.receipt
-        const note = receipt.detail ? ` · ${receipt.detail}` : ''
-        const warning = receipt.warning ? ` · [告警] ${receipt.warning}` : ''
-        addMessage(
-          receipt.status === 'applied' ? 'assistant' : 'error',
-          `${receipt.device}.${receipt.point}：${receipt.status}${note}${warning}`,
-        )
+        if (receipt.status === 'applied') {
+          applied += 1
+          continue
+        }
+        const device = devices.value.find((entry) => entry.id === receipt.device)
+        const spec = device?.points.find((entry) => entry.name === receipt.point)
+        const label = spec?.label || `${receipt.device}.${receipt.point}`
+        const notes = [receipt.detail, receipt.warning ? `[告警] ${receipt.warning}` : '']
+          .filter(Boolean)
+          .join(' · ')
+        problems.push(`${label}：${receipt.status}${notes ? `（${notes}）` : ''}`)
       } catch (error) {
-        addMessage('error', longRequestError('确认', error))
+        requestError = longRequestError('确认', error)
       }
     }
     closeModals()
+    // 确认结果在对话框里只保留一条摘要，不逐条刷出设备点名与状态码；
+    // 明细仍在设备状态与审计面板可查。
+    if (requestError) {
+      addMessage(
+        'error',
+        applied > 0 || problems.length > 0
+          ? `确认执行未全部完成：${applied}/${items.length} 项成功；${requestError}`
+          : requestError,
+      )
+    } else if (problems.length) {
+      const okPart = applied > 0 ? `${applied}/${items.length} 项成功；` : ''
+      addMessage('error', `确认执行完成：${okPart}未成功：${problems.join('；')}`)
+    } else if (applied > 0) {
+      addMessage('assistant', `已确认执行 ${applied} 项操作，全部成功并回读确认。`)
+    }
     void refreshState()
     void refreshAudit()
   }

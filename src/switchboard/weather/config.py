@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from switchboard.errors import WeatherError
+from switchboard.errors import ScheduleError, WeatherError
 from switchboard.models import utcnow
 
 WEATHER_FILENAME = "weather.yaml"
@@ -42,7 +42,7 @@ class MockWeatherValues(BaseModel):
     today_max_c: float = 31.0
     today_min_c: float = 24.0
     humidity_percent: float = Field(default=65.0, ge=0, le=100)
-    weather_code: int = 1
+    weather_code: int = Field(default=1, ge=0, le=99)
 
     @field_validator(
         "temperature_c", "today_max_c", "today_min_c", "humidity_percent"
@@ -71,6 +71,57 @@ class WeatherProviderConfig(BaseModel):
         return value
 
 
+class WeatherDisplayConfig(BaseModel):
+    """对话框右上角天气展示配置（`weather.yaml` 的 `display` 段）。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    show: bool = True
+    #: 前端轮询 `/api/weather` 的周期（秒）。服务端天气缓存默认 10 分钟。
+    refresh_s: float = Field(default=600.0, ge=30, le=3600)
+
+
+class WeatherAutoPlanConfig(BaseModel):
+    """天气自动任务规划模板（`weather.yaml` 的 `auto_plan` 段）。
+
+    `serve` 启动时若 `runtime.yaml` 的 `scheduler.auto_plan_weather` 也为真，
+    会按此模板幂等创建一条**待人工批准**的 `apply_weather_setpoint` 定时任务；
+    绝不自动批准。Agent / CLI / `POST /api/schedules/plan` 也可主动触发。
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    enabled: bool = False
+    name: str = Field(default="每日天气调温", min_length=1, max_length=80)
+    when: str = Field(default="0 8 * * *", min_length=1, max_length=120)
+    catch_up_grace_min: int = Field(default=30, ge=0, le=1440)
+    expires_days: int = Field(default=30, ge=1, le=365)
+
+    @field_validator("name")
+    @classmethod
+    def _strip_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("auto_plan.name 不能为空")
+        return stripped
+
+    @field_validator("when")
+    @classmethod
+    def _valid_cron(cls, value: str) -> str:
+        text = " ".join(value.split())
+        if not text:
+            raise ValueError("auto_plan.when 不能为空")
+        # 延迟导入：scheduling 包初始化时会导入 weather.service → weather.config，
+        # 模块顶层互相导入会形成循环。
+        from switchboard.scheduling.cron import parse_cron
+
+        try:
+            parse_cron(text)
+        except ScheduleError as exc:
+            raise ValueError(f"auto_plan.when 必须是合法的 5 字段 cron: {exc}") from exc
+        return text
+
+
 class WeatherRule(BaseModel):
     """一条阈值规则：室外指标 >= min_outdoor_c 时采用 target_c。"""
 
@@ -93,12 +144,17 @@ class WeatherConfig(BaseModel):
     provider: WeatherProviderConfig = Field(default_factory=WeatherProviderConfig)
     location_name: str = Field(min_length=1)
     timezone: str = "Asia/Shanghai"
+    display: WeatherDisplayConfig = Field(default_factory=WeatherDisplayConfig)
+    auto_plan: WeatherAutoPlanConfig = Field(default_factory=WeatherAutoPlanConfig)
 
     cache_ttl_s: float = Field(default=600.0, gt=0, le=86400)
     max_age_s: float = Field(default=21600.0, gt=0, le=86400)
 
     metric: WeatherMetric = WeatherMetric.TODAY_MAX_C
     target_signal: str = Field(min_length=1)
+    #: 可选：一次天气调温覆盖的多台温度设定点；必须包含 target_signal。
+    #: 留空时只写 target_signal（向后兼容单点配置）。
+    target_signals: list[str] = Field(default_factory=list, max_length=32)
     deadband_c: float = Field(default=0.3, ge=0)
     min_target_c: float = 18.0
     max_target_c: float = 28.0
@@ -133,6 +189,16 @@ class WeatherConfig(BaseModel):
             raise ValueError(f"未知时区 {value!r}") from exc
         return value
 
+    @field_validator("target_signals")
+    @classmethod
+    def _valid_target_signals(cls, value: list[str]) -> list[str]:
+        cleaned = [item.strip() for item in value]
+        if any(not item for item in cleaned):
+            raise ValueError("target_signals 不能包含空信号名")
+        if len(set(cleaned)) != len(cleaned):
+            raise ValueError("target_signals 不能重复")
+        return cleaned
+
     @model_validator(mode="after")
     def _check_ranges(self) -> WeatherConfig:
         if self.cache_ttl_s > self.max_age_s:
@@ -156,7 +222,19 @@ class WeatherConfig(BaseModel):
         thresholds = [rule.min_outdoor_c for rule in self.rules]
         if len(set(thresholds)) != len(thresholds):
             raise ValueError("rules 的 min_outdoor_c 不能重复")
+        if self.target_signals and self.target_signal not in self.target_signals:
+            raise ValueError("target_signals 必须包含 target_signal")
         return self
+
+    @property
+    def effective_target_signals(self) -> tuple[str, ...]:
+        """实际参与天气调温的信号列表（单点配置回退为 `target_signal`）。"""
+        if not self.target_signals:
+            return (self.target_signal,)
+        # model_copy 等绕过校验的路径可能造成不一致：以主信号为准，避免误写。
+        if self.target_signal not in self.target_signals:
+            return (self.target_signal,)
+        return tuple(self.target_signals)
 
     @property
     def tz(self) -> ZoneInfo:
@@ -197,6 +275,23 @@ class WeatherSnapshot(BaseModel):
     @property
     def condition(self) -> str:
         return condition_text(self.weather_code)
+
+    def public_dict(self) -> dict[str, object]:
+        """给 HTTP / 前端展示用的纯数值摘要（不含上游原始文本）。"""
+        return {
+            "location": self.location_name,
+            "temperature_c": self.temperature_c,
+            "feels_like_c": self.feels_like_c,
+            "humidity_percent": self.humidity_percent,
+            "today_max_c": self.today_max_c,
+            "today_min_c": self.today_min_c,
+            "condition": self.condition,
+            "weather_code": self.weather_code,
+            "forecast_date": self.forecast_date.isoformat(),
+            "fetched_at": self.fetched_at.isoformat(),
+            "source": self.source,
+            "cached": self.cached,
+        }
 
 
 def condition_text(code: int | None) -> str:

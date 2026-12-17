@@ -198,6 +198,117 @@ export interface AuditResponse {
   records: AuditRecord[]
 }
 
+/** `GET /api/weather` 的天气快照（服务端只给数值与时间，不含上游原始文本）。 */
+export interface WeatherSnapshotView {
+  location: string
+  temperature_c: number
+  feels_like_c: number | null
+  humidity_percent: number | null
+  today_max_c: number
+  today_min_c: number
+  condition: string
+  weather_code: number | null
+  forecast_date: string
+  fetched_at: string
+  source: string
+  cached: boolean
+}
+
+export interface WeatherResponse {
+  enabled: boolean
+  available: boolean
+  weather: WeatherSnapshotView | null
+  error: string | null
+  display: {
+    show: boolean
+    refresh_s: number
+  }
+}
+
+export type ScheduleKind = 'once' | 'cron'
+
+export type ApprovalStatus =
+  | 'pending_approval'
+  | 'approved'
+  | 'needs_reapproval'
+  | 'revoked'
+  | 'expired'
+
+export type RunStatus =
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'skipped'
+  | 'missed'
+  | 'needs_reapproval'
+
+/** `GET /api/schedules` 的安全视图（不含授权内部字段）。 */
+export interface ScheduleTask {
+  id: string
+  name: string
+  action_skill: string
+  action_args: Record<string, unknown>
+  schedule_kind: ScheduleKind
+  cron: string | null
+  run_at: string | null
+  timezone: string
+  enabled: boolean
+  next_run_at: string | null
+  last_run_at: string | null
+  last_status: string
+  last_detail: string
+  approval_status: ApprovalStatus
+  expires_at: string | null
+  approval_expires_at: string | null
+  approved_at: string | null
+  approved_by: string
+  created_at: string
+}
+
+/** 一条定时任务的执行记录（`GET /api/schedules/{id}/runs`）。 */
+export interface ScheduleRun {
+  id: string
+  task_id: string
+  scheduled_for: string
+  started_at: string
+  finished_at: string | null
+  status: RunStatus
+  detail: string
+  result: Record<string, unknown>
+}
+
+export interface SchedulesResponse {
+  enabled: boolean
+  running: boolean
+  timezone: string
+  approval_ttl_days?: number
+  tasks: ScheduleTask[]
+  recent_runs: ScheduleRun[]
+}
+
+export interface ScheduleRunsResponse {
+  task_id: string
+  runs: ScheduleRun[]
+}
+
+export interface ScheduleTaskResponse {
+  task: ScheduleTask
+}
+
+/** `POST /api/schedules/plan` 的结果；只规划待批准任务，绝不自动批准。 */
+export interface SchedulePlanResponse {
+  enabled: boolean
+  created: boolean
+  skill: string
+  name: string
+  when: string
+  timezone: string
+  next_runs: string[]
+  task: ScheduleTask | null
+  existing: ScheduleTask | null
+  detail: string
+}
+
 export interface PendingConfirmation {
   token: string
   device: string

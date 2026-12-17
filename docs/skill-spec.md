@@ -115,7 +115,9 @@ class SkillResult(BaseModel):
 | name | risk | 参数 | 说明 |
 |---|---|---|---|
 | `set_switch` | LOW | `target`, `on` | 开关单个信号 |
+| `set_switches` | LOW | `targets`, `on` | 一次开关多个开关量信号（整批交给 `write_many`，待确认项一起进入确认队列） |
 | `set_level` | LOW | `target`, `percent` | 调光/调速，0–100% |
+| `set_value` | LOW | `target`, `value` | 角度（风向 °）等非百分比、非温度的数值设定点（工程值） |
 | `set_scene` | MEDIUM | `scene` | 场景：一组信号切到预设状态 |
 | `read_meter` | READ | `targets` | 读取一组信号的当前值 |
 | `list_devices` | READ | — | 列出设备、信号与场景名（供模型自查） |

@@ -41,7 +41,20 @@ class LLMError(SwitchboardError):
     """模型调用失败：缺 key、HTTP 错误、响应形状不符。
 
     模型不可用是**基础设施故障**，不是业务拒绝，所以走异常而不是回执。
+    `status_code` / `provider_code` 携带上游的机器可读错误信息，供上层映射成
+    可操作的提示；它们不用于向用户回显上游原文（原文可能含敏感信息）。
     """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        provider_code: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.provider_code = provider_code
 
 
 class PolicyConfigError(SwitchboardError):

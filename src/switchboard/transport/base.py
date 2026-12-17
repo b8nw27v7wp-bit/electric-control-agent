@@ -140,6 +140,23 @@ class Seedable(Protocol):
     真实硬件不需要这个——上电状态由现场决定，不是我们说了算。
     """
 
-    def seed_words(self, kind: PointKind, address: int, words: list[int]) -> None: ...
+    def seed_words(
+        self,
+        kind: PointKind,
+        address: int,
+        words: list[int],
+        *,
+        follow: bool = False,
+    ) -> None: ...
 
     def define_span(self, kind: PointKind, address: int, count: int) -> None: ...
+
+    def link_feedback(
+        self,
+        source_kind: PointKind,
+        source_address: int,
+        target_kind: PointKind,
+        target_address: int,
+    ) -> None:
+        """登记写某点后应同步翻转的反馈点（mock 模拟设备运行反馈）。"""
+        ...

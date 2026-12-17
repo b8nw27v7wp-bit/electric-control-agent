@@ -47,6 +47,25 @@ def _is_transient_transport_error(exc: BaseException) -> bool:
     )
 
 
+def _provider_error_code(text: str) -> str | None:
+    """从厂商错误响应中提取机器可读错误码（不用于回显上游原文）。"""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    error = data.get("error")
+    candidates: list[Any] = []
+    if isinstance(error, dict):
+        candidates.extend([error.get("code"), error.get("type")])
+    candidates.append(data.get("code"))
+    for candidate in candidates:
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()[:80]
+    return None
+
+
 # --------------------------------------------------------------------------- #
 # 消息翻译
 # --------------------------------------------------------------------------- #
@@ -314,8 +333,13 @@ class OpenAICompatLLM:
             break
 
         if response.status_code >= 400:
-            body = (response.text or "")[:300]
-            raise LLMError(f"{self.model} HTTP {response.status_code}: {body}")
+            raw_body = response.text or ""
+            body = raw_body[:300]
+            raise LLMError(
+                f"{self.model} HTTP {response.status_code}: {body}",
+                status_code=response.status_code,
+                provider_code=_provider_error_code(raw_body),
+            )
 
         try:
             data = response.json()
@@ -324,7 +348,15 @@ class OpenAICompatLLM:
         if not isinstance(data, dict):
             raise LLMError(f"{self.model} 响应形状不符：{type(data).__name__}")
         if data.get("error") and not data.get("choices"):
-            raise LLMError(f"{self.model} 返回错误：{data['error']}")
+            error = data["error"]
+            code = None
+            if isinstance(error, dict):
+                raw_code = error.get("code") or error.get("type")
+                if isinstance(raw_code, str):
+                    code = raw_code[:80]
+            raise LLMError(
+                f"{self.model} 返回错误：{error}", provider_code=code
+            )
 
         choices = data.get("choices") or []
         if not choices:

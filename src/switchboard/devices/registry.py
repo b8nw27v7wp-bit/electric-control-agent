@@ -8,6 +8,7 @@ from collections.abc import Iterator, Mapping
 from switchboard.devices.device import Device
 from switchboard.devices.profile import DeviceProfile
 from switchboard.errors import ProfileError, TransportError
+from switchboard.models import PointKind
 from switchboard.transport.base import Seedable, TransportFactory
 
 
@@ -33,6 +34,48 @@ def _apply_initial(device: Device) -> None:
         )
 
 
+def _bind_feedback(device: Device) -> None:
+    """把档案里成对的控制点与反馈点绑定为 mock 反馈跟随。
+
+    - `<base>_enable` → `<base>_run`：启停写入后运行反馈同步翻转；
+    - `<base>_setpoint` → `<base>_opening`：开度设定写入后实际开度同步更新。
+
+    真机上这些反馈由继电器/接触器辅助触点或阀位变送器给出；mock 只有静态
+    初值，不绑定的话关掉设备或调阀后「运行/实际开度」读数不会变，页面统计
+    与热力图会停在旧值。只在点位类型、字宽与换算一致时绑定。
+    """
+    if not isinstance(device.transport, Seedable):
+        return
+    points = device.profile.points
+    for name, spec in points.items():
+        if name.endswith("_enable"):
+            run_spec = points.get(f"{name[: -len('_enable')]}_run")
+            if run_spec is None:
+                continue
+            if (
+                spec.kind is PointKind.COIL
+                and run_spec.kind is PointKind.DISCRETE_INPUT
+            ):
+                device.transport.link_feedback(
+                    spec.kind, spec.address, run_spec.kind, run_spec.address
+                )
+        elif name.endswith("_setpoint"):
+            opening_spec = points.get(f"{name[: -len('_setpoint')]}_opening")
+            if opening_spec is None:
+                continue
+            if (
+                spec.kind is PointKind.HOLDING_REGISTER
+                and opening_spec.kind is PointKind.INPUT_REGISTER
+                and spec.register_count == opening_spec.register_count
+                and spec.dtype is opening_spec.dtype
+                and spec.scale == opening_spec.scale
+                and spec.offset == opening_spec.offset
+            ):
+                device.transport.link_feedback(
+                    spec.kind, spec.address, opening_spec.kind, opening_spec.address
+                )
+
+
 class DeviceRegistry:
     def __init__(self, devices: Mapping[str, Device]) -> None:
         self._devices = dict(devices)
@@ -52,6 +95,7 @@ class DeviceRegistry:
                 raise ProfileError(f"注册键 {device_id} 与档案 id {profile.id} 不一致")
             device = Device(profile, factory(profile.transport))
             _bind_layout(device)
+            _bind_feedback(device)
             _apply_initial(device)
             devices[device_id] = device
         return cls(devices)

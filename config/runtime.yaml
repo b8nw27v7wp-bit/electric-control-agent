@@ -34,6 +34,8 @@ scheduler:
   poll_interval_s: 5.0
   default_catch_up_grace_s: 1800
   approval_ttl_days: 30
+  # 启动时按 weather.yaml 的 auto_plan 自动规划一条待批准的天气调温任务（幂等，不自动批准）
+  auto_plan_weather: true
 
 server:
   # 个人开箱即用：只监听本机，不设账号。

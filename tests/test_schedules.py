@@ -855,9 +855,33 @@ async def test_create_list_cancel_schedule_skills(tmp_path) -> None:
     assert "待人工批准" in result.summary
     assert store.get_write_grant(task_id) is None
 
+    # 动作、参数、计划相同的任务已存在（例如启动自动规划的同名语义任务）时不重复创建
+    duplicate = await CreateScheduleSkill().run(
+        CreateScheduleArgs(
+            name="每天早上八点按天气调温",
+            skill="apply_weather_setpoint",
+            when="0 8 * * *",
+            catch_up_grace_min=30,
+            expires_days=30,
+        ),
+        ctx,
+    )
+    assert duplicate.ok, duplicate.summary
+    assert duplicate.data["created"] is False
+    assert duplicate.data["duplicate"] is True
+    assert duplicate.data["task"]["id"] == task_id
+    assert "未重复创建" in duplicate.summary
+    assert "待人工批准" in duplicate.summary
+    assert len(store.list_tasks()) == 1
+
     listed = await ListSchedulesSkill().run(ListSchedulesArgs(), ctx)
     assert listed.ok and task_id in listed.summary
     assert listed.data["tasks"][0]["approval_status"] == "pending_approval"
+    # 给模型看的摘要用中文，不直接暴露内部技能名/状态枚举
+    assert "待人工批准" in listed.summary
+    assert "按天气调温" in listed.summary
+    assert "pending_approval" not in listed.summary
+    assert "apply_weather_setpoint" not in listed.summary
 
     # 缺少参数 / 目标类型错误在创建时就被拒绝，不落库
     missing_temp = await CreateScheduleSkill().run(

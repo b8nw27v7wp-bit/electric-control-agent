@@ -15,7 +15,7 @@
 | 操作系统 | Windows 11（Git Bash / MSYS 终端） |
 | Python | 项目虚拟环境 `.venv/Scripts/python`（3.12） |
 | 测试框架 | pytest 8 + pytest-asyncio；`tests/` 默认 Mock 传输层、内存 SQLite / 临时目录，不连真实硬件、不联网、不写仓库目录 |
-| 前端 | Vue 3 + TypeScript + Vitest（`frontend/`，当前 18 个测试文件 / 106 项） |
+| 前端 | Vue 3 + TypeScript + Vitest（`frontend/`，当前 20 个测试文件 / 138 项，2026-12-17 定时任务面板口径） |
 | 一键质量门 | `.venv/Scripts/python scripts/check.py --full`（pytest → ruff → mypy → qa 语料 → selftest → 前端测试 → 前端同步检查） |
 | 安全扫描 | `uvx bandit -r src/switchboard`、`uvx pip-audit -r <uv export 依赖清单>`、`pytest tests/test_security.py` |
 
@@ -40,6 +40,27 @@
 | 类型检查 | `.venv/Scripts/python -m mypy src/switchboard` | Success: no issues found（56 files） |
 | 前端测试 | `cd frontend && npm test` | 18 files / 106 passed |
 | 前端构建 | `cd frontend && npm run build` | vue-tsc + vite build 通过 |
+
+### 1.3 2026-12-17 功能补充用例
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 功能补充用例 | `.venv/Scripts/python -m pytest -q tests/test_functional_*.py` | **110 passed**（7 个新文件） |
+| 天气自动规划与展示 | `.venv/Scripts/python -m pytest -q tests/test_weather_auto_plan.py` | **31 passed**（配置校验、规划器幂等/取消、HTTP/CLI/Skill、启动自动规划） |
+| 全量自动化测试 | `.venv/Scripts/python -m pytest -q` | **1027 passed, 1 skipped**（共收集 1028 项） |
+| 静态检查 | `.venv/Scripts/python -m ruff check src tests scripts` | All checks passed |
+| 类型检查 | `.venv/Scripts/python -m mypy src/switchboard` | Success: no issues found（57 source files） |
+| 前端测试 | `cd frontend && npm test` | 19 files / 116 passed（新增 `weather.test.ts` 10 项） |
+| 前端构建 | `cd frontend && npm run build` | vue-tsc + vite build 通过 |
+
+### 1.4 2026-12-17 定时任务 Web 面板补充
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 前端测试 | `cd frontend && npm test` | **20 files / 138 passed**（新增 `schedules.test.ts` 21 项：展示辅助、`useSchedules` 轮询/操作/执行记录、`SchedulePanel` 交互） |
+| 前端构建 | `cd frontend && npm run build` | vue-tsc + vite build 通过（产物同步检查通过） |
+| 后端回归（调度/天气/安全） | `.venv/Scripts/python -m pytest -q tests/test_schedules.py tests/test_weather_auto_plan.py tests/test_security.py` | **127 passed** |
+| 全量质量门 | `.venv/Scripts/python scripts/check.py` | **1035 passed, 1 skipped**；ruff / mypy / qa-corpus / 前端测试 / 前端同步检查全部 PASS |
 
 ## 2. 用例编号规则与分层
 
@@ -251,6 +272,22 @@
 | TC-SEC-08 | 自检状态隔离 | `selftest` 不触碰共享急停闩锁与调度库，可重复执行 | `test_selftest_does_not_touch_shared_estop_or_schedule_state` | 通过 |
 | TC-SEC-09 | 确认与急停安全语义（既有） | 伪造/过期/重放 token 被拒；急停后旧 token 作废；跨进程急停闩锁生效；预览 token 不可执行 | `test_gateway.py`、`test_review_fixes.py`、`test_review_high_core.py`、`test_gateway_preview.py` 相关用例 | 通过 |
 
+### 3.14 功能补充用例（TC-FN，2026-12-17 续）
+
+新增 `tests/test_functional_*.py` 共 7 个文件 / 110 项，按功能模块补充边界与异常路径（不连接真实硬件、不联网）。
+
+| 编号 | 用例范围 | 覆盖功能 | 自动化对应 | 结果 |
+|---|---|---|---|---|
+| TC-FN-01 | 核心领域模型 | `PointKind`/`DataType` 能力、`RiskLevel`/`WordOrder`、`finite_or_none`、`PointReading` 质量/序列化、`DeviceCommand` 值校验/指纹/不可变、`SceneStep` 互斥目标、`SceneConfig`、`PolicyDecision`/`SkillResult` 工厂 | `test_functional_models.py`（8 项） | 通过 |
+| TC-FN-02 | 设备档案、传输与配置装载 | 档案描述脱敏与字序/非独占旗标、编解码与位宽边界、时长解析、`TransportConfig` 必填/描述、RTU `port` 归一化、设备/信号/场景/策略装载错误、短确认密钥拒绝、注册表 ID 不一致与连接失败、`probe`、Mock 故障注入/地址范围/生命周期、resolver 别名与空解析器、`InMemoryEstopState` | `test_functional_devices.py`（15 项） | 通过 |
+| TC-FN-03 | 天气 | 配置组合与数值合法性、`condition_text` 映射、快照指标、坐标格式化、Open-Meteo 必填/可选/非法字段解析、规则优先级/边界/夹取说明、缓存与强制刷新/过期与未来时钟容差/跨天回退、Mock provider 时区日期、配置装载错误 | `test_functional_weather.py`（31 项） | 通过 |
+| TC-FN-04 | 定时调度 | cron 日/周字段 OR 语义、通配前缀、闰日 8 年搜索、`matches_local`、非法字段、`parse_when` 带/不带时区与非法输入、`next_cron_run`、`ScheduleView` 隐藏授权细节、存储非法时区与缺失查询 | `test_functional_scheduling.py`（18 项） | 通过 |
+| TC-FN-05 | 影子状态与 Skill | 陈旧/快照/描述/未来读数/监听去重、poller 去重与参数校验、广播器构造校验与关闭流、回执摘要各状态、百分比换算、严格参数模型、`list_devices`/`read_meter`/`set_switch`/`set_level`/`set_scene`/`emergency_stop`/`get_weather` 输入输出 | `test_functional_state_skills.py`（13 项） | 通过 |
+| TC-FN-06 | 历史、设置、审计与模型适配 | `ChatStore` 存取/重命名/删除/事件/损坏 transcript、SQL 拆分与分类、禁用语句、provider 来源与密钥来源、运行时配置默认与非法值、`AuditRecord` JSONL 往返/坏行/旧格式、OpenAI 消息翻译/载荷开关/错误响应/工具参数解析 | `test_functional_ops_data.py`（11 项） | 通过 |
+| TC-FN-07 | 策略与 HTTP | 保留/非法规则 ID、重复 ID、阈值/时长校验、range 与互锁条件形状、确认策略指纹、预演 token 不可确认、`GET /api/scenes` 列表与未知场景 POST | `test_functional_policy_http.py`（14 项） | 通过 |
+| TC-FN-08 | 天气配置、自动任务规划与展示 | `display`/`auto_plan` 默认值与非法组合、cron 校验、`public_dict`；规划器预览/幂等/关闭/人工取消不重建；`POST /api/schedules/plan`、启动自动规划开关、`/api/weather` 成功/上游失败/未配置；Agent `plan_weather_schedule`；CLI `schedule plan`；前端 `useWeather` 轮询/停用/在途失效与对话框右上角天气徽标 | `test_weather_auto_plan.py`（31 项）、`frontend/tests/weather.test.ts`（10 项） | 通过 |
+| TC-FN-09 | 定时任务 Web 面板 | 展示辅助（状态/动作名、参数摘要、按任务时区格式化、计划描述）；`useSchedules` 轮询/停用/在途失效、后台轮询不切换 loading、禁用与错误响应、批准/取消/规划/并发守卫与超时结果未知提示、执行记录按任务读取/并发只采纳最后响应、stop 清理在途请求与加载状态；`SchedulePanel` 任务状态/参数/时间渲染、停用标记、需重新批准隐藏失效批准信息、未启用/调度器未运行/读取失败/空列表提示、确认后批准取消、急停禁用批准、续期/已取消按钮、刷新/规划事件与 busy 禁用、执行记录折叠四态、跨任务最近执行记录 | `frontend/tests/schedules.test.ts`（21 项） | 通过 |
+
 ## 4. 自动化用例分布（收集口径）
 
 `.venv/Scripts/python -m pytest --collect-only -q` 共 **880 项 / 65 个文件**（2026-12-17 口径；下表为 2026-12-16 分项分布快照）：
@@ -269,7 +306,8 @@
 | 传输/协议模拟/工具 | `test_modbus_transport.py` 27、`test_p1_simulation.py` 6、`test_p1_rtu_simulation.py` 3、`test_sim_device.py` 4、`test_hardware_check.py` 6、`test_field_rehearsal.py` 1、`test_p2_drills.py` 4、`test_p2_fixes.py` 15、`test_p3_delivery.py` 1、`test_qa_library.py` 14、`test_cli_policy.py` 3 |
 | 安全 | `test_security.py` 68 |
 | 审查回归（跨模块） | `test_review_medium_core.py` 20、`test_review_medium_runtime.py` 34、`test_review_medium_scripts.py` 15 |
-| 前端（Vitest） | `frontend/` 18 文件 / 106 项（2026-12-17 口径） |
+| 前端（Vitest） | `frontend/` 20 文件 / 138 项（2026-12-17 定时任务面板口径；新增 `schedules.test.ts` 21 项） |
+| 功能补充（2026-12-17 续） | `test_functional_models.py` 8、`test_functional_devices.py` 15、`test_functional_weather.py` 31、`test_functional_scheduling.py` 18、`test_functional_state_skills.py` 13、`test_functional_ops_data.py` 11、`test_functional_policy_http.py` 14（合计 7 文件 / 110 项） |
 
 > 完整逐条用例名可用 `.venv/Scripts/python -m pytest --collect-only -q` 导出，与上表口径一致。
 

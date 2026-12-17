@@ -70,6 +70,7 @@ from switchboard.policy.audit import (
     read_jsonl,
 )
 from switchboard.scheduling.models import ScheduledTask
+from switchboard.scheduling.planner import plan_weather_auto_task
 from switchboard.settings import key_source, load_llm_config, load_runtime_settings
 from switchboard.skills.base import SkillContext
 from switchboard.skills.builtin.scene import SetSceneArgs, SetSceneSkill
@@ -185,6 +186,15 @@ def _build_parser() -> argparse.ArgumentParser:
         p_action.add_argument("task_id", help="任务 id，可用 schedule list 查看")
         if action == "approve":
             p_action.add_argument("--by", default="cli", help="批准人标识（进审计）")
+    p_schedule_plan = schedule_sub.add_parser(
+        "plan",
+        parents=[common],
+        help="按 weather.yaml 的 auto_plan 规划天气调温任务（默认创建待批准任务）",
+    )
+    p_schedule_plan.add_argument(
+        "--preview", action="store_true", help="只预览计划，不写入任务库"
+    )
+    p_schedule_plan.add_argument("--json", action="store_true", help="输出 JSON")
 
     sub.add_parser("selftest", parents=[common], help="用 mock 跑一遍完整链路")
 
@@ -516,11 +526,11 @@ async def _policy(args: argparse.Namespace) -> int:
 
 
 async def _schedule(args: argparse.Namespace) -> int:
-    """`schedule list|approve|cancel`：管理定时任务，不连接设备。"""
+    """`schedule list|approve|cancel|plan`：管理定时任务，不连接设备。"""
     action = getattr(args, "schedule_action", None)
-    if action not in {"list", "approve", "cancel"}:
+    if action not in {"list", "approve", "cancel", "plan"}:
         print(
-            "用法：switchboard schedule list|approve|cancel --config DIR",
+            "用法：switchboard schedule list|approve|cancel|plan --config DIR",
             file=sys.stderr,
         )
         return 2
@@ -569,6 +579,58 @@ async def _schedule_with_runtime(
                 f"下次 {_local_time(item.next_run_at, item.timezone)}\n"
                 f"  上次 {item.last_status or '未执行'} {item.last_detail}".rstrip()
             )
+        return 0
+
+    if action == "plan":
+        if rt.weather is None:
+            print("未配置天气服务（缺少 config/weather.yaml）。", file=sys.stderr)
+            return 2
+        now = datetime.now(UTC)
+        try:
+            planned = await asyncio.to_thread(
+                plan_weather_auto_task,
+                store,
+                rt.weather.config,
+                create=not bool(getattr(args, "preview", False)),
+                actor="cli:schedule-plan",
+                now=now,
+            )
+        except (SwitchboardError, sqlite3.Error, OSError) as exc:
+            print(f"操作失败：{exc}", file=sys.stderr)
+            return 1
+        if not planned.enabled:
+            print(planned.detail, file=sys.stderr)
+            return 2
+        if getattr(args, "json", False):
+            print(json.dumps(planned.model_dump(mode="json"), ensure_ascii=False, indent=2))
+        else:
+            print(planned.detail)
+            if planned.next_runs:
+                print(f"预计执行：{'、'.join(planned.next_runs)}")
+        if planned.created and planned.task is not None:
+            audit_ok = True
+            try:
+                await rt.audit.start()
+                audit_ok = rt.audit.record_event(
+                    "schedule_planned",
+                    actor="cli:schedule-plan",
+                    detail=planned.detail,
+                    data={
+                        "task_id": planned.task.id,
+                        "name": planned.task.name,
+                        "skill": planned.skill,
+                        "when": planned.when,
+                        "next_runs": planned.next_runs,
+                    },
+                )
+            finally:
+                await rt.audit.stop()
+            if not audit_ok or rt.audit.degraded:
+                print(
+                    f"[warn] 审计降级：{rt.audit.last_error or '规划事件未落盘'}",
+                    file=sys.stderr,
+                )
+                return 1
         return 0
 
     task_id = args.task_id
@@ -733,12 +795,12 @@ async def _selftest_body(rt: Runtime) -> int:
         f"rule={over_range.decision.rule_id if over_range.decision else None}",
     )
 
-    # 4. 机房读数与缩放（送风温度设定点 scale 0.1 + 板换阀实际开度）
+    # 4. 机房读数与缩放（送风温度设定点 scale 0.1 + 板换阀实际开度跟随上一步设定）
     temp = await rt.gateway.read("fresh_air_plant", "fresh_air_unit_1_temp_setpoint")
     opening = await rt.gateway.read("heat_exchanger_plant", "hx_1_valve_opening")
     check(
         "设定点读数与缩放",
-        abs(float(temp.value) - 24.0) < 1e-6 and float(opening.value) == 60.0,
+        abs(float(temp.value) - 24.0) < 1e-6 and float(opening.value) == 50.0,
         f"送风温度设定={temp.value}°C 板换阀实际开度={opening.value}%",
     )
 

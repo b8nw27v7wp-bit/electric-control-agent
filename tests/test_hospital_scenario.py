@@ -18,8 +18,13 @@ from switchboard.settings import (
 from switchboard.skills.base import SkillContext
 from switchboard.skills.builtin.meter import ListDevicesArgs, ListDevicesSkill
 from switchboard.skills.builtin.scene import SetSceneArgs, SetSceneSkill
-from switchboard.skills.builtin.switch import SetLevelArgs, SetLevelSkill
-from switchboard.transport.mock import MockTransportFactory
+from switchboard.skills.builtin.switch import (
+    SetLevelArgs,
+    SetLevelSkill,
+    SetValueArgs,
+    SetValueSkill,
+)
+from switchboard.transport.mock import MockTransport, MockTransportFactory
 
 
 def _runtime():
@@ -154,6 +159,51 @@ async def test_pump_start_requires_confirm_then_applies() -> None:
     assert reading.value is False
 
 
+async def test_mock_enable_write_updates_run_feedback() -> None:
+    """mock 模拟运行反馈：关掉设备后 `_run` 随访翻转，页面运行台数才会变。"""
+    rt = _runtime()
+    await rt.registry.connect_all()
+
+    applied = await rt.gateway.write(
+        DeviceCommand(
+            device_id="fresh_air_plant",
+            point="fresh_air_unit_1_enable",
+            value=False,
+            actor="test",
+        ),
+        risk=RiskLevel.LOW,
+    )
+    assert applied.status is ReceiptStatus.APPLIED
+    run = await rt.gateway.read("fresh_air_plant", "fresh_air_unit_1_run")
+    assert run.value is False
+    assert rt.shadow.get("fresh_air_plant", "fresh_air_unit_1_run").value is False
+
+    # 写失败（继电器没吸合）时反馈不能跟着变。
+    device = rt.registry.get("fresh_air_plant")
+    assert isinstance(device.transport, MockTransport)
+    device.transport.fail_next_write = True
+    mismatched = await rt.gateway.write(
+        DeviceCommand(
+            device_id="fresh_air_plant",
+            point="fresh_air_unit_2_enable",
+            value=False,
+            actor="test",
+        ),
+        risk=RiskLevel.LOW,
+    )
+    assert mismatched.status is ReceiptStatus.VERIFY_MISMATCH
+    run2 = await rt.gateway.read("fresh_air_plant", "fresh_air_unit_2_run")
+    assert run2.value is True
+
+
+async def test_mock_estop_zeroes_enable_and_run_feedback() -> None:
+    rt = _runtime()
+    await rt.registry.connect_all()
+    await rt.gateway.emergency_stop(actor="test-estop")
+    run = await rt.gateway.read("fresh_air_plant", "fresh_air_unit_1_run")
+    assert run.value is False
+
+
 async def test_power_room_breaker_requires_confirm() -> None:
     rt = _runtime()
     await rt.registry.connect_all()
@@ -239,6 +289,66 @@ async def test_estop_covers_room_outputs_and_zeroes_valves() -> None:
     assert not any(point.endswith("_direction_setpoint") for _, point in points)
     valve = await rt.gateway.read("fresh_air_plant", "air_valve_1_setpoint")
     assert float(valve.value) == 0.0
+
+
+async def test_mock_valve_setpoint_updates_opening_feedback() -> None:
+    """mock 模拟实际开度反馈：写板换阀开度设定后 `_opening` 同步，急停归零。"""
+    rt = _runtime()
+    await rt.registry.connect_all()
+
+    applied = await rt.gateway.write(
+        DeviceCommand(
+            device_id="heat_exchanger_plant",
+            point="hx_1_valve_setpoint",
+            value=25,
+            actor="test",
+        ),
+        risk=RiskLevel.LOW,
+    )
+    assert applied.status is ReceiptStatus.APPLIED
+    opening = await rt.gateway.read("heat_exchanger_plant", "hx_1_valve_opening")
+    assert opening.value == 25
+
+    await rt.gateway.emergency_stop(actor="test-estop")
+    opening = await rt.gateway.read("heat_exchanger_plant", "hx_1_valve_opening")
+    assert opening.value == 0
+
+
+async def test_set_value_skill_sets_direction_and_rejects_wrong_units() -> None:
+    rt = _runtime()
+    await rt.registry.connect_all()
+    ctx = SkillContext(
+        rt.gateway,
+        rt.shadow,
+        rt.registry,
+        rt.resolver,
+        scenes=rt.scenes,
+        session_id="test",
+    )
+    skill = SetValueSkill()
+
+    applied = await skill.run(
+        SetValueArgs(target="diffuser_1_direction_setpoint", value=90), ctx
+    )
+    assert applied.ok
+    reading = await rt.gateway.read("fresh_air_plant", "diffuser_1_direction_setpoint")
+    assert float(reading.value) == 90.0
+
+    out_of_range = await skill.run(
+        SetValueArgs(target="diffuser_1_direction_setpoint", value=400), ctx
+    )
+    assert not out_of_range.ok
+    assert out_of_range.receipts[0].status is ReceiptStatus.REJECTED
+
+    for signal, value in (
+        ("air_valve_1_setpoint", 50),
+        ("fresh_air_unit_1_temp_setpoint", 24),
+        ("fresh_air_unit_1_enable", 1),
+        ("diffuser_1_run", 1),
+    ):
+        rejected = await skill.run(SetValueArgs(target=signal, value=value), ctx)
+        assert not rejected.ok, signal
+        assert not rejected.receipts, signal
 
 
 async def test_skills_can_read_room_signals_and_set_level() -> None:

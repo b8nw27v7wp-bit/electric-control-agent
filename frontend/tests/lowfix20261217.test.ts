@@ -170,12 +170,13 @@ describe('App.vue 卸载清理', () => {
   const boardStop = vi.fn()
   const boardStart = vi.fn().mockResolvedValue(undefined)
   const telemetryStop = vi.fn()
+  const schedulesStop = vi.fn()
 
   beforeEach(() => {
     vi.resetModules()
   })
 
-  it('卸载时同时调用 useTelemetry 与 useSwitchboard 的 stop', async () => {
+  it('卸载时同时调用 useTelemetry、useSwitchboard 与 useSchedules 的 stop', async () => {
     vi.doMock('../src/composables/useSwitchboard', async () => {
       const { ref: vueRef } = await import('vue')
       return {
@@ -245,12 +246,39 @@ describe('App.vue 卸载清理', () => {
         }),
       }
     })
+    vi.doMock('../src/composables/useSchedules', async () => {
+      const { ref: vueRef } = await import('vue')
+      return {
+        useSchedules: () => ({
+          enabled: vueRef(false),
+          running: vueRef(false),
+          timezone: vueRef(''),
+          tasks: vueRef([]),
+          recentRuns: vueRef([]),
+          runsByTask: vueRef({}),
+          runsLoading: vueRef({}),
+          runsError: vueRef({}),
+          loaded: vueRef(false),
+          loading: vueRef(false),
+          error: vueRef(null),
+          busy: vueRef(false),
+          refresh: vi.fn(),
+          start: vi.fn().mockResolvedValue(undefined),
+          stop: schedulesStop,
+          approve: vi.fn(),
+          cancel: vi.fn(),
+          plan: vi.fn(),
+          loadRuns: vi.fn(),
+        }),
+      }
+    })
     for (const name of [
       'AnalyticsSidebar',
       'AuditPanel',
       'ChatPanel',
       'ConfirmDialog',
       'MockDialog',
+      'SchedulePanel',
       'SettingsDialog',
       'TopBar',
     ]) {
@@ -275,5 +303,6 @@ describe('App.vue 卸载清理', () => {
 
     expect(telemetryStop).toHaveBeenCalledTimes(1)
     expect(boardStop).toHaveBeenCalledTimes(1)
+    expect(schedulesStop).toHaveBeenCalledTimes(1)
   })
 })

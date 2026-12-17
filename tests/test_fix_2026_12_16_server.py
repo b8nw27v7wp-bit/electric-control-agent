@@ -956,6 +956,45 @@ def test_chat_llm_error_upstream_detail_is_not_echoed_or_persisted(
         assert "sk-UPSTREAM-SECRET" not in serialized
 
 
+def test_chat_llm_402_reports_actionable_message_without_upstream_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upstream_detail = (
+        "deepseek-chat HTTP 402: {\"error\":{\"message\":\"Insufficient Balance\","
+        "\"code\":\"insufficient_balance_error\"}} sk-UPSTREAM-SECRET"
+    )
+
+    class FailingLLM:
+        async def complete(self, **kwargs: Any) -> LLMTurn:
+            raise LLMError(
+                upstream_detail,
+                status_code=402,
+                provider_code="insufficient_balance_error",
+            )
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr("switchboard.server.build_llm", lambda *a, **k: FailingLLM())
+    runtime = _runtime(history_dir=tmp_path / "history")
+    app = create_app(runtime, fake_llm_config())
+    with TestClient(app) as client:
+        response = client.post("/api/chat", json={"message": "hi"})
+        assert response.status_code == 502
+        detail = response.json()["detail"]
+        assert "余额不足" in detail
+        assert upstream_detail not in response.text
+        assert "sk-UPSTREAM-SECRET" not in response.text
+
+        sid = client.get("/api/history/sessions").json()["sessions"][0]["session_id"]
+        messages = client.get(f"/api/history/sessions/{sid}").json()["messages"]
+        assert messages[-1]["role"] == "error"
+        assert "余额不足" in messages[-1]["text"]
+        serialized = json.dumps(messages, ensure_ascii=False)
+        assert upstream_detail not in serialized
+        assert "sk-UPSTREAM-SECRET" not in serialized
+
+
 # --------------------------------------------------------------------------- #
 # LOW：畸形 Origin / base_url 不产生 500；testserver Host 仅测试放行
 # --------------------------------------------------------------------------- #

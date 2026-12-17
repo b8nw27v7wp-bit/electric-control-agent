@@ -4,7 +4,7 @@
 `frontend/src/style.css` 一个文件里：不用预处理器、不引 UI 组件库、组件不写行内样式。
 **改样式先改这张表里的数值，再改 CSS；两边必须一致。**
 
-当前基线：2026-12-14，Inter 可变字体 + 15px 正文基准。
+当前基线：2026-12-17（新增定时任务面板），Inter 可变字体 + 15px 正文基准。
 
 ---
 
@@ -97,6 +97,7 @@ Vite 自动生成，不需要手改引用。
 |---|---|
 | `#bfdcc8` | `.chip-ok` 绿描边 |
 | `#f0c2c6` | `.chip-bad`、`.banner`、危险按钮的描边 |
+| `#f0d2b3` | `.chip-warn`、天气过期徽标、`.schedule-notice.is-warn` 的橙描边 |
 | `#fff5f5` | 错误气泡底、banner 底 |
 
 **禁令**：不引入第二套主色；不用渐变做装饰（热力图图例的色阶是数据编码，不算装饰）；
@@ -116,6 +117,9 @@ Vite 自动生成，不需要手改引用。
 ├─ .main-column     flex column，gap 0
 │  ├─ ChatPanel      .panel（标题行含：对话 · 历史会话下拉/重命名/删除 ·
 │  │                 模型下拉 · 模型名 · 新会话；两组控件用 .chat-control-group 分隔）
+│  ├─ SchedulePanel  .panel（标题行含：任务数/待批准/时区 · 调度器状态 chip ·
+│  │                 刷新 · 规划天气任务；列表项含状态、动作参数、下次/最近执行、
+│  │                 批准/续期/重新批准/取消与执行记录折叠）
 │  └─ AuditPanel     .panel
 └─ .analytics       flex column，gap 0，border-left，sticky top 66px
    ├─ 实时用电        .panel
@@ -161,6 +165,7 @@ Vite 自动生成，不需要手改引用。
 | `.sql-result` | 边框 `--line`，radius 10，白底 | `/sql` 结果块；头部 `--soft` 底，左侧 12px 语句、右侧 11px 耗时（tabular-nums） |
 | `.sql-table` | 13px，表头 12px/600 | 与审计/状态同一套分隔线；数值列 `tabular-nums` 右对齐，`NULL` 用 `--muted`；最多 200 行、340px 内滚动 |
 | `.audit-row` | grid `68px | 1.4fr | 1fr | 90px`，13px，行底线 `--soft` | 时间列 `tabular-nums`；"what/why" 单行省略 |
+| `.schedule-row` | grid `minmax(0,1fr) auto`，gap 10px，行底线 `--soft` | 任务名 14px/600，元信息 12px，时间 `tabular-nums`；执行记录折叠 11px summary + 12px 行；窄屏单列 |
 | `.toast` | 底部居中，底 `--text`，radius 8，14px | 2.6s 自动消失；`.bad` 变红 |
 | `.modal` | 遮罩 `rgba(29,29,31,.28)`，z-index 50 | 确认 / 模拟 / 设置三层互斥，靠 `v-if` 控制 |
 | `.modal-card` | 宽 `min(520px, 100vw-40px)`，radius 12，padding 18 | 确认与模拟弹窗 |
@@ -189,6 +194,7 @@ Vite 自动生成，不需要手改引用。
 | 审计状态 | `applied` 绿；`rejected` / `verify_mismatch` / `failed` 红；`unverified` / `confirm_pending` 橙 |
 | 审计降级 | 通栏 `.banner`，红底红字，说明"落盘端未接受记录，操作仍会执行" |
 | 急停 | 红底白字；触发后出现「复位」ghost 按钮 |
+| 定时任务 | 批准状态 chip：`approved` 绿、`pending_approval` / `needs_reapproval` 橙、取消/过期中性灰；调度器未运行橙 chip + 正文提示；执行结果 `成功` 绿、`失败`/`需重新批准` 红、`跳过`/`错过` 橙；急停闩锁下批准按钮禁用 |
 | 实时指示灯 | `.live-dot` 绿点 + 2.4s 呼吸光晕，仅表示采样在跑，不表示设备健康 |
 | 探测结果 | 成功绿字，失败红字，均带具体原因或耗时 |
 | 鉴权 | 顶栏**不提供** token 输入框（个人本机场景不需要）。非本机部署时由 localStorage 的 `switchboard.token` 预置，或由反向代理注入 `Authorization`，见 `docs/ops-runbook.md` §5 |

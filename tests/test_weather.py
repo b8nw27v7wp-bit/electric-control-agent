@@ -134,6 +134,7 @@ def _temp_context(
     *,
     weather: WeatherService | None,
     temp_initial: float = 24.0,
+    temp_hi_initial: float = 26.0,
     rules_extra: list[dict[str, Any]] | None = None,
 ):
     policy = PolicyConfig.model_validate(
@@ -155,7 +156,11 @@ def _temp_context(
         **TEMP_PROFILE,
         "transport": {
             "kind": "mock",
-            "initial": {**TEMP_PROFILE["transport"]["initial"], "temp": temp_initial},
+            "initial": {
+                **TEMP_PROFILE["transport"]["initial"],
+                "temp": temp_initial,
+                "temp_hi": temp_hi_initial,
+            },
         },
     }
     gateway, registry, _ = make_rig(profile=profile, policy_config=policy)
@@ -373,6 +378,102 @@ async def test_apply_weather_setpoint_writes_26_and_skips_within_deadband() -> N
     assert len(gateway.audit.recent(100)) == before + 1
 
 
+async def test_apply_weather_setpoint_adjusts_multiple_targets_with_deadband() -> None:
+    config = _weather_config(
+        target_signals=["supply_temp_setpoint", "supply_temp_hi_setpoint"]
+    )
+    assert config.effective_target_signals == (
+        "supply_temp_setpoint",
+        "supply_temp_hi_setpoint",
+    )
+    service = WeatherService(config, CountingProvider(), now=lambda: NOW)
+    gateway, registry, ctx = _temp_context(
+        weather=service, temp_initial=24.0, temp_hi_initial=24.0
+    )
+    await registry.connect_all()
+    before = len(gateway.audit.recent(100))
+
+    first = await ApplyWeatherSetpointSkill().run(ApplyWeatherSetpointArgs(), ctx)
+    assert first.ok, first.summary
+    assert first.data["target_c"] == 26.0
+    assert first.data["signals"] == [
+        "supply_temp_setpoint",
+        "supply_temp_hi_setpoint",
+    ]
+    assert first.data["skipped"] is False
+    assert len(first.receipts) == 2
+    assert all(receipt.verified for receipt in first.receipts)
+    assert float((await gateway.read("board", "temp")).value) == 26.0
+    assert float((await gateway.read("board", "temp_hi")).value) == 26.0
+    records = [r for r in gateway.audit.recent(100) if r.kind == "command"]
+    assert len(records) == before + 2
+
+    second = await ApplyWeatherSetpointSkill().run(ApplyWeatherSetpointArgs(), ctx)
+    assert second.ok
+    assert second.data["skipped"] is True
+    assert second.receipts == []
+    assert "全部 2 台" in second.summary
+
+
+async def test_apply_weather_setpoint_skips_only_targets_within_deadband() -> None:
+    config = _weather_config(
+        target_signals=["supply_temp_setpoint", "supply_temp_hi_setpoint"]
+    )
+    service = WeatherService(config, CountingProvider(), now=lambda: NOW)
+    # temp_hi 初值 26.0 已经等于目标 26.0，应在死区内跳过；temp 仍从 24 调至 26
+    gateway, registry, ctx = _temp_context(
+        weather=service, temp_initial=24.0, temp_hi_initial=26.0
+    )
+    await registry.connect_all()
+
+    result = await ApplyWeatherSetpointSkill().run(ApplyWeatherSetpointArgs(), ctx)
+    assert result.ok, result.summary
+    assert len(result.receipts) == 1
+    assert result.receipts[0].point == "temp"
+    assert result.data["written_signals"] == ["supply_temp_setpoint"]
+    assert len(result.data["skipped_targets"]) == 1
+    assert "跳过" in result.summary
+    assert float((await gateway.read("board", "temp")).value) == 26.0
+    assert float((await gateway.read("board", "temp_hi")).value) == 26.0
+
+
+def test_weather_config_target_signals_validation() -> None:
+    base = load_weather_config("config/weather.yaml")
+    assert base is not None
+    assert base.effective_target_signals == (
+        "fresh_air_unit_1_temp_setpoint",
+        "fresh_air_unit_2_temp_setpoint",
+        "ahu_1_temp_setpoint",
+        "ahu_2_temp_setpoint",
+    )
+    with pytest.raises(ValueError, match="必须包含 target_signal"):
+        WeatherConfig.model_validate(
+            {
+                "location_name": "x",
+                "target_signal": "a",
+                "target_signals": ["b"],
+                "default_target_c": 22,
+            }
+        )
+    with pytest.raises(ValueError, match="重复"):
+        WeatherConfig.model_validate(
+            {
+                "location_name": "x",
+                "target_signal": "a",
+                "target_signals": ["a", "a"],
+                "default_target_c": 22,
+            }
+        )
+    single = WeatherConfig.model_validate(
+        {
+            "location_name": "x",
+            "target_signal": "a",
+            "default_target_c": 22,
+        }
+    )
+    assert single.effective_target_signals == ("a",)
+
+
 async def test_apply_weather_setpoint_does_not_write_on_weather_failure() -> None:
     service = WeatherService(_weather_config(), FailingProvider(), now=lambda: NOW)
     gateway, registry, ctx = _temp_context(weather=service)
@@ -453,6 +554,15 @@ async def test_shipped_config_wires_temperature_setpoint_weather_and_policy() ->
     assert spec.effective_writable and spec.unit == "°C"
     assert (spec.min_value, spec.max_value) == (18, 28)
     assert spec.emergency_stop is False
+    assert rt.weather.config.effective_target_signals == (
+        "fresh_air_unit_1_temp_setpoint",
+        "fresh_air_unit_2_temp_setpoint",
+        "ahu_1_temp_setpoint",
+        "ahu_2_temp_setpoint",
+    )
+    for target in rt.weather.config.effective_target_signals:
+        _, target_spec = rt.resolver.resolve(target)
+        assert target_spec.effective_writable and target_spec.unit == "°C"
     await rt.start()
 
     # 通过真实 policy.yaml 校验：25℃ 放行、35℃ 被量程拒绝

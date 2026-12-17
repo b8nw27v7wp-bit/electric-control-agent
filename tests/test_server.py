@@ -348,6 +348,25 @@ def test_mock_seed_updates_shadow_state(client: TestClient) -> None:
     assert body["reading"]["quality"] == "good"
 
 
+def test_mock_seed_control_point_updates_feedback_in_state(client: TestClient) -> None:
+    """设备调试预置启停/开度设定时，运行/实际开度反馈与影子状态同步更新。"""
+    client.post(
+        "/api/mock/seed",
+        json={"device": "fresh_air_plant", "point": "fresh_air_unit_1_enable", "value": False},
+    )
+    client.post(
+        "/api/mock/seed",
+        json={"device": "heat_exchanger_plant", "point": "hx_1_valve_setpoint", "value": 35},
+    )
+    devices = {item["id"]: item for item in client.get("/api/state").json()["devices"]}
+    fresh = {point["name"]: point["value"] for point in devices["fresh_air_plant"]["points"]}
+    hx = {point["name"]: point["value"] for point in devices["heat_exchanger_plant"]["points"]}
+    assert fresh["fresh_air_unit_1_enable"] is False
+    assert fresh["fresh_air_unit_1_run"] is False
+    assert hx["hx_1_valve_setpoint"] == 35
+    assert hx["hx_1_valve_opening"] == 35
+
+
 def make_little_endian_runtime(tmp_path):
     devices = tmp_path / "devices"
     devices.mkdir()

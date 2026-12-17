@@ -221,15 +221,19 @@ switchboard serve                   # Web 界面，默认 http://127.0.0.1:8080/
 # 对话示例：每天早上 8 点根据宁波市海曙区天气调整新风机房送风温度
 # Agent 调 create_schedule 后任务为待批准状态，不会直接执行
 switchboard schedule list            # 查看任务、批准状态、下次执行时间
+switchboard schedule plan [--preview] # 按 weather.yaml 的 auto_plan 规划待批准天气任务
 switchboard schedule approve TASK_ID # 人工批准；之后 serve 运行时到点无人值守执行
 switchboard schedule cancel TASK_ID  # 取消任务并作废授权
 ```
 
-- 天气配置在 `config/weather.yaml`（地点固定宁波市海曙区；默认 Open-Meteo，可用 `provider.kind: mock` 离线演示）。
+- 天气配置在 `config/weather.yaml`（地点固定宁波市海曙区；默认 Open-Meteo，可用 `provider.kind: mock` 离线演示；`display` 控制对话框右上角天气徽标，`auto_plan` 控制自动任务规划模板）。
+- `GET /api/weather` 提供当前天气（上游失败为 200 + `available=false`）；对话框头部右上角显示天气状况、当前气温与当天高低温。
+- `serve` 启动时若 `runtime.yaml` 的 `scheduler.auto_plan_weather` 与 `weather.yaml` 的 `auto_plan.enabled` 均为真，会幂等创建一条**待人工批准**的天气调温任务；也可用 `POST /api/schedules/plan`、`switchboard schedule plan`、Web 面板「规划天气任务」或 Agent `plan_weather_schedule` 触发，绝不自动批准。
+- Web 页面的「定时任务」面板（位于对话与审计之间）轮询 `GET /api/schedules`，展示批准状态、计划、下次/最近执行与到期信息，支持批准/续期/重新批准、取消与展开执行记录；急停闩锁生效时禁用批准，调度器未运行时给出提示。
 - 温度设定点为 `fresh_air_plant.fresh_air_unit_1_temp_setpoint`（信号 `fresh_air_unit_1_temp_setpoint`，现场 18..28℃）。
 - 调度器只在 `switchboard serve` 运行时执行；部署时应让 `serve` 作为后台服务常驻。
 - 无人值守授权绑定批准时的确认策略指纹与急停代次；策略确认规则变化或急停后自动失效，需要重新批准。
-- 新接口：`GET /api/schedules`、`GET /api/schedules/{id}/runs`、`POST /api/schedules/{id}/approve`、`DELETE /api/schedules/{id}`。
+- 新接口：`GET /api/weather`、`POST /api/schedules/plan`、`GET /api/schedules`、`GET /api/schedules/{id}/runs`、`POST /api/schedules/{id}/approve`、`DELETE /api/schedules/{id}`。
 
 策略热更新（运行中的 `serve` 进程）：先 `switchboard policy check` 自检，再调用
 `POST /api/policy/reload`。坏 YAML / 引用不存在的设备点会返回 400，旧策略继续生效；
@@ -394,6 +398,7 @@ Agent 循环与工具分发、多厂商 LLM 适配
 （默认 poll 1s，可切 pull）、审计 JSONL 落盘（轮转、降级标记、`warning` 字段、
 `audit --file` 历史查询）、
 HTTP API + 极简 Web（对话、设备状态、急停、审计、确认弹窗、场景按钮、
+定时任务面板：任务列表/批准/续期/重新批准/取消、执行记录与一键规划天气任务；
 虚拟设备初值与故障注入、右侧可滚动栏：功率/用电/电压/电流折线、实时热力图与设备状态；
 对话记录与用电/回路功率采样持久化到 SQLite（`history/history.db`，默认关闭，
 `runtime.yaml` 的 `history.enabled` 打开），页面刷新或服务重启后自动接上，
@@ -434,8 +439,8 @@ zip；运维步骤见 [`docs/ops-runbook.md`](docs/ops-runbook.md)，交付评�
 `switchboard selftest` 覆盖 9 个环节：初始读取、写后回读、越界拒绝、
 跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性与审计未降级——当前 9/9 通过，
 且自检关闭调度器与使用历史，不写共享急停闩锁/定时任务库/历史库（可连续重复执行）。
-`tests/` 880 项（879 passed / 1 skipped，跳过项为 Windows 无符号链接权限的归档用例；
-2026-12-17 回归口径；前端 vitest 18 文件 / 106 项），
+`tests/` 1036 项（1035 passed / 1 skipped，跳过项为 Windows 无符号链接权限的归档用例；
+2026-12-17 回归口径；前端 vitest 20 文件 / 138 项，含定时任务面板 `schedules.test.ts` 21 项），
 其中 `tests/test_security.py` 68 项安全回归（鉴权、CSRF/Host、密钥不回显、路径遍历、
 SQL 控制台护栏、字段与请求体上限、安全响应头），覆盖四类策略规则正/反例矩阵、字序与
 mock seed 字序回归、非独占告警、`hardware_check.py` / `word_order_probe.py` / `soak.py` /

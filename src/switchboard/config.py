@@ -47,8 +47,14 @@ from switchboard.skills.builtin.schedule import (
     CancelScheduleSkill,
     CreateScheduleSkill,
     ListSchedulesSkill,
+    PlanWeatherScheduleSkill,
 )
-from switchboard.skills.builtin.switch import SetLevelSkill, SetSwitchSkill
+from switchboard.skills.builtin.switch import (
+    SetLevelSkill,
+    SetSwitchesSkill,
+    SetSwitchSkill,
+    SetValueSkill,
+)
 from switchboard.skills.builtin.temperature import (
     ApplyWeatherSetpointSkill,
     GetWeatherSkill,
@@ -584,7 +590,9 @@ def default_skills() -> list[Skill[Any]]:
         ListDevicesSkill(),
         ReadMeterSkill(),
         SetSwitchSkill(),
+        SetSwitchesSkill(),
         SetLevelSkill(),
+        SetValueSkill(),
         SetSceneSkill(),
         SetTemperatureSkill(),
         GetWeatherSkill(),
@@ -592,6 +600,7 @@ def default_skills() -> list[Skill[Any]]:
         CreateScheduleSkill(),
         ListSchedulesSkill(),
         CancelScheduleSkill(),
+        PlanWeatherScheduleSkill(),
         QueryHistorySkill(),
         UpdateHistorySkill(),
         EmergencyStopSkill(),

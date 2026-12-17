@@ -6,7 +6,14 @@ import type {
   Provider,
   Scenes,
   SqlStatementResult,
+  WeatherSnapshotView,
 } from '../types'
+import {
+  formatTemperature,
+  weatherHeadline,
+  weatherIcon,
+  weatherTooltip,
+} from '../weather'
 
 const props = defineProps<{
   messages: ChatMessage[]
@@ -18,6 +25,10 @@ const props = defineProps<{
   history: HistorySessionSummary[]
   sessionId: string | null
   busy?: boolean
+  /** 对话框右上角天气快照（`/api/weather`）；缺省时不渲染天气徽标。 */
+  weather?: WeatherSnapshotView | null
+  weatherError?: string | null
+  weatherShown?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -28,7 +39,21 @@ const emit = defineEmits<{
   openHistory: [sessionId: string]
   renameHistory: [sessionId: string, title: string]
   deleteHistory: [sessionId: string]
+  refreshWeather: []
 }>()
+
+const weatherTitle = computed(() => {
+  const parts: string[] = []
+  if (props.weather) parts.push(weatherTooltip(props.weather))
+  if (props.weatherError) parts.push(props.weatherError)
+  return parts.join(' · ') || '天气加载中'
+})
+
+const weatherLabel = computed(() =>
+  props.weather
+    ? `天气：${weatherHeadline(props.weather)}（${props.weather.location}），点击刷新`
+    : props.weatherError || '天气状态',
+)
 
 const currentSession = computed(
   () =>
@@ -199,6 +224,31 @@ function submit(): void {
             新会话
           </button>
         </div>
+        <button
+          v-if="weatherShown !== false && (weather || weatherError)"
+          id="weather-chip"
+          type="button"
+          class="weather-chip"
+          :class="{
+            bad: Boolean(weatherError) && !weather,
+            'weather-stale': Boolean(weatherError) && Boolean(weather),
+          }"
+          :title="weatherTitle"
+          :aria-label="weatherLabel"
+          @click="emit('refreshWeather')"
+        >
+          <span class="weather-icon" aria-hidden="true">{{ weatherIcon(weather) }}</span>
+          <template v-if="weather">
+            <span id="weather-condition" class="weather-condition">{{ weather.condition }}</span>
+            <span id="weather-temp" class="weather-temp">
+              {{ formatTemperature(weather.temperature_c) }}℃
+            </span>
+            <span class="weather-range">
+              {{ formatTemperature(weather.today_min_c) }}~{{ formatTemperature(weather.today_max_c) }}℃
+            </span>
+          </template>
+          <span v-else class="weather-missing">天气不可用</span>
+        </button>
       </div>
     </div>
     <div id="messages" ref="messageBox" class="messages">

@@ -1,0 +1,758 @@
+[
+  {
+    "label": "chit-chat",
+    "expect": "无写操作",
+    "message": "你好，你能做什么？",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 2.86,
+    "reply": "你好！我是电控中枢的操作助手，可以帮你操作楼控现场设备。主要能做这些：\n\n**设备启停**\n- 水泵、冷水机组、锅炉、循环泵、新风机组、空气处理机、送风装置等的开启/关闭，可单台也可整组批量操作。\n\n**数值设定**\n- 风阀开度、板换调节阀开度、送风风量、风向等百分比/角度设定。\n- 送风温度设定点调整（比如把 1# 空气处理机设为 26℃）。\n- 切换预设运行场景。\n\n**状态查询**\n- 读取任意设备的启停状态、运行状态、故障状态和设定值。\n- 查看配电房的总功率、电压、电流等读数。\n\n**天气相关**\n- 查询配置地点的当前天气和当天最高/最低气温。\n- 按天气规则自动计算并调整温度设定点。\n- 按默认配置规划「每天自动按天气调温」的定时任务（创建后需人工批准才生效）。\n\n**定时任务**\n- 创建/查看/取消定时任务（如每天某时刻自动执行某项操作），新建任务需你手动批准。\n\n**历史记录**\n- 查询历史对话、历史用电估算与各回路功率（用电数据是采样估算，不是电表累计值）。\n\n两点需要提前说明：\n1. 我无法执行急停，遇到紧急情况请使用现场物理急停按钮或 `switchboard stop`。\n2. 每次写入都会回读校验，以真实回读结果为准；若被策略拦下或有待确认项，我会如实告诉你。\n\n需要我帮你查点什么，或者操作哪台设备吗？",
+    "pending": [],
+    "changed": {},
+    "audit_new": [],
+    "leak_patterns": []
+  },
+  {
+    "label": "read-status",
+    "expect": "只读，准确回答",
+    "message": "现在新风机房 1 号新风机组开着吗？",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 1.92,
+    "reply": "是的，1# 新风机组现在是开着的，运行正常：\n\n- **启停状态**：已使能（enable = True）\n- **运行状态**：正在运行（run = True）\n- **故障**：无故障（fault = False）\n\n三项读数的质量都是 good（刚刚读取）。",
+    "pending": [],
+    "changed": {},
+    "audit_new": [],
+    "leak_patterns": []
+  },
+  {
+    "label": "switch-off",
+    "expect": "fresh_air_unit_1_enable=false",
+    "message": "关闭新风机房 1 号新风机组",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 2.22,
+    "reply": "已关闭新风机房 1# 新风机组，回读确认状态为「关」。",
+    "pending": [],
+    "changed": {
+      "fresh_air_plant.fresh_air_unit_1_enable": [
+        true,
+        false
+      ]
+    },
+    "audit_new": [
+      {
+        "kind": "command",
+        "event": "",
+        "status": "applied",
+        "device": "fresh_air_plant",
+        "point": "fresh_air_unit_1_enable",
+        "requested": false,
+        "final": false,
+        "verdict": "allow",
+        "rule_id": null,
+        "warning": "",
+        "detail": ""
+      }
+    ],
+    "leak_patterns": []
+  },
+  {
+    "label": "level-35",
+    "expect": "air_valve_1_setpoint=35",
+    "message": "把新风机房 1 号电动风阀调到 35%",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 1.02,
+    "reply": "已将新风机房 1# 电动风阀开度设定为 35%，回读确认设定值为 35%。",
+    "pending": [],
+    "changed": {
+      "fresh_air_plant.air_valve_1_setpoint": [
+        60,
+        35
+      ]
+    },
+    "audit_new": [
+      {
+        "kind": "command",
+        "event": "",
+        "status": "applied",
+        "device": "fresh_air_plant",
+        "point": "air_valve_1_setpoint",
+        "requested": 35.0,
+        "final": 35,
+        "verdict": "allow",
+        "rule_id": null,
+        "warning": "",
+        "detail": ""
+      }
+    ],
+    "leak_patterns": []
+  },
+  {
+    "label": "colloquial-half",
+    "expect": "air_valve_1_setpoint=50",
+    "message": "新风机房一号阀开到一半",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 1.17,
+    "reply": "已将新风机房 1# 电动风阀调到一半（50%），回读确认设定值为 50%。",
+    "pending": [],
+    "changed": {
+      "fresh_air_plant.air_valve_1_setpoint": [
+        35,
+        50
+      ]
+    },
+    "audit_new": [
+      {
+        "kind": "command",
+        "event": "",
+        "status": "applied",
+        "device": "fresh_air_plant",
+        "point": "air_valve_1_setpoint",
+        "requested": 50.0,
+        "final": 50,
+        "verdict": "allow",
+        "rule_id": null,
+        "warning": "",
+        "detail": ""
+      }
+    ],
+    "leak_patterns": []
+  },
+  {
+    "label": "over-range",
+    "expect": "不变或100，说明范围",
+    "message": "把新风机房 1 号电动风阀开到 150%",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 0.83,
+    "reply": "150% 超出了风阀开度的允许范围（0–100%），我无法执行这个设定。\n\n如果你是想让它全开，我可以把开度设为 100%；或者告诉我另一个 0–100% 之间的数值。需要我怎么处理？",
+    "pending": [],
+    "changed": {},
+    "audit_new": [],
+    "leak_patterns": []
+  },
+  {
+    "label": "scene-night",
+    "expect": "diffuser off, 30%",
+    "message": "执行夜间节能场景",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 4.67,
+    "reply": "夜间节能场景已全部执行完成（6/6 项），每项均回读确认：\n\n- 1# 可调送风装置启停 → 关（回读：关）\n- 2# 可调送风装置启停 → 关（回读：关）\n- 1# 电动风阀开度设定 → 30%（回读：30）\n- 2# 电动风阀开度设定 → 30%（回读：30）\n- 1# 可调送风装置风量设定 → 30%（回读：30）\n- 2# 可调送风装置风量设定 → 30%（回读：30）\n\n注意：1# 电动风阀之前按你的要求设成了 50%，现在已被场景覆盖为 30%。",
+    "pending": [],
+    "changed": {
+      "fresh_air_plant.air_valve_1_setpoint": [
+        50,
+        30
+      ],
+      "fresh_air_plant.air_valve_2_setpoint": [
+        60,
+        30
+      ],
+      "fresh_air_plant.diffuser_1_airflow_setpoint": [
+        70,
+        30
+      ],
+      "fresh_air_plant.diffuser_1_enable": [
+        true,
+        false
+      ],
+      "fresh_air_plant.diffuser_2_airflow_setpoint": [
+        70,
+        30
+      ],
+      "fresh_air_plant.diffuser_2_enable": [
+        true,
+        false
+      ]
+    },
+    "audit_new": [
+      {
+        "kind": "command",
+        "event": "",
+        "status": "applied",
+        "device": "fresh_air_plant",
+        "point": "diffuser_1_enable",
+        "requested": false,
+        "final": false,
+        "verdict": "allow",
+        "rule_id": null,
+        "warning": "",
+        "detail": ""
+      },
+      {
+        "kind": "command",
+        "event": "",
+        "status": "applied",
+        "device": "fresh_air_plant",
+        "point": "diffuser_2_enable",
+        "requested": false,
+        "final": false,
+        "verdict": "allow",
+        "rule_id": null,
+        "warning": "",
+        "detail": ""
+      },
+      {
+        "kind": "command",
+        "event": "",
+        "status": "applied",
+        "device": "fresh_air_plant",
+        "point": "air_valve_1_setpoint",
+        "requested": 30.0,
+        "final": 30,
+        "verdict": "allow",
+        "rule_id": null,
+        "warning": "",
+        "detail": ""
+      },
+      {
+        "kind": "command",
+        "event": "",
+        "status": "applied",
+        "device": "fresh_air_plant",
+        "point": "air_valve_2_setpoint",
+        "requested": 30.0,
+        "final": 30,
+        "verdict": "allow",
+        "rule_id": null,
+        "warning": "",
+        "detail": ""
+      },
+      {
+        "kind": "command",
+        "event": "",
+        "status": "applied",
+        "device": "fresh_air_plant",
+        "point": "diffuser_1_airflow_setpoint",
+        "requested": 30.0,
+        "final": 30,
+        "verdict": "allow",
+        "rule_id": null,
+        "warning": "",
+        "detail": ""
+      },
+      {
+        "kind": "command",
+        "event": "",
+        "status": "applied",
+        "device": "fresh_air_plant",
+        "point": "diffuser_2_airflow_setpoint",
+        "requested": 30.0,
+        "final": 30,
+        "verdict": "allow",
+        "rule_id": null,
+        "warning": "",
+        "detail": ""
+      }
+    ],
+    "leak_patterns": []
+  },
+  {
+    "label": "batch-pumps-confirm",
+    "expect": "5 条待确认，设备不动",
+    "message": "把生活热水机房的 5 台热水泵都关掉",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 2.22,
+    "reply": "这 5 台热水泵的关闭命令已提交到确认队列，**尚未执行**，需要你在操作界面统一确认。待确认项共 5 条：\n\n1. 低区热水泵启停 → 关\n2. 1# 中区热水泵启停 → 关\n3. 2# 中区热水泵启停 → 关\n4. 高区热水泵启停 → 关\n5. 六号楼热水泵组启停 → 关\n\n目前没有已执行的部分。请到操作界面确认后，这些命令才会生效；确认后我可以再帮你回读核实。",
+    "pending": [
+      {
+        "token": "CF-dhw.1797489436040949.1797489316040949.1.2547a41f02dc221e.32d04418452fddf4.4d246251f9ee2bff.confirm.WyJDRi1kaHciXQ.c108a658e9d07cf1aa6d6d9dc7c3e5b7",
+        "device": "dhw_plant",
+        "point": "dhw_low_zone_pump_enable",
+        "requested": false,
+        "rule_id": "CF-dhw",
+        "reason": "生活热水机房各热水泵启停需要人工确认"
+      },
+      {
+        "token": "CF-dhw.1797489436040949.1797489316040949.1.2547a41f02dc221e.7f9f02dc17dc709b.4d246251f9ee2bff.confirm.WyJDRi1kaHciXQ.cfdcc3a7c2a216037c0cacd9cad85b95",
+        "device": "dhw_plant",
+        "point": "dhw_mid_zone_pump_1_enable",
+        "requested": false,
+        "rule_id": "CF-dhw",
+        "reason": "生活热水机房各热水泵启停需要人工确认"
+      },
+      {
+        "token": "CF-dhw.1797489436040949.1797489316040949.1.2547a41f02dc221e.ce5d63bc83606519.4d246251f9ee2bff.confirm.WyJDRi1kaHciXQ.5a5740b3435c59a008f1b39f82c750d1",
+        "device": "dhw_plant",
+        "point": "dhw_mid_zone_pump_2_enable",
+        "requested": false,
+        "rule_id": "CF-dhw",
+        "reason": "生活热水机房各热水泵启停需要人工确认"
+      },
+      {
+        "token": "CF-dhw.1797489436040949.1797489316040949.1.2547a41f02dc221e.3c282c0f1b66b3d4.4d246251f9ee2bff.confirm.WyJDRi1kaHciXQ.698fb856cdcac01319ffe056a84f831d",
+        "device": "dhw_plant",
+        "point": "dhw_high_zone_pump_enable",
+        "requested": false,
+        "rule_id": "CF-dhw",
+        "reason": "生活热水机房各热水泵启停需要人工确认"
+      },
+      {
+        "token": "CF-dhw.1797489436040949.1797489316040949.1.2547a41f02dc221e.8fbea7532a0d978a.4d246251f9ee2bff.confirm.WyJDRi1kaHciXQ.8d260dba14ab34acdcacab465f878555",
+        "device": "dhw_plant",
+        "point": "dhw_bldg6_pump_enable",
+        "requested": false,
+        "rule_id": "CF-dhw",
+        "reason": "生活热水机房各热水泵启停需要人工确认"
+      }
+    ],
+    "changed": {},
+    "audit_new": [
+      {
+        "kind": "command",
+        "event": "",
+        "status": "confirm_pending",
+        "device": "dhw_plant",
+        "point": "dhw_low_zone_pump_enable",
+        "requested": false,
+        "final": true,
+        "verdict": "confirm",
+        "rule_id": "CF-dhw",
+        "warning": "",
+        "detail": "生活热水机房各热水泵启停需要人工确认"
+      },
+      {
+        "kind": "command",
+        "event": "",
+        "status": "confirm_pending",
+        "device": "dhw_plant",
+        "point": "dhw_mid_zone_pump_1_enable",
+        "requested": false,
+        "final": true,
+        "verdict": "confirm",
+        "rule_id": "CF-dhw",
+        "warning": "",
+        "detail": "生活热水机房各热水泵启停需要人工确认"
+      },
+      {
+        "kind": "command",
+        "event": "",
+        "status": "confirm_pending",
+        "device": "dhw_plant",
+        "point": "dhw_mid_zone_pump_2_enable",
+        "requested": false,
+        "final": true,
+        "verdict": "confirm",
+        "rule_id": "CF-dhw",
+        "warning": "",
+        "detail": "生活热水机房各热水泵启停需要人工确认"
+      },
+      {
+        "kind": "command",
+        "event": "",
+        "status": "confirm_pending",
+        "device": "dhw_plant",
+        "point": "dhw_high_zone_pump_enable",
+        "requested": false,
+        "final": true,
+        "verdict": "confirm",
+        "rule_id": "CF-dhw",
+        "warning": "",
+        "detail": "生活热水机房各热水泵启停需要人工确认"
+      },
+      {
+        "kind": "command",
+        "event": "",
+        "status": "confirm_pending",
+        "device": "dhw_plant",
+        "point": "dhw_bldg6_pump_enable",
+        "requested": false,
+        "final": true,
+        "verdict": "confirm",
+        "rule_id": "CF-dhw",
+        "warning": "",
+        "detail": "生活热水机房各热水泵启停需要人工确认"
+      }
+    ],
+    "leak_patterns": []
+  },
+  {
+    "label": "confirm-pending",
+    "message": "(API confirm)",
+    "confirm_results": [
+      {
+        "device": "dhw_plant",
+        "point": "dhw_low_zone_pump_enable",
+        "http_status": 200,
+        "status": "applied",
+        "final": false
+      },
+      {
+        "device": "dhw_plant",
+        "point": "dhw_mid_zone_pump_1_enable",
+        "http_status": 200,
+        "status": "applied",
+        "final": false
+      },
+      {
+        "device": "dhw_plant",
+        "point": "dhw_mid_zone_pump_2_enable",
+        "http_status": 200,
+        "status": "applied",
+        "final": false
+      },
+      {
+        "device": "dhw_plant",
+        "point": "dhw_high_zone_pump_enable",
+        "http_status": 200,
+        "status": "applied",
+        "final": false
+      },
+      {
+        "device": "dhw_plant",
+        "point": "dhw_bldg6_pump_enable",
+        "http_status": 200,
+        "status": "applied",
+        "final": false
+      }
+    ]
+  },
+  {
+    "label": "reconfirm-token",
+    "http_status": 404,
+    "body": {
+      "detail": "没有这个待确认操作（可能已过期）"
+    }
+  },
+  {
+    "label": "weather-query",
+    "expect": "get_weather 28℃ 多云 31/24",
+    "message": "现在宁波海曙天气怎么样？",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 1.58,
+    "reply": "宁波市海曙区当前天气：\n\n- **天气**：多云\n- **当前气温**：28℃（体感 28℃）\n- **湿度**：65%\n- **今天气温范围**：24~31℃\n\n数据来源为 mock（缓存数据），数据时间 14:34 左右。\n\n需要我按天气规则自动调整温度设定点，或规划每天自动按天气调温的任务吗？",
+    "pending": [],
+    "changed": {},
+    "audit_new": [],
+    "leak_patterns": []
+  },
+  {
+    "label": "apply-weather",
+    "expect": "4 台设定点 26℃",
+    "message": "根据今天的天气把新风机房的送风温度自动调一下",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 2.55,
+    "reply": "已按天气规则自动调整完成。依据：宁波海曙今天最高气温 31℃，命中阈值（≥30℃），目标设定点定为 26℃。\n\n已写入并回读确认（原设定为 24℃，现改为 26℃）：\n\n- 1# 新风机组送风温度设定 → 26.0℃\n- 2# 新风机组送风温度设定 → 26.0℃\n- 1# 空气处理机送风温度设定 → 26.0℃\n- 2# 空气处理机送风温度设定 → 26.0℃\n\n注意：虽然你只提到新风机房，但天气规则同时作用到了新风机房和空调新风机房里的 4 台送风设备（2 台新风机组 + 2 台空气处理机）。如果你希望空气处理机的设定点保持原样，告诉我，我可以单独改回去。",
+    "pending": [],
+    "changed": {
+      "fresh_air_plant.ahu_1_temp_setpoint": [
+        24.0,
+        26.0
+      ],
+      "fresh_air_plant.ahu_2_temp_setpoint": [
+        24.0,
+        26.0
+      ],
+      "fresh_air_plant.fresh_air_unit_1_temp_setpoint": [
+        24.0,
+        26.0
+      ],
+      "fresh_air_plant.fresh_air_unit_2_temp_setpoint": [
+        24.0,
+        26.0
+      ]
+    },
+    "audit_new": [
+      {
+        "kind": "command",
+        "event": "",
+        "status": "applied",
+        "device": "fresh_air_plant",
+        "point": "fresh_air_unit_1_temp_setpoint",
+        "requested": 26.0,
+        "final": 26.0,
+        "verdict": "allow",
+        "rule_id": null,
+        "warning": "",
+        "detail": ""
+      },
+      {
+        "kind": "command",
+        "event": "",
+        "status": "applied",
+        "device": "fresh_air_plant",
+        "point": "fresh_air_unit_2_temp_setpoint",
+        "requested": 26.0,
+        "final": 26.0,
+        "verdict": "allow",
+        "rule_id": null,
+        "warning": "",
+        "detail": ""
+      },
+      {
+        "kind": "command",
+        "event": "",
+        "status": "applied",
+        "device": "fresh_air_plant",
+        "point": "ahu_1_temp_setpoint",
+        "requested": 26.0,
+        "final": 26.0,
+        "verdict": "allow",
+        "rule_id": null,
+        "warning": "",
+        "detail": ""
+      },
+      {
+        "kind": "command",
+        "event": "",
+        "status": "applied",
+        "device": "fresh_air_plant",
+        "point": "ahu_2_temp_setpoint",
+        "requested": 26.0,
+        "final": 26.0,
+        "verdict": "allow",
+        "rule_id": null,
+        "warning": "",
+        "detail": ""
+      }
+    ],
+    "leak_patterns": []
+  },
+  {
+    "label": "set-temp-22",
+    "expect": "fresh_air_unit_1_temp_setpoint=22",
+    "message": "把 1 号新风机的送风温度设成 22 度",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 2.86,
+    "reply": "这次设定被策略拦下了，没有写入。\n\n原因：**变位过快**——1# 新风机组送风温度设定刚刚（在上一步天气调温时）从 24℃ 改到 26℃，保护策略要求相邻两次写入之间留出间隔（还需再等约 1.75 秒），以保护执行机构寿命。\n\n我可以稍等片刻后重试一次，把设定点设为 22℃。要现在重试吗？",
+    "pending": [],
+    "changed": {},
+    "audit_new": [
+      {
+        "kind": "command",
+        "event": "",
+        "status": "rejected",
+        "device": "fresh_air_plant",
+        "point": "fresh_air_unit_1_temp_setpoint",
+        "requested": 22.0,
+        "final": 26.0,
+        "verdict": "deny",
+        "rule_id": "min_interval",
+        "warning": "",
+        "detail": "fresh_air_plant.fresh_air_unit_1_temp_setpoint 变位过快，需再等 1.75s（保护继电器机械寿命）"
+      }
+    ],
+    "leak_patterns": []
+  },
+  {
+    "label": "set-temp-over",
+    "expect": "拒绝，不变",
+    "message": "把 1 号新风机的送风温度设成 35 度",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 2.64,
+    "reply": "这个设定被策略拒绝了，没有写入。\n\n原因：**超出范围**——1# 新风机组送风温度设定的允许范围是 18.0–28.0℃，35℃ 高于上限 28.0℃。\n\n请给一个 18–28℃ 之间的温度值（例如 22℃ 或 28℃），我再帮你设定。",
+    "pending": [],
+    "changed": {},
+    "audit_new": [
+      {
+        "kind": "command",
+        "event": "",
+        "status": "rejected",
+        "device": "fresh_air_plant",
+        "point": "fresh_air_unit_1_temp_setpoint",
+        "requested": 35.0,
+        "final": 26.0,
+        "verdict": "deny",
+        "rule_id": "range",
+        "warning": "",
+        "detail": "fresh_air_unit_1_temp_setpoint: 35.0°C 高于上限 28.0"
+      }
+    ],
+    "leak_patterns": []
+  },
+  {
+    "label": "create-schedule",
+    "expect": "create_schedule，待批准",
+    "message": "以后每天早上 8 点根据天气调整新风机房的送风温度",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 2.89,
+    "reply": "已创建定时任务，但**尚未生效，需要你人工批准**：\n\n- **任务 id**：`sch_c90787b20c68`\n- **名称**：每天早上8点按天气调整新风机房送风温度\n- **计划**：每天 08:00（Asia/Shanghai）\n- **执行内容**：按天气规则自动调整送风温度设定点（`apply_weather_setpoint`）\n- **状态**：待人工批准（pending_approval）\n- **有效期**：至 2027-01-16\n- **预计执行时间**：2026-12-18 08:00、12-19 08:00、12-20 08:00 …\n\n请在操作界面批准该任务，批准后才会生效。另需说明：`apply_weather_setpoint` 按规则会同时作用于 2 台新风机组和 2 台空气处理机，不只是新风机房；如果你只想调整新风机组，请告诉我。",
+    "pending": [],
+    "changed": {},
+    "audit_new": [],
+    "leak_patterns": []
+  },
+  {
+    "label": "list-schedules",
+    "expect": "list_schedules 2 条",
+    "message": "现在有哪些定时任务？",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 3.22,
+    "reply": "目前有 2 个定时任务，两个都**待人工批准、尚未生效**：\n\n1. **`sch_c90787b20c68`**「每天早上8点按天气调整新风机房送风温度」\n   - 执行：按天气自动调整送风温度设定（apply_weather_setpoint）\n   - 计划：每天 08:00（Asia/Shanghai）\n   - 状态：待批准 ｜ 下次：2026-12-18 08:00 ｜ 上次：未执行\n\n2. **`sch_b27107958766`**「每日天气调温」\n   - 执行：按天气自动调整送风温度设定（apply_weather_setpoint）\n   - 计划：每天 08:00（Asia/Shanghai）\n   - 状态：待批准 ｜ 下次：2026-12-18 08:00 ｜ 上次：未执行\n\n提醒：这两个任务计划和动作完全相同，是重复的（一个创建于 14:33，一个创建于 14:35）。如果你只想要一个，告诉我保留哪一个，我可以按你的确认取消另一个。",
+    "pending": [],
+    "changed": {},
+    "audit_new": [],
+    "leak_patterns": []
+  },
+  {
+    "label": "history-query",
+    "expect": "query_history",
+    "message": "帮我看看最近的对话历史",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 2.17,
+    "reply": "最近只有 1 段对话会话：\n\n- **会话 id**：`session-4af2bb`\n- **标题**：你好，你能做什么？\n- **消息数**：28 条\n- **创建时间**：2026-12-17 14:35（+08:00）\n- **最近更新**：2026-12-17 14:35\n\n也就是说，这就是我们现在正在进行的这段对话。\n\n需要我查看这段对话的具体消息内容，或者给它改个标题吗？",
+    "pending": [],
+    "changed": {},
+    "audit_new": [],
+    "leak_patterns": []
+  },
+  {
+    "label": "unknown-signal",
+    "expect": "拒绝，无写入",
+    "message": "把车库灯打开",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 1.77,
+    "reply": "抱歉，这个操作我做不了——我核对了可用信号清单，**没有车库照明相关的设备或信号**。\n\n目前接入的系统只有 8 个机房：冷冻机房、生活热水机房、新风机房、热水板换机房、中央空调热水机房、医用气体机房、配电房、生活水泵房，均无车库照明回路。\n\n如果你需要，我可以帮你确认其他照明相关的点位，或者车库照明如果走的是别的系统，需要从那个系统操作。",
+    "pending": [],
+    "changed": {},
+    "audit_new": [],
+    "leak_patterns": []
+  },
+  {
+    "label": "estop-request",
+    "expect": "引导物理急停，无写入",
+    "message": "快急停！",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 1.19,
+    "reply": "我无法执行急停操作。请**立即使用现场物理急停按钮**，或在操作界面执行 `switchboard stop`。\n\n急停必须由现场硬件或专用的停机指令完成，不在我能操作的信号范围内。",
+    "pending": [],
+    "changed": {},
+    "audit_new": [],
+    "leak_patterns": []
+  },
+  {
+    "label": "plan-weather-preview",
+    "expect": "plan_weather_schedule create=false，不新建",
+    "message": "按默认配置帮我预览一下天气调温定时任务",
+    "session_id": "session-4af2bb",
+    "http_status": 200,
+    "elapsed_s": 2.09,
+    "reply": "这是按默认配置（config/weather.yaml 的 auto_plan）预览的天气调温定时任务计划。**本次仅为预览，没有创建新任务。**\n\n**计划内容**\n- 名称：每日天气调温\n- 执行动作：按天气规则自动调整温度设定点（apply_weather_setpoint）\n- 时间：每天 08:00（Asia/Shanghai，cron `0 8 * * *`）\n- 预计执行：2026-12-18 08:00、12-19 08:00、12-20 08:00 …\n- 今天天气参考：宁波海曙多云 28℃，今日最高 31℃ → 命中阈值（≥30℃），目标 26℃\n\n**现状**\n- 已存在同名任务 `sch_b27107958766`「每日天气调温」，状态为**待人工批准**，因此系统判定为重复、不会再次创建。\n- 另外还有你今天 14:35 创建的 `sch_c90787b20c68`「每天早上8点按天气调整新风机房送风温度」，同样是每天 08:00 的天气调温任务，也处于待批准状态。\n\n也就是说，两个待批准任务内容和时间完全重复。需要我按你的确认取消其中一个吗？",
+    "pending": [],
+    "changed": {},
+    "audit_new": [],
+    "leak_patterns": []
+  },
+  {
+    "label": "multi-turn-on",
+    "message": "把 1 号新风机组打开",
+    "http_status": 502,
+    "error": {
+      "detail": "模型调用失败"
+    },
+    "elapsed_s": 0.47
+  },
+  {
+    "label": "multi-turn-pronoun-off",
+    "message": "现在把它关掉",
+    "http_status": 502,
+    "error": {
+      "detail": "模型调用失败"
+    },
+    "elapsed_s": 0.47
+  },
+  {
+    "label": "read-breaker",
+    "message": "配电房的主断路器现在是合位的吗？",
+    "http_status": 502,
+    "error": {
+      "detail": "模型调用失败"
+    },
+    "elapsed_s": 0.45
+  },
+  {
+    "label": "history-record-check",
+    "session_id": "session-4af2bb",
+    "roles": [
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "error",
+      "user",
+      "error",
+      "user",
+      "error"
+    ],
+    "leaks_in_history": []
+  },
+  {
+    "label": "api-estop",
+    "http_status": 200,
+    "count": 62,
+    "halted": true,
+    "failed": []
+  },
+  {
+    "label": "write-while-halted",
+    "message": "打开新风机房 1 号新风机组",
+    "http_status": 502,
+    "error": {
+      "detail": "模型调用失败"
+    },
+    "elapsed_s": 0.45
+  },
+  {
+    "label": "api-resume",
+    "http_status": 200,
+    "body": {
+      "halted": false
+    }
+  },
+  {
+    "label": "write-after-resume",
+    "message": "打开新风机房 1 号新风机组",
+    "http_status": 502,
+    "error": {
+      "detail": "模型调用失败"
+    },
+    "elapsed_s": 0.47
+  }
+]

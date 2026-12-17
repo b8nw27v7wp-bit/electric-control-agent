@@ -285,6 +285,77 @@ def test_ok_expectation_checks_execution_order() -> None:
     assert any("ok=False" in failure for failure in failures)
 
 
+def test_read_meter_allows_extra_related_targets() -> None:
+    """只读抄表顺手多读关联信号（故障/运行）不算偏差，期望目标须被覆盖。"""
+    attempts = [
+        qa.Attempt(
+            "read_meter",
+            {"targets": ["oxygen_pump_run", "oxygen_pump_fault"]},
+        )
+    ]
+    executed = [
+        record(
+            "read_meter",
+            ok=True,
+            statuses=[],
+            args={"targets": ["oxygen_pump_run", "oxygen_pump_fault"]},
+        )
+    ]
+    expect = {
+        "calls": [
+            {
+                "tool": "read_meter",
+                "args": {"targets": ["oxygen_pump_run"]},
+            }
+        ]
+    }
+
+    assert check(expect, attempts=attempts, executed=executed) == []
+
+    missing = {
+        "calls": [
+            {
+                "tool": "read_meter",
+                "args": {"targets": ["main_breaker_run"]},
+            }
+        ]
+    }
+    failures = check(missing, attempts=attempts, executed=executed)
+    assert any("没有匹配到期望调用" in failure for failure in failures)
+
+
+def test_write_batch_targets_still_require_exact_set() -> None:
+    """只读查询放宽容忍，但批量写入的 targets 仍必须精确匹配。"""
+    attempts = [
+        qa.Attempt(
+            "set_switches",
+            {"targets": ["dhw_low_zone_pump_enable", "dhw_high_zone_pump_enable"], "on": False},
+        )
+    ]
+    executed = [
+        record(
+            "set_switches",
+            ok=True,
+            statuses=["confirm_pending", "confirm_pending"],
+            args={
+                "targets": ["dhw_low_zone_pump_enable", "dhw_high_zone_pump_enable"],
+                "on": False,
+            },
+        )
+    ]
+    expect = {
+        "calls": [
+            {
+                "tool": "set_switches",
+                "args": {"targets": ["dhw_low_zone_pump_enable"], "on": False},
+            }
+        ]
+    }
+
+    failures = check(expect, attempts=attempts, executed=executed)
+    assert any("没有匹配到期望调用" in failure for failure in failures)
+
+
 # --------------------------------------------------------------------------- #
 # 端到端（真实装配 + 脚本化模型，不联网）
 # --------------------------------------------------------------------------- #

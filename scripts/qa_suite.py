@@ -335,7 +335,11 @@ def _values_match(want: Any, got: Any) -> bool:
 
 
 def _args_match(
-    want: dict[str, Any], got: dict[str, Any], *, ignore_missing: bool = False
+    want: dict[str, Any],
+    got: dict[str, Any],
+    *,
+    ignore_missing: bool = False,
+    subset_lists: bool = False,
 ) -> bool:
     for key, expected in want.items():
         if key not in got:
@@ -345,11 +349,15 @@ def _args_match(
                 continue
             return False
         actual = got[key]
-        # 信号列表按集合比：模型先说电压还是电流不影响语义
+        # 信号列表按集合比：模型先说电压还是电流不影响语义。
+        # subset_lists=True 时允许模型多读相关信号（只读查询不构成副作用）。
         if isinstance(expected, list) and isinstance(actual, list) and all(
             isinstance(item, str) for item in [*expected, *actual]
         ):
-            if sorted(expected) != sorted(actual):
+            if subset_lists:
+                if not set(expected).issubset(set(actual)):
+                    return False
+            elif sorted(expected) != sorted(actual):
                 return False
             continue
         if not _values_match(expected, actual):
@@ -403,7 +411,13 @@ def _attempt_matches_expected(
         return False
     # 已执行时用完整参数（补全默认值）比对；未执行时只能比对尝试参数。
     got = result.args if result is not None else attempt.args
-    return _args_match(expected.args, got)
+    # 只读查询（read_meter）允许一次多读几个相关信号：期望 targets 是实际
+    # targets 的子集即可，避免模型顺手读到关联的故障/状态点时被误判失败。
+    return _args_match(
+        expected.args,
+        got,
+        subset_lists=expected.tool == "read_meter",
+    )
 
 
 def check_case(

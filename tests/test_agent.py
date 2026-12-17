@@ -8,13 +8,16 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from support import interlock_config, make_resolver, make_rig
+import pytest
+from pydantic import ValidationError
+from support import interlock_config, make_context, make_resolver, make_rig
 
 from switchboard.agent.llm import LLMTurn, ToolCall
 from switchboard.agent.session import AgentSession
 from switchboard.config import default_skills
 from switchboard.models import PointReading, Quality, ReceiptStatus, utcnow
 from switchboard.policy.engine import PolicyConfig
+from switchboard.skills.builtin.switch import SetSwitchesArgs, SetSwitchesSkill
 from switchboard.skills.registry import SkillRegistry
 
 
@@ -260,6 +263,125 @@ async def test_new_turn_clears_previous_pending() -> None:
 
     await session.send("算了")
     assert session.pending_confirmations == []
+
+
+def _confirm_two_switches_policy() -> PolicyConfig:
+    return PolicyConfig.model_validate(
+        {
+            "rules": [
+                {
+                    "id": "CF-batch",
+                    "type": "require_confirm",
+                    "device": "board",
+                    "points": ["r1", "r2"],
+                    "risk_at_least": "low",
+                    "reason": "批量启停需要确认",
+                }
+            ]
+        }
+    )
+
+
+async def test_set_switches_batch_queues_every_confirmation() -> None:
+    llm = ScriptedLLM(
+        [
+            call("t1", "set_switches", targets=["light", "lamp"], on=False),
+            reply("两项都已提交确认，请在界面确认。"),
+        ]
+    )
+    session, gateway, registry = make_session(
+        llm, policy=_confirm_two_switches_policy()
+    )
+    await registry.connect_all()
+
+    await session.send("关闭两台设备")
+
+    block = tool_result_block(llm.calls[1]["messages"], -1)
+    assert "需要二次确认" in block["content"]
+    assert "测试灯" in block["content"] and "lamp" in block["content"]
+    assert "token" not in block["content"].lower()
+    pending = session.pending_confirmations
+    assert len(pending) == 2, "同批全部待确认项都必须进入确认队列"
+    assert len({item.token for item in pending}) == 2
+
+    # 人工逐条确认后全部生效并回读
+    for item in pending:
+        receipt = await gateway.confirm(item.command, item.token)
+        assert receipt.status is ReceiptStatus.APPLIED
+    assert gateway.shadow.get("board", "r1").value is False
+    assert gateway.shadow.get("board", "r2").value is False
+
+
+async def test_set_switches_batch_applies_without_confirmation() -> None:
+    llm = ScriptedLLM(
+        [
+            call("t1", "set_switches", targets=["light", "lamp"], on=True),
+            reply("两台都已打开，回读确认。"),
+        ]
+    )
+    session, gateway, registry = make_session(llm)
+    await registry.connect_all()
+
+    await session.send("打开两台设备")
+
+    block = tool_result_block(llm.calls[1]["messages"], -1)
+    assert '"ok": true' in block["content"]
+    assert "is_error" not in block
+    assert gateway.shadow.get("board", "r1").value is True
+    assert gateway.shadow.get("board", "r2").value is True
+    assert session.pending_confirmations == []
+
+
+async def test_set_switches_validates_targets_before_any_write() -> None:
+    gateway, registry, _ = make_rig()
+    await registry.connect_all()
+    await gateway.read("board", "r1")
+    await gateway.read("board", "r2")
+    ctx = make_context(gateway, registry)
+    skill = SetSwitchesSkill()
+
+    with pytest.raises(ValidationError):
+        SetSwitchesArgs(targets=[], on=True)
+
+    duplicate = await skill.run(
+        SetSwitchesArgs(targets=["light", "light"], on=True), ctx
+    )
+    assert not duplicate.ok and "重复" in duplicate.summary
+
+    numeric = await skill.run(SetSwitchesArgs(targets=["dimmer"], on=True), ctx)
+    assert not numeric.ok and "数值量" in numeric.summary
+
+    unknown = await skill.run(SetSwitchesArgs(targets=["garage"], on=True), ctx)
+    assert not unknown.ok and "garage" in unknown.summary
+    assert gateway.shadow.get("board", "r1").value is False
+    assert gateway.shadow.get("board", "r2").value is False
+
+
+async def test_system_prompt_guides_multi_switch_and_confirm_pending() -> None:
+    llm = ScriptedLLM([reply("ok")])
+    session, _, _ = make_session(llm)
+
+    await session.send("hi")
+
+    system = llm.calls[0]["system"]
+    assert "set_switches" in system
+    assert "需要二次确认" in system
+    assert "没有提交的命令" in system
+    assert "全部完成" in system
+
+
+async def test_system_prompt_forbids_exposing_internal_identifiers() -> None:
+    llm = ScriptedLLM([reply("ok")])
+    session, _, _ = make_session(llm)
+
+    await session.send("hi")
+
+    system = llm.calls[0]["system"]
+    assert "不要把内部实现细节贴进对话" in system
+    assert "pending_approval" in system
+    assert "rule_id" in system
+    assert "不要直接输出 quality" in system
+    assert "审计日志" in system
 
 
 # --------------------------------------------------------------------------- #

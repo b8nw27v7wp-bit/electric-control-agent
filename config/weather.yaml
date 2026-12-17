@@ -22,6 +22,23 @@ provider:
 location_name: 宁波市海曙区
 timezone: Asia/Shanghai
 
+# 对话框右上角天气徽标：是否显示，以及前端刷新周期（秒）。
+display:
+  show: true
+  refresh_s: 600
+
+# 天气自动任务规划模板：serve 启动且 runtime.yaml 的 scheduler.auto_plan_weather
+# 为 true 时，幂等创建一条待人工批准的 apply_weather_setpoint 任务（绝不自动批准）。
+# 也可用 `switchboard schedule plan`、`POST /api/schedules/plan` 或 Agent 工具
+# plan_weather_schedule 主动预览/创建。
+auto_plan:
+  enabled: true
+  name: 每日天气调温
+  # 每天 08:00（按调度时区）；当前天气指标与目标温度规则见上方 metric/rules。
+  when: "0 8 * * *"
+  catch_up_grace_min: 30
+  expires_days: 30
+
 # 天气缓存 10 分钟；到点取数失败时，最多允许使用 6 小时内的最近一次有效天气。
 cache_ttl_s: 600
 max_age_s: 21600
@@ -31,6 +48,13 @@ max_age_s: 21600
 metric: today_max_c
 
 target_signal: fresh_air_unit_1_temp_setpoint
+# 可选：一次按天气调温同时覆盖多台空调的送风温度设定点（必须包含 target_signal）。
+# 留空或删除时只写 target_signal 一个点；四台设定点均受策略 R-fresh-temp 约束 18..28℃。
+target_signals:
+  - fresh_air_unit_1_temp_setpoint
+  - fresh_air_unit_2_temp_setpoint
+  - ahu_1_temp_setpoint
+  - ahu_2_temp_setpoint
 # 当前设定值与目标差值小于该值时跳过写入，避免反复微调。
 deadband_c: 0.3
 # 规则结果的兜底夹取范围；仍须落在设备档案与 policy.yaml 的量程内。

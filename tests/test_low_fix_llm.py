@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -284,6 +285,38 @@ async def test_openai_retries_timeout_and_connection_then_succeeds(
     assert calls == 3
     assert sleeps == [0.5, 1.0]
     assert sent[0] == sent[1] == sent[2], "重试必须重放同一请求体"
+    await client.aclose()
+
+
+async def test_openai_402_insufficient_balance_carries_status_and_code(
+    sleeps: list[float],
+) -> None:
+    count = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal count
+        count += 1
+        return httpx.Response(
+            402,
+            text=json.dumps(
+                {
+                    "error": {
+                        "message": "Insufficient Balance",
+                        "type": "insufficient_balance_error",
+                        "code": "insufficient_balance_error",
+                    }
+                }
+            ),
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    llm = _openai_llm(client)
+    with pytest.raises(LLMError) as exc_info:
+        await llm.complete(system="sys", messages=[], tools=[])
+    assert exc_info.value.status_code == 402
+    assert exc_info.value.provider_code == "insufficient_balance_error"
+    assert count == 1, "402 余额不足是确定性失败，不重试"
+    assert sleeps == []
     await client.aclose()
 
 

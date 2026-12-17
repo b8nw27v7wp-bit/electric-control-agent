@@ -50,6 +50,7 @@ from switchboard.errors import (
     SecretStoreError,
     SettingsError,
     SignalError,
+    WeatherError,
 )
 from switchboard.history import HistoryError, classify_sql, forbidden_reason
 from switchboard.models import (
@@ -60,6 +61,7 @@ from switchboard.models import (
     utcnow,
 )
 from switchboard.scheduling.models import ScheduleView
+from switchboard.scheduling.planner import plan_weather_auto_task
 from switchboard.scheduling.runner import SchedulerRunner
 from switchboard.settings import (
     LLMConfig,
@@ -575,6 +577,58 @@ def _pending(item: PendingConfirmation) -> dict[str, Any]:
     }
 
 
+def _llm_error_detail(exc: LLMError) -> str:
+    """把模型调用失败映射成可操作的中文提示，不回显上游原文（可能含密钥）。
+
+    只依据上游状态码、机器可读错误码与少量已知措辞分类；未知错误统一给
+    通用提示，完整异常仍写服务端日志供排查。
+    """
+    status = exc.status_code
+    if status is None:
+        match = re.search(r"\bHTTP (\d{3})\b", str(exc))
+        if match is not None:
+            status = int(match.group(1))
+    code = (exc.provider_code or "").lower()
+    text = str(exc).lower()
+    if (
+        status == 402
+        or any(
+            marker in code
+            for marker in ("insufficient_balance", "insufficient balance", "quota", "billing")
+        )
+        or "insufficient balance" in text
+        or "余额不足" in text
+    ):
+        return "模型账户余额不足或额度受限，请充值、检查账单或切换模型"
+    if status in (401, 403) or any(
+        marker in code
+        for marker in ("authentication", "invalid_api_key", "permission_denied")
+    ):
+        return "模型鉴权失败，请检查 API key 或账号权限配置"
+    if status == 429 or any(
+        marker in code for marker in ("rate_limit", "too_many_requests")
+    ):
+        return "模型请求过于频繁或触发限流，请稍后重试"
+    if status == 404 or any(
+        marker in code for marker in ("model_not_found", "does_not_exist")
+    ):
+        return "模型不存在或当前账号不可用，请检查模型名称配置"
+    if status is not None and status >= 500:
+        return "模型服务暂时不可用，请稍后重试"
+    if status == 400 and any(
+        marker in text
+        for marker in ("context", "too long", "maximum length", "tokens", "上下文", "过长")
+    ):
+        return "会话上下文超出模型限制，请新开会话或缩短请求后重试"
+    if "超时" in text or "timeout" in text or "timed out" in text:
+        return "模型调用超时，请稍后重试"
+    if "请求失败" in text or "connect" in text or "connection" in text:
+        return "无法连接模型服务，请检查网络或服务地址"
+    if status is not None:
+        return f"模型调用失败（HTTP {status}），请检查模型配置或稍后重试"
+    return "模型调用失败，请检查模型配置或稍后重试"
+
+
 def _reading(data: Any) -> dict[str, Any] | None:
     if data is None:
         return None
@@ -797,6 +851,39 @@ def create_app(
                 )
                 stack.push_async_callback(_safe_runner_stop, scheduler_runner)
                 await scheduler_runner.start()
+                # 自动任务规划：按 weather.yaml 的 auto_plan 幂等创建一条待人工批准
+                # 的天气调温任务；只建 pending，不批准、不写设备。失败不拦启动。
+                settings_scheduler = runtime.settings.scheduler
+                if (
+                    runtime.scheduler_store is not None
+                    and runtime.weather is not None
+                    and settings_scheduler.auto_plan_weather
+                    and runtime.weather.config.auto_plan.enabled
+                ):
+                    try:
+                        planned = await asyncio.to_thread(
+                            plan_weather_auto_task,
+                            runtime.scheduler_store,
+                            runtime.weather.config,
+                            create=True,
+                            actor="scheduler:auto-plan",
+                            now=utcnow(),
+                        )
+                        if planned.created and planned.task is not None:
+                            runtime.audit.record_event(
+                                "schedule_planned",
+                                actor="scheduler:auto-plan",
+                                detail=planned.detail,
+                                data={
+                                    "task_id": planned.task.id,
+                                    "name": planned.task.name,
+                                    "skill": planned.skill,
+                                    "when": planned.when,
+                                    "next_runs": planned.next_runs,
+                                },
+                            )
+                    except Exception as exc:  # noqa: BLE001 - 自动规划失败不能拖垮启动
+                        logger.warning("启动时自动规划天气任务失败：%s", exc)
             app.state.scheduler_runner = scheduler_runner
             yield
 
@@ -1759,6 +1846,95 @@ def create_app(
             "audit_degraded": runtime.audit.degraded,
         }
 
+    # -- 天气与自动任务规划 ------------------------------------------------ #
+
+    @app.get("/api/weather")
+    async def weather() -> dict[str, Any]:
+        """当前天气与展示配置（只读；天气上游失败也是 200 + available=false）。"""
+        service = runtime.weather
+        if service is None:
+            return {
+                "enabled": False,
+                "available": False,
+                "weather": None,
+                "error": None,
+                "display": {"show": False, "refresh_s": 600.0},
+            }
+        config = service.config
+        display = {
+            "show": config.display.show,
+            "refresh_s": config.display.refresh_s,
+        }
+        try:
+            snapshot = await service.get_weather()
+        except WeatherError as exc:
+            return {
+                "enabled": True,
+                "available": False,
+                "weather": None,
+                "error": str(exc)[:300],
+                "display": display,
+            }
+        except Exception as exc:  # noqa: BLE001 - 外部天气故障不能变成 500
+            logger.warning("读取天气失败：%s", exc)
+            return {
+                "enabled": True,
+                "available": False,
+                "weather": None,
+                "error": f"天气读取异常：{type(exc).__name__}",
+                "display": display,
+            }
+        return {
+            "enabled": True,
+            "available": True,
+            "weather": snapshot.public_dict(),
+            "error": None,
+            "display": display,
+        }
+
+    @app.post("/api/schedules/plan")
+    async def plan_weather_schedule() -> dict[str, Any]:
+        """按 weather.yaml 的 auto_plan 幂等创建待批准的天气调温任务（不自动批准）。"""
+        store = runtime.scheduler_store
+        if store is None:
+            raise HTTPException(status_code=404, detail="定时任务未启用")
+        service = runtime.weather
+        if service is None:
+            raise HTTPException(
+                status_code=409, detail="未配置天气服务（缺少 config/weather.yaml）"
+            )
+        config = service.config
+        if not config.auto_plan.enabled:
+            raise HTTPException(
+                status_code=409,
+                detail="天气自动任务规划未启用（config/weather.yaml 的 auto_plan.enabled=false）",
+            )
+        try:
+            result = await asyncio.to_thread(
+                plan_weather_auto_task,
+                store,
+                config,
+                create=True,
+                actor="web:auto-plan",
+                now=utcnow(),
+            )
+        except ScheduleError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if result.created and result.task is not None:
+            runtime.audit.record_event(
+                "schedule_planned",
+                actor="web:auto-plan",
+                detail=result.detail,
+                data={
+                    "task_id": result.task.id,
+                    "name": result.task.name,
+                    "skill": result.skill,
+                    "when": result.when,
+                    "next_runs": result.next_runs,
+                },
+            )
+        return result.model_dump(mode="json")
+
     # -- 定时任务 ---------------------------------------------------------- #
 
     @app.get("/api/schedules")
@@ -1911,14 +2087,15 @@ def create_app(
                     reply = await state_obj.session.send(body.message)
                 except LLMError as exc:
                     logger.exception("对话模型调用失败")
+                    detail = _llm_error_detail(exc)
                     await record_chat(
                         state_obj,
                         body.message,
-                        "模型调用失败",
+                        detail,
                         role="error",
                         reset_transcript=reset,
                     )
-                    raise HTTPException(status_code=502, detail="模型调用失败") from exc
+                    raise HTTPException(status_code=502, detail=detail) from exc
                 except Exception as exc:  # noqa: BLE001 - 返回给界面而不是崩服务
                     logger.exception("对话处理内部错误")
                     await record_chat(
@@ -2285,8 +2462,11 @@ def create_app(
             words = spec.encode(body.value, word_order=device.profile.word_order)
         except (ProfileError, SignalError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        transport.seed_words(spec.kind, spec.address, words)
-        reading = await runtime.gateway.read(body.device, body.point)
+        # 预置控制点（如启停/开度设定）时联动反馈点，与真实写入保持一致；
+        # 随后整台设备重读进影子状态，pull 模式下运行/实际开度也能立即看到。
+        transport.seed_words(spec.kind, spec.address, words, follow=True)
+        refreshed = await runtime.gateway.refresh(device.id)
+        reading = refreshed[(device.id, spec.name)]
         return {"reading": _reading(reading)}
 
     @app.post("/api/mock/fault")

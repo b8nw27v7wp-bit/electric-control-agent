@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 from switchboard.errors import SignalError, WeatherError
@@ -28,6 +30,22 @@ _TEMPERATURE_UNITS = frozenset({"°C", "℃"})
 
 def _is_temperature_setpoint(unit: str | None, writable: bool) -> bool:
     return writable and unit in _TEMPERATURE_UNITS
+
+
+def _weather_source_label(snapshot: WeatherSnapshot) -> str:
+    """给模型/用户看的数据来源说明：用中文描述，不直接暴露内部提供方标识。"""
+    source = (snapshot.source or "").strip().lower()
+    if source.startswith("mock"):
+        label = "演示天气源"
+    elif source.startswith("open_meteo"):
+        label = "实时天气服务"
+    elif source:
+        label = "外部天气源"
+    else:
+        label = "未知来源"
+    if snapshot.cached:
+        label += "（缓存数据）"
+    return label
 
 
 def _weather_data(snapshot: WeatherSnapshot) -> dict[str, object]:
@@ -132,11 +150,11 @@ class GetWeatherSkill(Skill[GetWeatherArgs]):
             if snapshot.humidity_percent is not None
             else ""
         )
-        cached = "（缓存）" if snapshot.cached else ""
         summary = (
             f"{snapshot.location_name}：{snapshot.condition}，当前 {snapshot.temperature_c:g}℃"
             f"{feels}{humidity}；今天 {snapshot.today_min_c:g}~{snapshot.today_max_c:g}℃。"
-            f"数据时间 {snapshot.fetched_at.isoformat()}，来源 {snapshot.source}{cached}。"
+            "数据来源：" + _weather_source_label(snapshot)
+            + f"；数据时间 {snapshot.fetched_at.isoformat()}。"
         )
         return SkillResult.success(summary, data=_weather_data(snapshot))
 
@@ -162,15 +180,19 @@ class ApplyWeatherSetpointSkill(Skill[ApplyWeatherSetpointArgs]):
         if ctx.weather is None:
             return SkillResult.failure("未配置天气服务（缺少 config/weather.yaml）。")
         config = ctx.weather.config
-        try:
-            device, spec = ctx.resolve(config.target_signal)
-        except SignalError as exc:
-            return SkillResult.failure(f"天气调温目标信号不可用：{exc}")
-        if not _is_temperature_setpoint(spec.unit, spec.effective_writable):
-            return SkillResult.failure(
-                f"天气调温目标 {config.target_signal} 不是可写的温度设定点"
-                f"（单位 {spec.unit!r}）。"
-            )
+        signals = config.effective_target_signals
+        resolved: list[tuple[str, Any, Any]] = []
+        for signal in signals:
+            try:
+                device, spec = ctx.resolve(signal)
+            except SignalError as exc:
+                return SkillResult.failure(f"天气调温目标信号不可用：{exc}")
+            if not _is_temperature_setpoint(spec.unit, spec.effective_writable):
+                return SkillResult.failure(
+                    f"天气调温目标 {signal} 不是可写的温度设定点"
+                    f"（单位 {spec.unit!r}）。"
+                )
+            resolved.append((signal, device, spec))
 
         try:
             snapshot = await ctx.weather.get_weather()
@@ -179,68 +201,105 @@ class ApplyWeatherSetpointSkill(Skill[ApplyWeatherSetpointArgs]):
             return SkillResult.failure(f"未写入：{exc}")
 
         target_c = decision.target_c
-        current = await ctx.read(device.id, spec.name)
+        cached = "（缓存）" if snapshot.cached else ""
+        commands: list[DeviceCommand] = []
+        command_signals: list[str] = []
+        names: dict[str, str | None] = {}
+        previous_values: dict[str, object] = {}
+        skipped_targets: list[str] = []
+        current_first: PointReading | None = None
+        for signal, device, spec in resolved:
+            current = await ctx.read(device.id, spec.name)
+            if signal == signals[0]:
+                current_first = current
+            previous_values[signal] = current.value
+            label = ctx.label(signal)
+            names[spec.name] = label
+            if (
+                current.quality is Quality.GOOD
+                and isinstance(current.value, (int, float))
+                and not isinstance(current.value, bool)
+                and abs(float(current.value) - target_c) < config.deadband_c
+            ):
+                skipped_targets.append(label)
+                continue
+            commands.append(
+                DeviceCommand(
+                    device_id=device.id,
+                    point=spec.name,
+                    value=target_c,
+                    actor=ctx.actor,
+                    reason=(
+                        f"按天气调温：{snapshot.location_name} {decision.explain()}；"
+                        f"天气 {snapshot.fetched_at.isoformat()} {snapshot.source}{cached}"
+                    ),
+                )
+            )
+            command_signals.append(signal)
+
         base_data: dict[str, object] = {
             "signal": config.target_signal,
+            "signals": list(signals),
             "target_c": target_c,
             "weather": _weather_data(snapshot),
             "decision": decision.model_dump(mode="json"),
             "decision_explanation": decision.explain(),
+            "skipped_targets": skipped_targets,
         }
-        if (
-            current.quality is Quality.GOOD
-            and isinstance(current.value, (int, float))
-            and not isinstance(current.value, bool)
-            and abs(float(current.value) - target_c) < config.deadband_c
-        ):
+        if not commands:
+            current_value = (
+                current_first.value
+                if current_first is not None
+                and current_first.quality is Quality.GOOD
+                and isinstance(current_first.value, (int, float))
+                and not isinstance(current_first.value, bool)
+                else None
+            )
             base_data.update(
                 {
                     "skipped": True,
                     "skip_reason": "within_deadband",
-                    "current_c": float(current.value),
+                    "current_c": float(current_value) if current_value is not None else None,
                     "status": "skipped",
                 }
             )
-            return SkillResult(
-                ok=True,
-                summary=(
+            if len(resolved) == 1 and current_value is not None:
+                summary = (
                     f"{snapshot.location_name} {decision.explain()}；"
-                    f"当前设定已是 {float(current.value):g}℃（差值小于死区 "
+                    f"当前设定已是 {float(current_value):g}℃（差值小于死区 "
                     f"{config.deadband_c:g}℃），未写入。"
-                ),
-                data=base_data,
-            )
+                )
+            else:
+                summary = (
+                    f"{snapshot.location_name} {decision.explain()}；"
+                    f"全部 {len(resolved)} 台目标设定已在死区 {config.deadband_c:g}℃ 内，"
+                    "未写入。"
+                )
+            return SkillResult(ok=True, summary=summary, data=base_data)
 
-        baseline: PointReading = current
-        cached = "（缓存）" if snapshot.cached else ""
-        receipt = await ctx.write(
-            DeviceCommand(
-                device_id=device.id,
-                point=spec.name,
-                value=target_c,
-                actor=ctx.actor,
-                reason=(
-                    f"按天气调温：{snapshot.location_name} {decision.explain()}；"
-                    f"天气 {snapshot.fetched_at.isoformat()} {snapshot.source}{cached}"
-                ),
-            ),
-            risk=self.risk,
-        )
-        ok, summary = summarize_receipts(
-            [receipt], names={spec.name: ctx.label(config.target_signal)}
+        receipts = await ctx.write_many(commands, risk=self.risk)
+        ok, summary = summarize_receipts(receipts, names)
+        skip_note = (
+            f"（{len(skipped_targets)} 台已在死区内跳过："
+            f"{'、'.join(skipped_targets)}）"
+            if skipped_targets
+            else ""
         )
         base_data.update(
             {
                 "skipped": False,
-                "previous_c": baseline.value,
-                "status": receipt.status.value,
+                "previous_c": previous_values.get(config.target_signal),
+                "previous": previous_values,
+                "written_signals": command_signals,
+                "status": receipts[0].status.value,
+                "statuses": [receipt.status.value for receipt in receipts],
             }
         )
         return SkillResult(
             ok=ok,
             summary=(
-                f"{snapshot.location_name} {decision.explain()}；{summary}"
+                f"{snapshot.location_name} {decision.explain()}；{summary}{skip_note}"
             ),
-            receipts=[receipt],
+            receipts=receipts,
             data=base_data,
         )

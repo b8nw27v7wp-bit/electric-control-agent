@@ -61,10 +61,19 @@ class _RetryableLLMError(Exception):
     文案与 `__cause__` 不变。
     """
 
-    def __init__(self, message: str, original: BaseException) -> None:
+    def __init__(
+        self,
+        message: str,
+        original: BaseException,
+        *,
+        status_code: int | None = None,
+        provider_code: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.original = original
+        self.status_code = status_code
+        self.provider_code = provider_code
 
 
 class ToolCall(BaseModel):
@@ -238,6 +247,15 @@ class AnthropicLLM:
             if not _is_anthropic_error(exc) and not isinstance(exc, ConnectionError):
                 raise
             status = getattr(exc, "status_code", None)
+            status_code = status if isinstance(status, int) else None
+            provider_code: str | None = None
+            body = getattr(exc, "body", None)
+            if isinstance(body, dict):
+                err = body.get("error")
+                if isinstance(err, dict):
+                    raw_code = err.get("type") or err.get("code")
+                    if isinstance(raw_code, str) and raw_code.strip():
+                        provider_code = raw_code.strip()[:80]
             detail = str(exc).strip() or type(exc).__name__
             prefix = (
                 f"{self._model} HTTP {status}"
@@ -247,8 +265,15 @@ class AnthropicLLM:
             # 保留上游原文：session 依赖 "prompt is too long" 等措辞识别上下文超限
             message = f"{prefix}: {detail}"
             if _is_retryable_anthropic_error(exc):
-                raise _RetryableLLMError(message, exc) from exc
-            raise LLMError(message) from exc
+                raise _RetryableLLMError(
+                    message,
+                    exc,
+                    status_code=status_code,
+                    provider_code=provider_code,
+                ) from exc
+            raise LLMError(
+                message, status_code=status_code, provider_code=provider_code
+            ) from exc
 
     async def complete(
         self,
@@ -273,7 +298,11 @@ class AnthropicLLM:
                 break
             except _RetryableLLMError as exc:
                 if attempt >= self._max_retries:
-                    raise LLMError(exc.message) from exc.original
+                    raise LLMError(
+                        exc.message,
+                        status_code=exc.status_code,
+                        provider_code=exc.provider_code,
+                    ) from exc.original
                 await asyncio.sleep(
                     _retry_delay_s(
                         attempt,

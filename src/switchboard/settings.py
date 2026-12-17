@@ -214,6 +214,10 @@ class SchedulerSettings(BaseModel):
     default_catch_up_grace_s: int = Field(default=1800, ge=0, le=86400)
     #: 任务授权有效期上限；到期后任务不再执行，需要重新批准。
     approval_ttl_days: int = Field(default=30, ge=1, le=365)
+    #: `serve` 启动时按 `weather.yaml` 的 `auto_plan` 幂等规划一条待批准的天气调温
+    #: 任务（绝不自动批准）。默认关闭，需与 `weather.yaml` 的 `auto_plan.enabled`
+    #: 同时为真才生效；测试与嵌入运行不会产生调度库副作用。
+    auto_plan_weather: bool = False
 
     @field_validator("timezone")
     @classmethod

@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AnalyticsSidebar from './components/AnalyticsSidebar.vue'
 import AuditPanel from './components/AuditPanel.vue'
 import ChatPanel from './components/ChatPanel.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import MockDialog from './components/MockDialog.vue'
+import SchedulePanel from './components/SchedulePanel.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
 import TopBar from './components/TopBar.vue'
+import { useSchedules } from './composables/useSchedules'
 import { useSwitchboard } from './composables/useSwitchboard'
 import { useTelemetry } from './composables/useTelemetry'
+import { useWeather } from './composables/useWeather'
 
 const {
   provider,
@@ -69,7 +72,57 @@ const {
   stop: stopTelemetry,
 } = useTelemetry(devices, { restore: true })
 
+const {
+  weather,
+  error: weatherError,
+  visible: weatherVisible,
+  refresh: refreshWeather,
+  start: startWeather,
+  stop: stopWeather,
+} = useWeather()
+
+const {
+  enabled: schedulesEnabled,
+  running: schedulesRunning,
+  timezone: scheduleTimezone,
+  tasks: scheduleTasks,
+  recentRuns: scheduleRecentRuns,
+  runsByTask: scheduleRunsByTask,
+  runsLoading: scheduleRunsLoading,
+  runsError: scheduleRunsError,
+  loaded: schedulesLoaded,
+  loading: schedulesLoading,
+  error: schedulesError,
+  busy: schedulesBusy,
+  refresh: refreshSchedules,
+  start: startSchedules,
+  stop: stopSchedules,
+  approve: approveScheduleTask,
+  cancel: cancelScheduleTask,
+  plan: planSchedule,
+  loadRuns: loadScheduleRuns,
+} = useSchedules()
+
 const settingsOpen = ref(false)
+
+async function onApproveSchedule(taskId: string): Promise<void> {
+  const result = await approveScheduleTask(taskId)
+  showToast(result.message, !result.ok)
+}
+
+async function onCancelSchedule(taskId: string): Promise<void> {
+  const result = await cancelScheduleTask(taskId)
+  showToast(result.message, !result.ok)
+}
+
+async function onPlanSchedule(): Promise<void> {
+  const result = await planSchedule()
+  showToast(result.message, !result.ok)
+}
+
+async function onLoadScheduleRuns(taskId: string): Promise<void> {
+  await loadScheduleRuns(taskId)
+}
 
 /** 设置保存后：顶栏下拉跟上新配置，并让当前会话失效（后端已丢弃它）。 */
 function onSettingsChanged(): void {
@@ -82,12 +135,23 @@ function onTokenChanged(value: string): void {
   updateToken(value)
   void reloadModels()
   void refreshState()
+  void refreshWeather()
+  void refreshSchedules()
 }
+
+// 急停/复位会改变任务授权状态（needs_reapproval），切换后立即重拉任务列表。
+watch(halted, () => {
+  void refreshSchedules()
+})
 
 onMounted(() => {
   void start()
+  void startWeather()
+  void startSchedules()
 })
 onBeforeUnmount(() => {
+  stopSchedules()
+  stopWeather()
   stopTelemetry()
   stop()
 })
@@ -117,6 +181,9 @@ onBeforeUnmount(() => {
         :history="historySessions"
         :session-id="sessionId"
         :busy="busy"
+        :weather="weather"
+        :weather-error="weatherError"
+        :weather-shown="weatherVisible"
         @send="sendChat"
         @new-session="newSession"
         @run-scene="runScene"
@@ -124,6 +191,27 @@ onBeforeUnmount(() => {
         @open-history="openHistorySession"
         @rename-history="renameHistorySession"
         @delete-history="deleteHistorySession"
+        @refresh-weather="refreshWeather"
+      />
+      <SchedulePanel
+        :enabled="schedulesEnabled"
+        :running="schedulesRunning"
+        :timezone="scheduleTimezone"
+        :tasks="scheduleTasks"
+        :recent-runs="scheduleRecentRuns"
+        :runs-by-task="scheduleRunsByTask"
+        :runs-loading="scheduleRunsLoading"
+        :runs-error="scheduleRunsError"
+        :loaded="schedulesLoaded"
+        :loading="schedulesLoading"
+        :error="schedulesError"
+        :busy="schedulesBusy"
+        :halted="halted"
+        @refresh="refreshSchedules"
+        @approve="onApproveSchedule"
+        @cancel="onCancelSchedule"
+        @plan="onPlanSchedule"
+        @load-runs="onLoadScheduleRuns"
       />
       <AuditPanel :records="auditRecords" :empty="auditEmpty" :info="auditInfo" />
     </div>

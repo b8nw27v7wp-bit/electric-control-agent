@@ -45,6 +45,12 @@ class MockTransport:
         #: int32 跨错寄存器这些档案错误在离线测试里也能暴露。
         self._spans: dict[PointKind, list[tuple[int, int]]] = {}
 
+        # --- 设备反馈模拟 ---
+        #: 源位点 → 跟随变化的反馈位点列表。真机上「启停」写下去后「运行」
+        #: 反馈会随继电器吸合/释放变化；mock 预置的是静态初值，不登记这层
+        #: 跟随关系的话，关掉设备后运行台数永远不变。
+        self._followers: dict[tuple[PointKind, int], list[tuple[PointKind, int]]] = {}
+
         # --- 观测 ---
         self.write_log: list[tuple[PointKind, int, list[int]]] = []
 
@@ -77,6 +83,35 @@ class MockTransport:
     def define_span(self, kind: PointKind, address: int, count: int) -> None:
         """登记档案里一个点占用的地址区间。由 `DeviceRegistry` 在装配时调用。"""
         self._spans.setdefault(kind, []).append((address, address + count))
+
+    def link_feedback(
+        self,
+        source_kind: PointKind,
+        source_address: int,
+        target_kind: PointKind,
+        target_address: int,
+    ) -> None:
+        """登记反馈跟随关系：写源位点后目标位点同步取相同原始值。
+
+        支持位点（coil → discrete_input 的启停/运行反馈）与寄存器
+        （holding_register → input_register 的设定/实际开度反馈）；两类之间
+        不混用。由 `DeviceRegistry` 按档案点名的 `_enable`/`_run`、
+        `_setpoint`/`_opening` 配对绑定。
+        """
+        if source_kind.is_bit != target_kind.is_bit:
+            return
+        targets = self._followers.setdefault((source_kind, source_address), [])
+        target = (target_kind, target_address)
+        if target not in targets:
+            targets.append(target)
+
+    def _propagate_feedback(self, kind: PointKind, address: int, value: int) -> None:
+        """把一次源位点写入/预置同步到登记的反馈位点。"""
+        for target_kind, target_address in self._followers.get((kind, address), ()):
+            if target_kind.is_bit:
+                self._bits[(target_kind, target_address)] = 1 if value else 0
+            else:
+                self._registers[(target_kind, target_address)] = int(value) & 0xFFFF
 
     def _check_address(self, kind: PointKind, address: int, count: int) -> None:
         spans = self._spans.get(kind)
@@ -116,24 +151,46 @@ class MockTransport:
 
             if kind.is_bit:
                 for i, v in enumerate(values):
-                    self._bits[(kind, address + i)] = 1 if v else 0
+                    bit = 1 if v else 0
+                    index = address + i
+                    self._bits[(kind, index)] = bit
+                    # 设备反馈跟随：启停位写入后，对应的运行反馈同步翻转。
+                    self._propagate_feedback(kind, index, bit)
             else:
                 for i, v in enumerate(values):
-                    self._registers[(kind, address + i)] = v
+                    index = address + i
+                    self._registers[(kind, index)] = v
+                    # 设定值写入后，对应的实际开度反馈同步更新。
+                    self._propagate_feedback(kind, index, v)
             self.write_log.append((kind, address, list(values)))
 
     # -- 测试辅助 ---------------------------------------------------------- #
 
-    def seed_words(self, kind: PointKind, address: int, words: list[int]) -> None:
+    def seed_words(
+        self,
+        kind: PointKind,
+        address: int,
+        words: list[int],
+        *,
+        follow: bool = False,
+    ) -> None:
         """直接摆一段原始字，绕过写路径（模拟上电时的硬件状态）。
 
         多寄存器点（int32/uint32/float32）会一次摆两个单元。
+        `follow=True` 时把反馈跟随位点一并同步（供「设备调试」预置控制点位，
+        保持与真实写入一致的联动）；上电初值预置保持 `follow=False`，尊重档案
+        里显式给出的静态初值。
         """
         for offset, word in enumerate(words):
+            index = address + offset
             if kind.is_bit:
-                self._bits[(kind, address + offset)] = 1 if word else 0
+                value = 1 if word else 0
+                self._bits[(kind, index)] = value
             else:
-                self._registers[(kind, address + offset)] = int(word) & 0xFFFF
+                value = int(word) & 0xFFFF
+                self._registers[(kind, index)] = value
+            if follow:
+                self._propagate_feedback(kind, index, value)
 
     def seed_register(self, kind: PointKind, address: int, value: int) -> None:
         """摆单个单元的便捷写法。"""

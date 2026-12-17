@@ -94,6 +94,7 @@ button, input, select {
 }
 .chip-ok { color: var(--good); border-color: #bfdcc8; }
 .chip-bad { color: var(--bad); border-color: #f0c2c6; }
+.chip-warn { color: var(--warn); border-color: #f0d2b3; }
 
 .estop {
   background: var(--bad);
@@ -167,6 +168,34 @@ button, input, select {
   gap: 8px;
 }
 .chat-session-actions { display: flex; align-items: center; gap: 8px; }
+/* 对话框右上角天气徽标：图标 + 天气状况 + 当前气温 + 当天高低温 */
+.weather-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.weather-chip:hover { background: var(--soft); }
+.weather-chip:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.weather-chip .weather-icon { font-size: 14px; line-height: 1; }
+.weather-chip .weather-condition { font-weight: 600; }
+.weather-chip .weather-temp { font-weight: 600; }
+.weather-chip .weather-range,
+.weather-chip .weather-missing { color: var(--muted); font-size: 12px; }
+.weather-chip.bad { color: var(--bad); border-color: #f0c2c6; }
+.weather-chip.weather-stale { color: var(--warn); border-color: #f0d2b3; }
+@media (max-width: 720px) {
+  .weather-chip .weather-range { display: none; }
+}
 .history-field select { max-width: 230px; }
 .history-field select,
 .history-field select option {
@@ -196,7 +225,7 @@ button, input, select {
   word-break: break-word;
 }
 .msg.user { align-self: flex-end; align-items: flex-end; }
-.msg.user .text { background: var(--text); color: #fff; }
+.msg.user .text { background: #dbeafe; color: var(--text); }
 .msg.error .text { background: #fff5f5; color: var(--bad); border: 1px solid #f0c2c6; }
 .msg.sql { max-width: 100%; width: 100%; }
 
@@ -501,6 +530,123 @@ button.ghost.danger:hover { background: #fff5f5; color: var(--bad); }
 .status-unverified, .status-confirm_pending { color: var(--warn); }
 .audit-row.audit-event { background: #fbfbfc; }
 .status-event { color: var(--muted); font-size: 11px; letter-spacing: 0.3px; }
+
+/* --- 定时任务 ------------------------------------------------------------- */
+
+.schedule-head-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.schedule-summary { min-width: 0; overflow-wrap: anywhere; }
+.schedule-notice,
+.schedule-empty,
+.schedule-runs-note {
+  padding: 8px 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.schedule-empty { padding: 14px 16px; }
+.schedule-notice.is-bad,
+.schedule-runs-note.is-bad { color: var(--bad); }
+.schedule-notice.is-warn { color: var(--warn); }
+.schedule-notice + .schedule-notice { border-top: 1px solid var(--soft); }
+
+.schedule-list {
+  padding: 2px 16px 10px;
+  max-height: 340px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.schedule-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  padding: 10px 0 11px;
+  border-bottom: 1px solid var(--soft);
+}
+.schedule-row:last-child { border-bottom: none; }
+.schedule-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.schedule-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.schedule-name { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.schedule-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.schedule-meta .sep { color: var(--line); }
+.schedule-action { color: var(--text); }
+.schedule-args { color: var(--text); overflow-wrap: anywhere; }
+.schedule-time { font-variant-numeric: tabular-nums; }
+.schedule-last { margin-left: 4px; }
+.schedule-detail {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.schedule-approval { font-size: 11px; }
+.schedule-actions { display: flex; align-items: flex-start; gap: 6px; flex: none; }
+.schedule-actions button { font-size: 13px; padding: 4px 10px; }
+.schedule-runs { margin-top: 3px; }
+.schedule-runs > summary {
+  cursor: pointer;
+  padding: 2px 0;
+  color: var(--muted);
+  font-size: 11px;
+  user-select: none;
+}
+.schedule-runs > summary:hover,
+.schedule-runs[open] > summary { color: var(--text); }
+.schedule-runs .schedule-runs-note { padding: 2px 0 3px; font-size: 12px; }
+.schedule-run-list { display: flex; flex-direction: column; gap: 2px; padding: 2px 0 3px; }
+.schedule-run {
+  display: grid;
+  grid-template-columns: 76px 132px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.schedule-run-status { white-space: nowrap; }
+.schedule-run-time { color: var(--muted); white-space: nowrap; }
+.schedule-run-detail {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.run-good { color: var(--good); }
+.run-warn { color: var(--warn); }
+.run-bad { color: var(--bad); }
+
+.schedule-recent {
+  padding: 2px 16px 10px;
+  border-top: 1px solid var(--soft);
+}
+.schedule-recent > summary {
+  cursor: pointer;
+  padding: 6px 0 2px;
+  color: var(--muted);
+  font-size: 11px;
+  user-select: none;
+}
+.schedule-recent > summary:hover,
+.schedule-recent[open] > summary { color: var(--text); }
+.schedule-recent-run { grid-template-columns: 76px 132px minmax(80px, 140px) minmax(0, 1fr); }
+.schedule-run-task {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .modal {
   position: fixed;
@@ -826,6 +972,12 @@ button.ghost.danger:hover { background: #fff5f5; color: var(--bad); }
   .messages { min-height: 380px; max-height: 54vh; }
   .topbar { flex-wrap: wrap; }
   .controls { flex-wrap: wrap; }
+  .schedule-row { grid-template-columns: minmax(0, 1fr); }
+  .schedule-actions { justify-content: flex-start; }
+  .schedule-run { grid-template-columns: 68px minmax(0, 1fr); }
+  .schedule-run-detail { grid-column: 1 / -1; }
+  .schedule-recent-run { grid-template-columns: 68px minmax(0, 1fr); }
+  .schedule-recent-run .schedule-run-task { grid-column: 1 / -1; }
 }
 
 button:focus-visible,

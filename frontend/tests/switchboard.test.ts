@@ -102,7 +102,7 @@ describe('useSwitchboard', () => {
     board.stop()
   })
 
-  it('确认 token 顺序提交，逐条展示回执并关闭弹窗', async () => {
+  it('确认 token 顺序提交，对话框只显示一条摘要并关闭弹窗', async () => {
     const board = useSwitchboard()
     const items: PendingConfirmation[] = [
       { token: 'token-1', device: 'relay', point: 'r1', requested: true },
@@ -138,10 +138,95 @@ describe('useSwitchboard', () => {
 
     expect(confirmed).toEqual(['token-1', 'token-2'])
     expect(board.confirmVisible.value).toBe(false)
-    expect(board.messages.value.map((item) => item.text)).toEqual([
-      'relay.r1：applied',
-      'relay.r2：applied',
-    ])
+    expect(board.messages.value).toHaveLength(1)
+    expect(board.messages.value[0].role).toBe('assistant')
+    expect(board.messages.value[0].text).toBe('已确认执行 2 项操作，全部成功并回读确认。')
+    expect(board.messages.value[0].text).not.toContain('relay.r1')
+    board.stop()
+  })
+
+  it('确认失败时只汇总未成功项并给出标签与原因', async () => {
+    const board = useSwitchboard()
+    board.devices.value = [
+      {
+        id: 'relay',
+        name: '继电器',
+        transport: 'mock',
+        mock: true,
+        connected: true,
+        points: [
+          {
+            name: 'r1',
+            label: '1#回路',
+            kind: 'coil',
+            writable: true,
+            unit: null,
+            value: false,
+            quality: 'good',
+            read_at: null,
+            seconds_ago: null,
+          },
+          {
+            name: 'r2',
+            label: '2#回路',
+            kind: 'coil',
+            writable: true,
+            unit: null,
+            value: false,
+            quality: 'good',
+            read_at: null,
+            seconds_ago: null,
+          },
+        ],
+      },
+    ]
+    const items: PendingConfirmation[] = [
+      { token: 'token-1', device: 'relay', point: 'r1', requested: true },
+      { token: 'token-2', device: 'relay', point: 'r2', requested: true },
+    ]
+    fetchMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/confirm') {
+        const token = JSON.parse(String(init?.body)).token as string
+        const item = items.find((entry) => entry.token === token)!
+        return Promise.resolve(
+          response({
+            receipt:
+              token === 'token-1'
+                ? {
+                    status: 'applied',
+                    device: item.device,
+                    point: item.point,
+                    requested: true,
+                    final: true,
+                    verified: true,
+                  }
+                : {
+                    status: 'rejected',
+                    device: item.device,
+                    point: item.point,
+                    requested: true,
+                    final: false,
+                    verified: false,
+                    detail: '互锁规则 IL-1 拒绝',
+                  },
+          }),
+        )
+      }
+      if (path === '/api/state') return Promise.resolve(response(emptyState))
+      if (path.startsWith('/api/audit')) return Promise.resolve(response({ records: [] }))
+      return Promise.resolve(response({}, 500))
+    })
+    board.pending.value = items
+    board.confirmVisible.value = true
+
+    await board.confirmPending()
+
+    expect(board.messages.value).toHaveLength(1)
+    expect(board.messages.value[0].role).toBe('error')
+    expect(board.messages.value[0].text).toContain('1/2 项成功')
+    expect(board.messages.value[0].text).toContain('2#回路：rejected')
+    expect(board.messages.value[0].text).toContain('互锁规则 IL-1 拒绝')
+    expect(board.messages.value[0].text).not.toContain('applied')
     board.stop()
   })
 
