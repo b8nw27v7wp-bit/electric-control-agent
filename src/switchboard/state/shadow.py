@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -71,6 +71,11 @@ class ShadowState:
         #: 变更监听器。同步调用，必须是非阻塞的轻量回调（例如把事件放进
         #: asyncio.Queue）；异常会被记录，但不会打断状态更新。
         self._listeners: list[Callable[[ChangeEvent], None]] = []
+        #: 不可被容量淘汰的点（互锁条件点等安全相关点）。显式登记与动态提供器
+        #: 取并集；提供器失败时沿用上次结果，绝不能把安全点当普通 LRU 淘汰。
+        self._protected: set[PointKey] = set()
+        self._protected_provider: Callable[[], Iterable[PointKey]] | None = None
+        self._provider_protected: frozenset[PointKey] = frozenset()
 
     # -- 写入 -------------------------------------------------------------- #
 
@@ -82,8 +87,7 @@ class ShadowState:
             del self._readings[key]
         self._readings[key] = reading
         if len(self._readings) > self._capacity:
-            for stale_key in list(self._readings)[: len(self._readings) - self._capacity]:
-                del self._readings[stale_key]
+            self._evict_overflow()
         # 只有值或质量真的变了才通知：1s poller 会把同一读数反复写回来，
         # 每次都通知会让订阅端（SSE/前端）被无意义刷新淹没。
         if (
@@ -100,6 +104,53 @@ class ShadowState:
                     changed_at=utcnow(),
                 )
             )
+
+    # -- 保护点与容量淘汰 -------------------------------------------------- #
+
+    def protect(self, points: Iterable[PointKey]) -> None:
+        """登记不可被容量淘汰的点（只影响淘汰选择，不改变其读数语义）。
+
+        契约：重复调用累积登记；`forget()` 仍可显式移除设备读数。
+        """
+        self._protected.update(points)
+
+    def set_protected_provider(
+        self, provider: Callable[[], Iterable[PointKey]] | None
+    ) -> None:
+        """设置动态受保护点提供器（例如策略的互锁条件点集合）。
+
+        契约：提供器在发生容量淘汰时同步调用，必须轻量、不阻塞、不抛业务异常；
+        它抛异常时沿用上次成功结果，不放弃已登记的保护点。传入 `None` 取消。
+        """
+        self._protected_provider = provider
+        if provider is None:
+            self._provider_protected = frozenset()
+
+    def _current_protected(self) -> set[PointKey]:
+        protected = set(self._protected) | self._provider_protected
+        provider = self._protected_provider
+        if provider is not None:
+            try:
+                current = frozenset(provider())
+            except Exception:  # noqa: BLE001 - 提供器故障不能把安全相关点当 LRU 淘汰
+                logger.exception("读取受保护影子点失败，沿用上次受保护集合")
+            else:
+                self._provider_protected = current
+                protected |= current
+        return protected
+
+    def _evict_overflow(self) -> None:
+        """淘汰最旧的**未受保护**点；受保护点永不被普通 LRU 淘汰。"""
+        protected = self._current_protected()
+        excess = len(self._readings) - self._capacity
+        evicted = 0
+        for stale_key in list(self._readings):
+            if evicted >= excess:
+                break
+            if stale_key in protected:
+                continue
+            del self._readings[stale_key]
+            evicted += 1
 
     # -- 变更订阅 ---------------------------------------------------------- #
 

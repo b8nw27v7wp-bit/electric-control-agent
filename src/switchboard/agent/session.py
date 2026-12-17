@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -47,23 +48,43 @@ _CONTEXT_OVERFLOW_HINTS = (
 )
 
 
-def _is_plain_user_message(message: dict[str, Any]) -> bool:
-    return message.get("role") == "user" and isinstance(message.get("content"), str)
+def _is_turn_start_user_message(message: dict[str, Any]) -> bool:
+    """是否为新一轮用户输入的开头（user 且不含 tool_result 块）。
+
+    普通文本 user 消息，或只含非 tool_result 块的 user 消息。tool_result
+    消息是对上一条 assistant tool_use 的应答，不能作为裁剪边界。
+    """
+    if message.get("role") != "user":
+        return False
+    content = message.get("content")
+    if isinstance(content, str):
+        return True
+    if isinstance(content, list):
+        return not any(
+            isinstance(block, dict) and block.get("type") == "tool_result"
+            for block in content
+        )
+    return False
 
 
 def _trim_history(messages: list[dict[str, Any]], limit: int) -> None:
     """从最老的整轮开始裁剪，保留 tool_use/tool_result 配对。
 
-    只从"普通 user 文本消息"处切：assistant 的 tool_use 与紧随其后的
+    只从"新一轮 user 输入"处切：assistant 的 tool_use 与紧随其后的
     tool_result 必须成对保留，否则 provider 会拒绝整段历史。
+    找不到安全裁剪边界时不拆配对，直接清空历史（空历史始终合法）。
     """
     while len(messages) > limit:
         cut = next(
-            (index for index in range(1, len(messages)) if _is_plain_user_message(messages[index])),
+            (
+                index
+                for index in range(1, len(messages))
+                if _is_turn_start_user_message(messages[index])
+            ),
             None,
         )
         if cut is None:
-            del messages[: len(messages) - limit]
+            messages.clear()
             return
         del messages[:cut]
 
@@ -116,6 +137,10 @@ class AgentSession:
         )
         self._extra_prompt = extra_prompt
         self._schedule_timezone = schedule_timezone
+        # 串行化同一会话的 `send()`：并发轮次会交错改写 transcript（出现连续
+        # user 或拆散的 tool 配对），并在轮次开始时清掉另一轮刚产生的 `_pending`。
+        # 不绑定事件循环，首次使用时懒绑定（Python 3.10+ 的 asyncio.Lock 语义）。
+        self._send_lock = asyncio.Lock()
 
     @property
     def history(self) -> list[dict[str, Any]]:
@@ -146,7 +171,15 @@ class AgentSession:
         每轮重新装配系统提示——影子状态在两次输入之间会变，
         让模型看到过时的状态比看不到状态更糟。历史超过上限时从最老的整轮裁掉；
         provider 报上下文超限时清空历史重试一次，避免该会话永久失败。
+
+        同一会话的并发 `send()` 按会话内锁串行执行：后到的调用等待前一轮结束，
+        不会交错改写 transcript 或清掉前一轮的待确认操作。
         """
+        async with self._send_lock:
+            return await self._send_locked(text)
+
+    async def _send_locked(self, text: str) -> str:
+        """`send()` 的锁内主体；调用方必须已持有 `_send_lock`。"""
         self._pending.clear()
         _trim_history(self.messages, MAX_HISTORY_MESSAGES)
         self._deps.system_prompt = build_system_prompt(

@@ -30,6 +30,8 @@ export interface TelemetryOptions {
  *   服务重启后曲线与累计值接着上次，而不是从 0 重新积分。
  * - `devices` 每次被状态轮询替换、或 SSE 存活期间被 1s 采样节拍替换引用时
  *   记录一个样本，而不是自己再发请求；SSE 静默超过心跳窗口后采样自动停止。
+ * - `stop()` 幂等注销监听并丢弃尚未返回的 `restore()` 结果；返回对象暴露的
+ *   `stop` 必须在组件卸载时调用（`useTelemetry` 自身没有定时器）。
  */
 export function useTelemetry(devices: Ref<Device[]>, options: TelemetryOptions = {}) {
   const windowMs = options.windowMs ?? TELEMETRY_WINDOW_MS
@@ -39,10 +41,12 @@ export function useTelemetry(devices: Ref<Device[]>, options: TelemetryOptions =
   const samples = ref<TelemetrySample[]>([])
   const peak = ref<PeakPoint | null>(null)
   const restoring = ref(false)
+  /** 调用 `stop()` 后置位：停止后再到达的异步结果与 watch 回调不得再写状态。 */
+  let stopped = false
 
   /** 合并服务端历史；若实时采样已经先开始，把累计值抬到服务端口径。 */
   function mergeRestored(data: TelemetryHistoryResponse): void {
-    if (!data.enabled) return
+    if (stopped || !data.enabled) return
     const t = now()
     const cutoff = t - windowMs
     const local = samples.value
@@ -96,18 +100,19 @@ export function useTelemetry(devices: Ref<Device[]>, options: TelemetryOptions =
   }
 
   async function restore(): Promise<void> {
-    if (restoring.value) return
+    if (stopped || restoring.value) return
     restoring.value = true
     try {
       const windowS = Math.max(Math.round(windowMs / 1000), 10)
       const data = await api<TelemetryHistoryResponse>(
         `/api/history/telemetry?window_s=${windowS}`,
       )
+      if (stopped) return
       mergeRestored(data)
     } catch {
       // 历史不可用时按本次页面会话从 0 开始，不影响实时采样。
     } finally {
-      restoring.value = false
+      if (!stopped) restoring.value = false
     }
   }
 
@@ -115,10 +120,10 @@ export function useTelemetry(devices: Ref<Device[]>, options: TelemetryOptions =
     void restore()
   }
 
-  const stop = watch(
+  const stopWatch = watch(
     devices,
     (list) => {
-      if (!list.length) return
+      if (stopped || !list.length) return
       const t = now()
       const previous = samples.value.length ? samples.value[samples.value.length - 1] : null
       const sample = sampleDevices(list, t, previous)
@@ -139,6 +144,16 @@ export function useTelemetry(devices: Ref<Device[]>, options: TelemetryOptions =
     },
     { flush: 'sync' },
   )
+
+  /**
+   * 停止遥测：注销 `devices` 监听，并让已发出的 `restore()` 返回后丢弃结果。
+   * 幂等；调用后再修改 `devices` 或等待历史返回都不会再改动 `samples`/`peak`。
+   */
+  function stop(): void {
+    if (stopped) return
+    stopped = true
+    stopWatch()
+  }
 
   const latest = computed<TelemetrySample | null>(
     () => samples.value[samples.value.length - 1] ?? null,

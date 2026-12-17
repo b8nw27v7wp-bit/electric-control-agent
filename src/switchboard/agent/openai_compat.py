@@ -17,15 +17,34 @@ key 来自两处，环境变量优先：`api_key_env` 指向的变量，其次�
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from typing import Any
 
-from switchboard.agent.llm import LLMTurn, ToolCall
+from switchboard.agent.llm import (
+    DEFAULT_MAX_RETRIES,
+    DEFAULT_RETRY_BASE_DELAY_S,
+    DEFAULT_RETRY_MAX_DELAY_S,
+    LLMTurn,
+    ToolCall,
+    _is_retryable_status,
+    _retry_delay_s,
+)
 from switchboard.errors import LLMError
 
 #: 自己产出的 assistant 消息标记。带这个键的 dict 直接回传，不再按 Anthropic 块解析。
 _OWN_MESSAGE = "_openai_message"
+
+
+def _is_transient_transport_error(exc: BaseException) -> bool:
+    """网络层瞬时故障（超时、连接失败）可重试；http 客户端异常按基类名识别。"""
+    if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+        return True
+    return any(
+        cls.__name__ in {"TimeoutException", "TransportError"}
+        for cls in type(exc).__mro__
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -150,6 +169,9 @@ class OpenAICompatLLM:
         max_tokens_field: str = "max_tokens",
         extra_headers: dict[str, str] | None = None,
         client: Any | None = None,
+        max_retries: int = DEFAULT_MAX_RETRIES,
+        retry_base_delay_s: float = DEFAULT_RETRY_BASE_DELAY_S,
+        retry_max_delay_s: float = DEFAULT_RETRY_MAX_DELAY_S,
     ) -> None:
         self.model = model
         self._url = base_url.rstrip("/") + "/chat/completions"
@@ -160,6 +182,9 @@ class OpenAICompatLLM:
         self._supports_tool_choice = supports_tool_choice
         self._strict_tools = strict_tools
         self._system_role = system_role
+        self._max_retries = max(0, max_retries)
+        self._retry_base_delay_s = max(0.0, retry_base_delay_s)
+        self._retry_max_delay_s = max(0.0, retry_max_delay_s)
         self._client = client if client is not None else self._make_client(
             api_key_env, api_key, timeout_s, extra_headers or {}
         )
@@ -246,11 +271,47 @@ class OpenAICompatLLM:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
     ) -> LLMTurn:
+        """完成一次模型调用。
+
+        瞬时故障（429/5xx、超时、连接失败）按指数退避重试至多 `max_retries` 次，
+        客户端只构造一次；4xx（除 408/429）、鉴权失败与坏响应形状不重试。
+        重试耗尽后抛出与既有契约一致的 `LLMError`。
+        """
         payload = self._payload(system, messages, tools)
-        try:
-            response = await self._client.post(self._url, json=payload)
-        except Exception as exc:  # noqa: BLE001 - 网络错误统一转 LLMError
-            raise LLMError(f"{self.model} 请求失败：{type(exc).__name__}: {exc}") from exc
+        attempt = 0
+        while True:
+            try:
+                response = await self._client.post(self._url, json=payload)
+            except Exception as exc:  # noqa: BLE001 - 网络错误统一转 LLMError
+                failure = f"{self.model} 请求失败：{type(exc).__name__}: {exc}"
+                if (
+                    not _is_transient_transport_error(exc)
+                    or attempt >= self._max_retries
+                ):
+                    raise LLMError(failure) from exc
+                await asyncio.sleep(
+                    _retry_delay_s(
+                        attempt,
+                        base=self._retry_base_delay_s,
+                        max_delay=self._retry_max_delay_s,
+                    )
+                )
+                attempt += 1
+                continue
+            if (
+                _is_retryable_status(response.status_code)
+                and attempt < self._max_retries
+            ):
+                await asyncio.sleep(
+                    _retry_delay_s(
+                        attempt,
+                        base=self._retry_base_delay_s,
+                        max_delay=self._retry_max_delay_s,
+                    )
+                )
+                attempt += 1
+                continue
+            break
 
         if response.status_code >= 400:
             body = (response.text or "")[:300]
@@ -294,9 +355,14 @@ class OpenAICompatLLM:
             _OWN_MESSAGE: True,
         }
         finish = choices[0].get("finish_reason")
-        stop_reason = (
-            "tool_use" if tool_calls else ("max_tokens" if finish == "length" else "end_turn")
-        )
+        # 截断优先于 tool_calls：被 max_tokens 截断的工具参数是不完整的，
+        # 绝不能按 tool_use 照常执行。
+        if finish == "length":
+            stop_reason = "max_tokens"
+        elif tool_calls:
+            stop_reason = "tool_use"
+        else:
+            stop_reason = "end_turn"
         return LLMTurn(
             text=text,
             tool_calls=tool_calls,
@@ -320,19 +386,28 @@ class OpenAICompatLLM:
         calls: list[ToolCall] = []
         for index, item in enumerate(message.get("tool_calls") or []):
             function = item.get("function") or {}
-            arguments = function.get("arguments") or {}
+            arguments: Any = function.get("arguments")
+            if arguments is None or arguments == "":
+                arguments = {}
+            call_id = str(item.get("id") or f"call_{index}")
+            name = str(function.get("name") or "")
+            error: str | None = None
             if isinstance(arguments, str):
                 try:
                     arguments = json.loads(arguments)
-                except json.JSONDecodeError:
+                except json.JSONDecodeError as exc:
+                    # 不能静默降级成 {}：无参 Skill 会校验通过并真实写入。
                     arguments = {}
-            if not isinstance(arguments, dict):
-                arguments = {"value": arguments}
+                    error = f"工具参数不是合法 JSON（可能被截断或损坏）：{exc.msg}"
+            if error is None and not isinstance(arguments, dict):
+                error = f"工具参数必须是 JSON 对象，收到 {type(arguments).__name__}"
+                arguments = {}
             calls.append(
                 ToolCall(
-                    id=str(item.get("id") or f"call_{index}"),
-                    name=str(function.get("name") or ""),
+                    id=call_id,
+                    name=name,
                     arguments=arguments,
+                    arguments_error=error,
                 )
             )
         return calls

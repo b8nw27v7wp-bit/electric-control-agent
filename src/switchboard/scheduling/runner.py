@@ -134,6 +134,13 @@ class SchedulerRunner:
             except TimeoutError:
                 continue
 
+    def _now_utc(self) -> datetime:
+        """当前时刻统一成 aware UTC（测试注入的 naive 时钟按 UTC 解释）。"""
+        current = self._now()
+        if current.tzinfo is None:
+            return current.replace(tzinfo=UTC)
+        return current.astimezone(UTC)
+
     async def tick(self, now: datetime | None = None) -> list[ScheduleRun]:
         """处理一次到期任务（测试可直接调用）。返回本次实际执行/尝试的记录。"""
         moment = now or self._now()
@@ -166,6 +173,7 @@ class SchedulerRunner:
                 logger.exception("急停时标记待重新批准失败: %s", exc)
             return []
         try:
+            # 到期判定仍按本轮 tick 时刻；各任务的实际开始/结束时刻另取各自时钟。
             claimed = await asyncio.to_thread(self.store.claim_due_tasks, moment)
         except asyncio.CancelledError:
             raise
@@ -174,21 +182,30 @@ class SchedulerRunner:
             return []
         runs: list[ScheduleRun] = []
         for task, run in claimed:
+            started_at = self._now_utc()
             try:
-                finished = await self._execute(task, run, moment)
+                finished = await self._execute(task, run, started_at)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - 单个任务异常不能中断其余已领取任务
                 logger.exception("定时任务 %s 执行器异常: %s", task.id, exc)
                 detail = f"调度执行器异常：{type(exc).__name__}: {exc}"[:2000]
+                finished_at = self._now_utc()
                 await self._finish_run_safely(
-                    task, run, RunStatus.FAILED, detail, {}, moment
+                    task,
+                    run,
+                    RunStatus.FAILED,
+                    detail,
+                    {},
+                    started_at,
+                    finished_at,
                 )
                 finished = run.model_copy(
                     update={
                         "status": RunStatus.FAILED,
                         "detail": detail,
-                        "finished_at": moment,
+                        "started_at": started_at,
+                        "finished_at": finished_at,
                     }
                 )
             runs.append(finished)
@@ -223,7 +240,8 @@ class SchedulerRunner:
         status: RunStatus,
         detail: str,
         result_payload: dict[str, Any],
-        moment: datetime,
+        started_at: datetime,
+        finished_at: datetime,
     ) -> bool:
         """尽力把执行结果落库；短暂失败会重试，最终失败只记日志不抛异常。"""
         for attempt in range(3):
@@ -235,7 +253,8 @@ class SchedulerRunner:
                     status=status,
                     detail=detail,
                     result=result_payload,
-                    now=moment,
+                    now=finished_at,
+                    started_at=started_at,
                 )
                 return True
             except asyncio.CancelledError:
@@ -250,7 +269,7 @@ class SchedulerRunner:
         return False
 
     async def _execute(
-        self, task: ScheduledTask, run: ScheduleRun, moment: datetime
+        self, task: ScheduledTask, run: ScheduleRun, started_at: datetime
     ) -> ScheduleRun:
         actor = f"scheduler:{task.id}"
         await self._audit_event(
@@ -306,8 +325,15 @@ class SchedulerRunner:
                 detail = outcome.summary[:2000]
         except asyncio.CancelledError:
             detail = "调度器停止，任务执行被取消；不自动重放写入"
+            finished_at = self._now_utc()
             await self._finish_run_safely(
-                task, run, RunStatus.FAILED, detail, result_payload, moment
+                task,
+                run,
+                RunStatus.FAILED,
+                detail,
+                result_payload,
+                started_at,
+                finished_at,
             )
             raise
         except (ScheduleError, ValidationError) as exc:
@@ -318,8 +344,15 @@ class SchedulerRunner:
             detail = f"执行异常：{type(exc).__name__}: {exc}"[:2000]
             logger.exception("定时任务 %s 执行异常", task.id)
 
+        finished_at = self._now_utc()
         await self._finish_run_safely(
-            task, run, status, detail, result_payload, moment
+            task,
+            run,
+            status,
+            detail,
+            result_payload,
+            started_at,
+            finished_at,
         )
         event = {
             RunStatus.SUCCEEDED: "schedule_succeeded",
@@ -339,5 +372,10 @@ class SchedulerRunner:
             },
         )
         return run.model_copy(
-            update={"status": status, "detail": detail, "finished_at": moment}
+            update={
+                "status": status,
+                "detail": detail,
+                "started_at": started_at,
+                "finished_at": finished_at,
+            }
         )

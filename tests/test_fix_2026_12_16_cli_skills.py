@@ -464,6 +464,82 @@ def test_cli_schedule_approve_revokes_when_estop_latches_during_approval(
     assert store.get_write_grant(task_id) is None
 
 
+async def test_create_schedule_set_temperature_validates_range(tmp_path: Path) -> None:
+    profile = copy.deepcopy(PROFILE)
+    profile["points"]["temp_setpoint"] = {
+        "kind": "holding_register",
+        "address": 20,
+        "dtype": "uint16",
+        "min_value": 18,
+        "max_value": 28,
+        "unit": "°C",
+    }
+    ctx, store = _schedule_ctx(
+        tmp_path,
+        profile,
+        {"signals": {"temp": {"device": "board", "point": "temp_setpoint"}}},
+    )
+    from switchboard.skills.builtin.temperature import SetTemperatureSkill
+
+    ctx.skill_registry._skills["set_temperature"] = SetTemperatureSkill()
+    skill = CreateScheduleSkill()
+    bad = await skill.run(
+        CreateScheduleArgs(
+            name="越界温度",
+            skill="set_temperature",
+            when="0 8 * * *",
+            target="temp",
+            temperature_c=35,
+        ),
+        ctx,
+    )
+    assert not bad.ok
+    assert store.list_tasks() == []
+    good = await skill.run(
+        CreateScheduleArgs(
+            name="合理温度",
+            skill="set_temperature",
+            when="0 8 * * *",
+            target="temp",
+            temperature_c=24.5,
+        ),
+        ctx,
+    )
+    assert good.ok, good.summary
+    assert len(store.list_tasks()) == 1
+
+
+def test_cli_schedule_approve_revokes_when_estop_cycles_during_approval(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """批准期间急停后已复位：闩锁看似未生效，但代次已前进，批准仍必须撤销。"""
+    db_path = tmp_path / "schedules.db"
+    cfg = _temp_config(tmp_path, scheduler_db=db_path)
+    store = ScheduleStore(db_path, timezone="Asia/Shanghai")
+    task_id = _create_task(store)
+    original = ScheduleStore.approve_task
+
+    def approve_then_cycle(self: ScheduleStore, *args: Any, **kwargs: Any) -> Any:
+        result = original(self, *args, **kwargs)
+        state = SqliteEstopState(Path(self.path).parent / "estop_state.db")
+        state.latch(utcnow())
+        state.reset()
+        return result
+
+    monkeypatch.setattr(ScheduleStore, "approve_task", approve_then_cycle)
+
+    code = cli.main(["schedule", "approve", task_id, "--config", str(cfg)])
+
+    assert code == 1
+    assert "急停" in capsys.readouterr().err
+    after = store.get_task(task_id)
+    assert after is not None
+    assert after.approval_status is ApprovalStatus.NEEDS_REAPPROVAL
+    assert store.get_write_grant(task_id) is None
+
+
 def test_cli_schedule_audit_failure_is_nonzero(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

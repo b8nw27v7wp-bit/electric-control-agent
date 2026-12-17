@@ -67,7 +67,9 @@ class SignalConfig(BaseModel):
                     f"信号键 {key!r} 与 name {binding.name!r} 不一致；"
                     "信号名以字典键为准，不要在绑定里另写 name"
                 )
-            for name in {binding.name or key, *binding.aliases}:
+            # 用元组而不是集合：同一绑定的重复别名、别名等于自身名都必须
+            # 在装载期拒绝，集合会把这些重复静默折叠掉。
+            for name in (binding.name or key, *binding.aliases):
                 if name in seen:
                     raise ValueError(f"信号名重复: {name}")
                 seen.add(name)
@@ -92,10 +94,12 @@ class DeviceResolver:
 
         for key, binding in config.signals.items():
             self._validate(binding, source=key)
-            self._by_name[key] = binding
-            self._by_name.setdefault(binding.name, binding)
-            for alias in binding.aliases:
-                self._by_name[alias] = binding
+            # 防御未走 pydantic 校验的构造路径（如 model_construct）：同一
+            # 名字（含别名）只能绑定一次，不能静默覆盖。
+            for name in (binding.name or key, *binding.aliases):
+                if name in self._by_name:
+                    raise SignalError(f"信号名重复: {name}")
+                self._by_name[name] = binding
 
     # -- 校验 -------------------------------------------------------------- #
 

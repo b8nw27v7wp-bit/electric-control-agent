@@ -29,6 +29,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import (
     FileResponse,
     JSONResponse,
@@ -207,6 +208,24 @@ class _RequestBodyLimitMiddleware:
             {"detail": "请求体过大"}, status_code=413, headers=_SECURITY_HEADERS
         )
         await response(scope, receive, send)
+
+
+class _ClosingStreamingResponse(StreamingResponse):
+    """流出结束或被取消时确定性关闭内容生成器。
+
+    Starlette 的 `StreamingResponse` 在客户端断开时取消发送任务，但不会对
+    内容迭代器调用 `aclose()`；异步生成器的 `finally` 会拖到 GC 或事件循环
+    关闭才执行，期间 SSE 订阅仍留在广播器里。这里显式关闭，避免死连接堆积。
+    """
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            aclose = getattr(self.body_iterator, "aclose", None)
+            if aclose is not None:
+                with contextlib.suppress(Exception):
+                    await aclose()
 
 
 def _is_loopback(host: str) -> bool:
@@ -531,6 +550,18 @@ def _receipt(receipt: Any) -> dict[str, Any]:
             else None
         ),
     }
+
+
+def _token_expired(token: str, now_ts: float) -> bool:
+    """确认 token 是否已过期（格式不合法按已过期清理）。"""
+    parts = token.split(".")
+    if len(parts) not in (8, 9, 10):
+        return True
+    try:
+        expires = float(parts[1]) / 1_000_000
+    except ValueError:
+        return True
+    return now_ts >= expires
 
 
 def _pending(item: PendingConfirmation) -> dict[str, Any]:
@@ -943,6 +974,21 @@ def create_app(
         for name, value in _SECURITY_HEADERS.items():
             response.headers.setdefault(name, value)
         return response
+
+    @app.exception_handler(RequestValidationError)
+    async def _request_validation_error(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        """422 不回显提交值：`input`/`ctx` 可能含 api_key、extra_headers 明文。"""
+        errors = [
+            {
+                key: value
+                for key, value in item.items()
+                if key in ("type", "loc", "msg")
+            }
+            for item in exc.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": errors})
 
     @app.exception_handler(500)
     async def _internal_error(request: Request, exc: Exception) -> JSONResponse:
@@ -1434,12 +1480,24 @@ def create_app(
                 api_key = None
             elif draft.api_key is not None:
                 api_key = draft.api_key.strip() or None
-            # 防密钥外泄：草稿沿用已保存密钥时，**实际目标地址**必须与已保存
-            # 目标同源（scheme/host/port 一致）。改 kind 也会改变目标（例如
-            # anthropic 忽略 base_url、走 SDK 默认端点），因此按 kind 解析出
-            # 真实目的地再比较，而不只看显式传入的 base_url。
-            uses_stored_key = draft.api_key is None and not draft.clear_api_key
-            if uses_stored_key and api_key:
+            # 防密钥外泄：只要实际发出的不是调用方在草稿里显式提供的新 key，
+            # 就可能是已保存密钥或环境变量里的密钥（适配器环境变量优先于显式
+            # key，api_key_env 又能被草稿改写）。此时**实际目标地址**必须与已保存
+            # 目标同源（scheme/host/port 一致），且不得更换 api_key_env；否则
+            # 空字符串/clear_api_key/空白串都能把环境变量密钥发到任意地址。
+            draft_key = (
+                "" if draft.clear_api_key else (draft.api_key or "").strip()
+            )
+            merged_env_raw = merged.get("api_key_env")
+            effective_env = (
+                merged_env_raw
+                if isinstance(merged_env_raw, str) and merged_env_raw
+                else spec.api_key_env
+            )
+            # 适配器把 api_key_env 指向的环境变量置于显式 key 之上。
+            env_key_present = bool(os.environ.get(effective_env, "").strip())
+            uses_stored_secret = not draft_key or env_key_present
+            if uses_stored_secret:
                 saved_dest = _effective_destination(spec.kind, spec.base_url)
                 draft_kind = merged.get("kind")
                 draft_base = merged.get("base_url")
@@ -1447,12 +1505,16 @@ def create_app(
                     draft_kind if isinstance(draft_kind, str) else None,
                     draft_base if isinstance(draft_base, str) else None,
                 )
-                if not _same_origin(draft_dest, saved_dest):
+                if (
+                    not _same_origin(draft_dest, saved_dest)
+                    or effective_env != spec.api_key_env
+                ):
                     return {
                         "ok": False,
                         "error": (
-                            "草稿修改了目标地址或 kind，但沿用已保存密钥；"
-                            "只允许探测与已保存地址同源的目标，请显式提供新 api_key"
+                            "草稿修改了目标地址、kind 或环境变量名，但沿用已保存密钥"
+                            "或环境变量；只允许探测与已保存地址同源、同环境变量的目标，"
+                            "请显式提供新 api_key"
                         ),
                         "latency_ms": 0,
                     }
@@ -1645,29 +1707,34 @@ def create_app(
         鉴权与其它 `/api/*` 一致：浏览器用 `fetch` 带 Bearer 读流，
         不用 `EventSource`（它无法设置 Authorization 头）。
         慢客户端只丢最旧事件，不阻塞读写链路。
+        断连由 Starlette 取消流并在 `finally` 里注销订阅；不依赖心跳或 GC
+        （BaseHTTPMiddleware 下 `request.is_disconnected()` 恒为 False）。
         """
 
         async def frames() -> AsyncIterator[str]:
             # 先订阅、再取快照：这两步之间没有 await，事件循环插不进来。
             # 反过来（先快照再订阅）会漏掉两步之间发生的变更。
             changes = broadcaster.stream()
-            snapshot = runtime.shadow.snapshot(runtime.gateway.staleness)
-            yield _sse_frame("hello", {"ok": True})
-            yield _sse_frame(
-                "snapshot",
-                {"readings": [_reading_event(item) for item in snapshot.values()]},
-            )
-            async for change in changes:
-                if await request.is_disconnected():
-                    break
-                if change is None:
-                    yield ": ping\n\n"
-                else:
-                    yield _sse_frame(
-                        "state", _reading_event(change.current, change.previous)
-                    )
+            try:
+                snapshot = runtime.shadow.snapshot(runtime.gateway.staleness)
+                yield _sse_frame("hello", {"ok": True})
+                yield _sse_frame(
+                    "snapshot",
+                    {"readings": [_reading_event(item) for item in snapshot.values()]},
+                )
+                async for change in changes:
+                    if change is None:
+                        yield ": ping\n\n"
+                    else:
+                        yield _sse_frame(
+                            "state", _reading_event(change.current, change.previous)
+                        )
+            finally:
+                aclose = getattr(changes, "aclose", None)
+                if aclose is not None:
+                    await aclose()
 
-        return StreamingResponse(
+        return _ClosingStreamingResponse(
             frames(),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
@@ -1832,7 +1899,9 @@ def create_app(
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         try:
-            async with app.state.chat_semaphore, state_obj.lock:
+            # 先拿会话锁再拿全局信号量：同一会话的并发请求只在会话锁上等待，
+            # 不会先占住全局槽位再排队，饿死其它会话的对话。
+            async with state_obj.lock, app.state.chat_semaphore:
                 # reset 必须在会话锁内执行：并发请求正在轮次中时清空
                 # deps.transcript（同一个 list 对象）会破坏本轮上下文。
                 if body.reset:
@@ -1865,6 +1934,14 @@ def create_app(
                     state_obj, body.message, reply, reset_transcript=reset
                 )
                 pending = state_obj.session.pending_confirmations
+                # 丢掉已过期的待确认项，避免长运行会话的 pending 表只增不减。
+                now_ts = utcnow().timestamp()
+                for token in [
+                    token
+                    for token in state_obj.pending
+                    if _token_expired(token, now_ts)
+                ]:
+                    state_obj.pending.pop(token, None)
                 for item in pending:
                     state_obj.pending[item.token] = item
                 return {
@@ -1892,11 +1969,14 @@ def create_app(
 
     @app.post("/api/confirm")
     async def confirm(body: ConfirmRequest) -> dict[str, Any]:
-        for state_obj in app.state.sessions.values():
-            item = state_obj.pending.pop(body.token, None)
+        for state_obj in list(app.state.sessions.values()):
+            item = state_obj.pending.get(body.token)
             if item is None:
                 continue
+            # 先执行再移除：confirm 抛异常时待确认项仍在，调用方可以重试，
+            # 而不是被提前弹出后只能收到 404。
             receipt = await runtime.gateway.confirm(item.command, body.token)
+            state_obj.pending.pop(body.token, None)
             return {"receipt": _receipt(receipt)}
         raise HTTPException(status_code=404, detail="没有这个待确认操作（可能已过期）")
 

@@ -2,8 +2,8 @@
 
 | 项目 | 内容 |
 |---|---|
-| 文档版本 | 1.0（2026-12-16） |
-| 代码基线 | `main` @ `cd7f5da` + 本轮测试/安全改动（未提交） |
+| 文档版本 | 1.0（2026-12-16；2026-12-17 补测口径见 §1.2） |
+| 代码基线 | `main` @ `d3bd7bb` + 2026-12-17 修复（工作区未提交） |
 | 适用范围 | 离线可验证部分：设备档案、策略、网关、状态、审计、技能、Agent、HTTP/Web、调度、历史、工具脚本、安全边界 |
 | 不适用范围 | 真机 Modbus TCP/RTU、8h 浸泡、物理急停按钮、现场验收签字（见 §5，状态 = 待现场） |
 | 维护规则 | 新增或变更用例时同步本表；没有实际执行证据的项不得写成「通过」 |
@@ -15,7 +15,7 @@
 | 操作系统 | Windows 11（Git Bash / MSYS 终端） |
 | Python | 项目虚拟环境 `.venv/Scripts/python`（3.12） |
 | 测试框架 | pytest 8 + pytest-asyncio；`tests/` 默认 Mock 传输层、内存 SQLite / 临时目录，不连真实硬件、不联网、不写仓库目录 |
-| 前端 | Vue 3 + TypeScript + Vitest（`frontend/`，15 个测试文件 / 84 项） |
+| 前端 | Vue 3 + TypeScript + Vitest（`frontend/`，当前 18 个测试文件 / 106 项） |
 | 一键质量门 | `.venv/Scripts/python scripts/check.py --full`（pytest → ruff → mypy → qa 语料 → selftest → 前端测试 → 前端同步检查） |
 | 安全扫描 | `uvx bandit -r src/switchboard`、`uvx pip-audit -r <uv export 依赖清单>`、`pytest tests/test_security.py` |
 
@@ -30,6 +30,16 @@
 | 前端测试 | `cd frontend && npm test` | 15 files / 84 passed |
 | 静态安全扫描 | `uvx bandit -r src/switchboard` | 0 个未处置告警（误报已逐条复核并标注，见 `docs/security-testing.md`） |
 | 依赖漏洞扫描 | `uvx pip-audit -r <运行时依赖清单>` | No known vulnerabilities found |
+
+### 1.2 2026-12-17 复测口径
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 自动化测试 | `.venv/Scripts/python -m pytest -q` | **879 passed, 1 skipped**（共收集 880 项，65 个测试文件；跳过项同上；新增 `tests/test_fix_2026_12_17.py` 与 `tests/test_low_fix_*.py` 回归） |
+| 静态检查 | `.venv/Scripts/python -m ruff check src tests scripts` | All checks passed |
+| 类型检查 | `.venv/Scripts/python -m mypy src/switchboard` | Success: no issues found（56 files） |
+| 前端测试 | `cd frontend && npm test` | 18 files / 106 passed |
+| 前端构建 | `cd frontend && npm run build` | vue-tsc + vite build 通过 |
 
 ## 2. 用例编号规则与分层
 
@@ -243,7 +253,7 @@
 
 ## 4. 自动化用例分布（收集口径）
 
-`.venv/Scripts/python -m pytest --collect-only -q` 共 **623 项 / 51 个文件**：
+`.venv/Scripts/python -m pytest --collect-only -q` 共 **880 项 / 65 个文件**（2026-12-17 口径；下表为 2026-12-16 分项分布快照）：
 
 | 领域 | 测试文件（项数） |
 |---|---|
@@ -259,7 +269,7 @@
 | 传输/协议模拟/工具 | `test_modbus_transport.py` 27、`test_p1_simulation.py` 6、`test_p1_rtu_simulation.py` 3、`test_sim_device.py` 4、`test_hardware_check.py` 6、`test_field_rehearsal.py` 1、`test_p2_drills.py` 4、`test_p2_fixes.py` 15、`test_p3_delivery.py` 1、`test_qa_library.py` 14、`test_cli_policy.py` 3 |
 | 安全 | `test_security.py` 68 |
 | 审查回归（跨模块） | `test_review_medium_core.py` 20、`test_review_medium_runtime.py` 34、`test_review_medium_scripts.py` 15 |
-| 前端（Vitest） | `frontend/` 15 文件 / 84 项 |
+| 前端（Vitest） | `frontend/` 18 文件 / 106 项（2026-12-17 口径） |
 
 > 完整逐条用例名可用 `.venv/Scripts/python -m pytest --collect-only -q` 导出，与上表口径一致。
 

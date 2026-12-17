@@ -33,7 +33,9 @@ const {
   connectionText,
   connectionState,
   toast,
-  chatBusy,
+  token,
+  busy,
+  updateToken,
   selectProvider,
   reloadModels,
   refreshState,
@@ -64,6 +66,7 @@ const {
   peak: peakPower,
   energyKwh,
   hasPower,
+  stop: stopTelemetry,
 } = useTelemetry(devices, { restore: true })
 
 const settingsOpen = ref(false)
@@ -74,10 +77,20 @@ function onSettingsChanged(): void {
   dropSession()
 }
 
+/** 更新访问 token 后立即重连事件流并刷新依赖鉴权的数据。 */
+function onTokenChanged(value: string): void {
+  updateToken(value)
+  void reloadModels()
+  void refreshState()
+}
+
 onMounted(() => {
   void start()
 })
-onBeforeUnmount(stop)
+onBeforeUnmount(() => {
+  stopTelemetry()
+  stop()
+})
 </script>
 
 <template>
@@ -103,7 +116,7 @@ onBeforeUnmount(stop)
         :model-label="modelLabel"
         :history="historySessions"
         :session-id="sessionId"
-        :busy="chatBusy"
+        :busy="busy"
         @send="sendChat"
         @new-session="newSession"
         @run-scene="runScene"
@@ -146,9 +159,11 @@ onBeforeUnmount(stop)
   />
   <SettingsDialog
     v-if="settingsOpen"
+    :auth-token="token"
     @close="settingsOpen = false"
     @changed="onSettingsChanged"
     @toast="showToast"
+    @update-token="onTokenChanged"
   />
 
   <div id="toast" class="toast" :class="{ bad: toast.bad, hidden: !toast.visible }">

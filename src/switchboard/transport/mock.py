@@ -17,7 +17,10 @@ import asyncio
 
 from switchboard.errors import ProtocolError, TransportUnavailable
 from switchboard.models import PointKind
-from switchboard.transport._modbus import _MAX_BIT_COUNT, _MAX_REGISTER_COUNT
+from switchboard.transport._modbus import (
+    _check_read_request,
+    _check_write_request,
+)
 from switchboard.transport.base import TransportConfig
 
 
@@ -91,11 +94,9 @@ class MockTransport:
     async def read(self, kind: PointKind, address: int, count: int) -> list[int]:
         async with self._lock:
             self._ensure()
-            if count <= 0:
-                raise ValueError("count 必须为正")
-            limit = _MAX_BIT_COUNT if kind.is_bit else _MAX_REGISTER_COUNT
-            if count > limit:
-                raise ValueError(f"{kind} 单次最多读 {limit} 个单元，收到 {count}")
+            # 与真实 Modbus 层共用同一套读写请求校验，保证单测在 mock 上
+            # 能被拒绝的非法请求在真机上同样在发帧前被拒绝。
+            _check_read_request(kind, count)
             self._check_address(kind, address, count)
             if kind.is_bit:
                 return [self._bits.get((kind, address + i), 0) for i in range(count)]
@@ -104,14 +105,8 @@ class MockTransport:
     async def write(self, kind: PointKind, address: int, values: list[int]) -> None:
         async with self._lock:
             self._ensure()
-            if not kind.default_writable:
-                raise ValueError(f"{kind} 是只读区，不能写入")
+            _check_write_request(kind, values)
             self._check_address(kind, address, len(values))
-            if not values:
-                raise ValueError("values 不能为空")
-            for v in values:
-                if not 0 <= v <= 0xFFFF:
-                    raise ValueError(f"值 {v} 超出 16 位范围")
 
             # 故障注入：模拟"命令发出去了，设备没动"
             if self.fail_next_write:

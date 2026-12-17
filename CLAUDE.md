@@ -72,7 +72,8 @@
   agent 路径上可达。
 - 测试用例与安全测试（2026-12-16）：`docs/test-cases.md`（按模块编号，含现场未覆盖项）、
   `docs/security-testing.md`、`tests/test_security.py`（23 函数 / 68 项）；
-  pytest 622 passed + 1 skipped（共 623 收集），bandit `src` 0 告警/无噪声（误报已复核标注），
+  pytest 当时 622 passed + 1 skipped（共 623 收集；当前口径见下方 2026-12-17），
+  bandit `src` 0 告警/无噪声（误报已复核标注），
   pip-audit 运行时依赖 0 漏洞。加固：安全响应头（nosniff/X-Frame-Options/CSP 等，
   含 500/413 响应）、`/api/chat` 消息上限 16000 字符 + `extra=forbid` + provider/model 128、
   ASGI 请求体上限 1 MiB（413）、运行时 `assert` 改显式异常；
@@ -103,6 +104,32 @@
   `stop` 装配 `include_scheduler=False` 跳过急停前同步调度库）已落地。回归：
   `uv run python -m pytest -q` 799 passed + 1 skipped，`ruff`/`mypy` 全绿，
   前端 vitest 99 passed、`npm run build`/`scripts/check.py` 全通过。
+- 全貌评估与按优先级修复（2026-12-17，工作区未提交）：急停闩锁合并保留
+  "本地代次领先共享代次"的本地闩锁、并发急停计数、按设备并发下发；
+  探测接口同源校验覆盖空 key/清除 key/改写 api_key_env；OpenAI 兼容适配器
+  `finish_reason=length` 优先于 tool_use 且坏参数标记 `ToolCall.arguments_error`
+  不再降级成空对象；`history.append_turn` 读失败不覆盖清空会话、遥测累计读取
+  失败不写 0 覆盖；`/api/chat` 先会话锁后全局信号量、确认异常保留待确认项、
+  过期 pending 清理、422 不回显提交值；CLI 批准复核急停代次；取消时保留已完成
+  工具结果；`set_temperature` 定时任务创建期校验量程；`get_write_grant` 共享读取
+  后复核；确认 token 绑定备用 reason 摘要（拒绝伪造「人工确认：」）；已用 token
+  墙钟+单调双时钟清理；Mock 与真实 Modbus 共用读写请求校验；非 mock 拒绝
+  `transport.initial`；`hardware_check` 拒绝非有限值；`word_order_probe` 在
+  quality=error 时仍输出原始字与双字序诊断；前端增加访问 token 入口、场景按钮
+  随 busy 禁用、ModalDialog 焦点陷阱/Esc/aria-labelledby。
+  回归：pytest 879 passed + 1 skipped（共 880 收集）；ruff 与 `mypy src/switchboard`
+  全绿；前端 vitest 18 文件 / 106 项、`npm run build` 通过。
+- 低优先/存疑项收口（2026-12-17 续，并行子代理修复）：网关写/读/预读/回读/解析
+  路径统一把业务异常收敛成回执或 ERROR 读数（BaseException 继续传播）；ShadowState
+  容量淘汰跳过互锁条件点与档案登记点（动态读取，策略热更新新增条件点同样保护）；
+  `AgentSession.send` 加会话内异步锁、超限裁剪只落在整轮/工具配对安全边界；
+  Anthropic 与 OpenAI 兼容适配器对 429/5xx/超时/连接瞬时故障做有界指数退避重试
+  （4xx 其它错误不重试，保留原文）；`schedule_runs` 与 `history_events` 增加
+  按条数/天数留存清理，runner 每个任务使用各自真实开始/结束时刻；
+  SSE 断连/取消立即注销订阅（`_ClosingStreamingResponse` + frames finally）；
+  CLI `schedule` 全路径 `await rt.stop()` 并清掉恒 False 死变量；Resolver 拒绝
+  重复信号名/别名等于自身名；前端 `useTelemetry` 暴露 stop 并在 App 卸载时调用、
+  停止后不再写状态。
 
 仍需现场或真实 key，不得写成已完成：
 

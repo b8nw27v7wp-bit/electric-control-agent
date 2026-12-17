@@ -224,8 +224,18 @@ async def _run_steps(deps: TurnDeps, messages: list[dict[str, Any]]) -> str:
             return turn.text or "（模型没有给出答复）"
 
         results = []
-        for call in turn.tool_calls:
-            results.append(await _dispatch(call, deps))
+        for index, call in enumerate(turn.tool_calls):
+            try:
+                results.append(await _dispatch(call, deps))
+            except BaseException:
+                # 已完成的工具结果必须回灌：丢弃会让修复逻辑把全部调用标成
+                # "未取回结果"，模型可能重复执行已经生效的写入。
+                for remaining in turn.tool_calls[index:]:
+                    results.append(
+                        _error(remaining.id, "本轮在工具结果返回前被中断，未取回结果")
+                    )
+                messages.append({"role": "user", "content": results})
+                raise
         # 同一轮的全部结果必须在**一条** user 消息里回灌，
         # 拆成多条会让模型学会不再发起并行调用
         messages.append({"role": "user", "content": results})
@@ -243,6 +253,11 @@ async def _dispatch(call: Any, deps: TurnDeps) -> dict[str, Any]:
     """执行一次工具调用，返回 tool_result 块。"""
     if call.name not in deps.skills:
         return _error(call.id, f"未知工具 {call.name}。可用工具见工具列表。")
+
+    arguments_error = getattr(call, "arguments_error", None)
+    if arguments_error:
+        # 上游参数解析失败：直接回错，不能用空参数继续校验/执行（无参 Skill 会被误触发）。
+        return _error(call.id, f"工具参数解析失败（未执行）：{arguments_error}")
 
     skill = deps.skills.get(call.name)
     if not skill.exposed:

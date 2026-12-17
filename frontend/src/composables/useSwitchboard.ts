@@ -76,6 +76,9 @@ export function useSwitchboard() {
   const toast = ref<ToastState>({ text: '', bad: false, visible: false })
   /** 有对话请求在途。此时切换/新建/删除当前会话会让展示与会话 id 错位。 */
   const chatBusy = ref(false)
+  /** 有场景批量写入在途；与对话互斥，避免两类写入交叉。 */
+  const sceneBusy = ref(false)
+  const busy = computed(() => chatBusy.value || sceneBusy.value)
 
   let messageId = 0
   let stateBusy = false
@@ -146,7 +149,7 @@ export function useSwitchboard() {
   }
 
   function selectProvider(name: string): void {
-    if (chatBusy.value) {
+    if (busy.value) {
       showToast('正在等待模型回复，完成后再切换模型', true)
       return
     }
@@ -382,7 +385,7 @@ export function useSwitchboard() {
   }
 
   async function deleteHistorySession(id: string): Promise<void> {
-    if (chatBusy.value && id === sessionId.value) {
+    if (busy.value && id === sessionId.value) {
       showToast('正在等待模型回复，完成后再删除当前会话', true)
       return
     }
@@ -403,7 +406,7 @@ export function useSwitchboard() {
   /** 打开一段历史对话：展示消息并让下一条消息接上原来的上下文。 */
   async function openHistorySession(id: string): Promise<void> {
     if (!id) return
-    if (chatBusy.value) {
+    if (busy.value) {
       showToast('正在等待模型回复，完成后再切换历史', true)
       return
     }
@@ -443,6 +446,11 @@ export function useSwitchboard() {
   }
 
   async function runScene(name: string): Promise<void> {
+    if (busy.value) {
+      showToast('正在等待当前操作完成，完成后再执行场景', true)
+      return
+    }
+    sceneBusy.value = true
     try {
       const result = await api<SceneRunResponse>(`/api/scenes/${encodeURIComponent(name)}`, {
         method: 'POST',
@@ -456,6 +464,8 @@ export function useSwitchboard() {
       addMessage('error', longRequestError('场景执行', error))
       void refreshState()
       void refreshAudit()
+    } finally {
+      sceneBusy.value = false
     }
   }
 
@@ -549,8 +559,8 @@ export function useSwitchboard() {
   async function sendChat(text: string): Promise<void> {
     const content = text.trim()
     if (!content) return
-    if (chatBusy.value) {
-      showToast('正在等待模型回复，请稍候', true)
+    if (busy.value) {
+      showToast('正在等待当前操作完成，请稍候', true)
       return
     }
     const sql = content.match(/^\/sql(?:\s+([\s\S]*))?$/i)
@@ -592,7 +602,7 @@ export function useSwitchboard() {
   }
 
   function newSession(): void {
-    if (chatBusy.value) {
+    if (busy.value) {
       showToast('正在等待模型回复，完成后再新建会话', true)
       return
     }
@@ -748,6 +758,8 @@ export function useSwitchboard() {
     token,
     toast,
     chatBusy,
+    sceneBusy,
+    busy,
     selectProvider,
     reloadModels: () => loadModels(true),
     refreshState,

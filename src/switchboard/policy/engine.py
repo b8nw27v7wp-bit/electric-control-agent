@@ -638,6 +638,7 @@ class PolicyEngine:
                     rule_ids=tuple(confirm_ids),
                     risk=ctx.risk,
                     purpose=token_purpose,
+                    alt_reason=f"人工确认：{first_reason}",
                 ),
             )
 
@@ -682,6 +683,7 @@ class PolicyEngine:
         rule_ids: Sequence[str] | None = None,
         risk: RiskLevel = RiskLevel.LOW,
         purpose: str = "confirm",
+        alt_reason: str | None = None,
     ) -> str:
         """签发确认 token。
 
@@ -692,6 +694,9 @@ class PolicyEngine:
         `risk_at_least >= medium` 确认规则会被以 LOW 复核的旧 token 绕过），
         急停前 token 的判定也不能依赖当前 `confirm_ttl_s`（热更新改 TTL 会让
         旧 token 复活），且同一 `设备|点|值` 的 token 不能换个 actor/reason 重放。
+        `alt_reason` 只由策略引擎填入 Agent 待确认通道的改写说明
+        （`人工确认：<原规则说明>`），并按摘要签名绑定；校验时只接受这两个
+        确切 reason，不再放行任意以「人工确认：」开头伪造的审计理由。
         过期时刻按微秒计算，亚秒级 TTL 不会被向上取整到下一秒。
         `purpose="preview"` 用于写前预演：签名有效但任何校验入口都拒绝。
         """
@@ -707,14 +712,20 @@ class PolicyEngine:
         encoded_rules = self._encode_rule_ids(ids)
         actor_digest = self._actor_digest(command)
         reason_digest = self._reason_digest(command)
+        alt_digest = (
+            hashlib.sha256(alt_reason.encode("utf-8")).hexdigest()[:16]
+            if alt_reason is not None
+            else ""
+        )
         payload = (
             f"{command.fingerprint()}|{encoded_rules}|{expires_us}|{issued_us}|{int(risk)}"
-            f"|{actor_digest}|{reason_digest}|{purpose}"
+            f"|{actor_digest}|{reason_digest}|{alt_digest}|{purpose}"
         )
         sig = hmac.new(self._secret, payload.encode(), hashlib.sha256).hexdigest()[:32]
         return (
             f"{rule_id}.{expires_us}.{issued_us}.{int(risk)}"
-            f".{actor_digest}.{reason_digest}.{purpose}.{encoded_rules}.{sig}"
+            f".{actor_digest}.{reason_digest}.{alt_digest}"
+            f".{purpose}.{encoded_rules}.{sig}"
         )
 
     def verify_token_details(
@@ -726,11 +737,12 @@ class PolicyEngine:
         签名必须是 32 位十六进制——`hmac.compare_digest` 对非 ASCII 字符串
         会抛 `TypeError`，任意客户端传一个含中文的 token 不应该变成 500。
         旧格式一律按无效处理。预演 token（`purpose=preview`）签名可验但一律
-        拒绝，不能用于确认执行。actor 必须与签发时一致；reason 也必须一致——
-        只有 Agent 待确认通道以「人工确认：…」改写确认说明时允许例外。
+        拒绝，不能用于确认执行。actor 必须与签发时一致；reason 必须等于
+        签发时的 reason，或等于签发时签名绑定的 Agent 待确认改写说明
+        （`人工确认：<规则说明>`）；任意其它以「人工确认：」开头的伪造理由拒绝。
         """
         parts = token.split(".")
-        if len(parts) != 9:
+        if len(parts) != 10:
             return None
         (
             rule_id,
@@ -739,6 +751,7 @@ class PolicyEngine:
             risk_raw,
             actor_digest,
             reason_digest,
+            alt_reason_digest,
             purpose,
             encoded_rules,
             sig,
@@ -760,15 +773,16 @@ class PolicyEngine:
             return None
         payload = (
             f"{command.fingerprint()}|{encoded_rules}|{expires_us}|{issued_us}|{int(risk)}"
-            f"|{actor_digest}|{reason_digest}|{purpose}"
+            f"|{actor_digest}|{reason_digest}|{alt_reason_digest}|{purpose}"
         )
         expected = hmac.new(self._secret, payload.encode(), hashlib.sha256).hexdigest()[:32]
         if not hmac.compare_digest(sig, expected):
             return None
         if actor_digest != self._actor_digest(command):
             return None
-        if reason_digest != self._reason_digest(command) and not command.reason.startswith(
-            "人工确认："
+        current_reason_digest = self._reason_digest(command)
+        if current_reason_digest != reason_digest and (
+            not alt_reason_digest or current_reason_digest != alt_reason_digest
         ):
             return None
         return TokenInfo(

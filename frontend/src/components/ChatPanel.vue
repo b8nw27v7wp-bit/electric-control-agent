@@ -260,6 +260,7 @@ function submit(): void {
         :key="name"
         type="button"
         class="scene"
+        :disabled="busy"
         :title="scene.description || name"
         @click="emit('runScene', String(name))"
       >

@@ -39,7 +39,7 @@ from datetime import datetime, timedelta
 from switchboard.devices.device import Device
 from switchboard.devices.profile import PointSpec
 from switchboard.devices.registry import DeviceRegistry
-from switchboard.errors import ProfileError, TransportError, TransportTimeout
+from switchboard.errors import ProfileError, TransportTimeout
 from switchboard.estop_state import EstopSnapshot, EstopState, InMemoryEstopState
 from switchboard.models import (
     CommandReceipt,
@@ -106,7 +106,9 @@ class CommandGateway:
         self._verify_readback = verify_readback
         #: 变位时刻用单调时钟秒：墙钟回拨不能让刚发生的写入绕过 min_interval。
         self._last_writes: dict[PointKey, float] = {}
-        self._used_tokens: dict[str, float] = {}
+        #: 已用确认 token → (单调时钟截止, 墙钟截止)。两者都过期才允许清理：
+        #: token 校验看墙钟，单看单调时钟会在墙钟回拨后留下可重放窗口。
+        self._used_tokens: dict[str, tuple[float, float]] = {}
         #: 覆盖"判定 → 下发 → 回读"的全局写锁。读（轮询）不参与。
         self._write_lock = asyncio.Lock()
         #: 串行化急停批次（不与普通批次抢全局写锁，避免被在途批次/回读阻塞）。
@@ -133,13 +135,19 @@ class CommandGateway:
         self._pending_estop_hook: tuple[str, str] | None = None
         #: 后台等待的钩子任务（避免被 GC；同时防止循环阻塞）。
         self._hook_tasks: set[asyncio.Task[None]] = set()
-        #: 急停批次是否仍在执行；期间 reset_estop 不得解除闩锁。
-        self._emergency_in_progress = False
+        #: 在途急停批次计数；大于 0 时 reset_estop 不得解除闩锁（并发急停时
+        #: 先完成的一批不能把仍在执行的那批的闩锁放掉）。
+        self._emergency_in_progress = 0
         self._staleness: dict[PointKey, timedelta] = {
             (device.id, spec.name): spec.stale_after
             for device in registry.all()
             for spec in device.profile.points.values()
         }
+        # 互锁条件点与档案登记点不能被影子容量淘汰：缺了条件点会 fail-closed，
+        # 后续写入被永久拒绝。提供器动态读取，策略热更新后新增条件点同样受保护；
+        # 未知/动态点仍受 capacity 限制。
+        self._shadow.protect(self._protected_points())
+        self._shadow.set_protected_provider(self._protected_points)
 
     # -- 只读入口 ---------------------------------------------------------- #
 
@@ -189,8 +197,14 @@ class CommandGateway:
             estop_at is None or shared.estop_at > estop_at
         ):
             estop_at = shared.estop_at
+        # 本地代次领先共享代次 = 本地闩锁还没落到共享状态（写共享期间或被取消）：
+        # 这期间必须以本地闩锁为准，否则新普通写入能绕过。代次相等后共享状态是
+        # 权威——别的进程 reset 后本进程的旧本地闩锁不能再把系统锁死。
+        local_pending = local.generation > shared.generation
         return EstopSnapshot(
-            halted=shared.halted or self._local_fallback_halted,
+            halted=(local.halted and local_pending)
+            or shared.halted
+            or self._local_fallback_halted,
             generation=max(local.generation, shared.generation),
             estop_at=estop_at,
         )
@@ -299,7 +313,7 @@ class CommandGateway:
     async def read(self, device_id: str, point: str) -> PointReading:
         """读取一个点并刷新影子状态。
 
-        总线故障**不抛错**——返回一条 `quality=ERROR` 的读数，
+        总线故障与解码异常**不抛错**——返回一条 `quality=ERROR` 的读数，
         保留上一次的值与**读取时刻**以便排查（不要把旧读数伪装成刚读到）。
         读不到和读到错值是两件事，用 quality 区分。
         """
@@ -308,7 +322,7 @@ class CommandGateway:
         last = self._shadow.get(device_id, point)
         try:
             reading = await device.read_point(point)
-        except (TransportError, ProfileError) as exc:
+        except Exception as exc:  # noqa: BLE001 - 读/解码异常都转 ERROR 读数，BaseException 继续传播
             reading = PointReading(
                 device_id=device_id,
                 point=point,
@@ -462,13 +476,7 @@ class CommandGateway:
             # 真正的硬件互斥由 `_hardware_lock` 保证——最多等待当前一次写操作，
             # 不会排在在途批次的剩余命令与回读之后。
             async with self._emergency_lock:
-                return await self._run_batch(
-                    commands,
-                    risk=risk,
-                    emergency=True,
-                    grant_id=None,
-                    epoch=None,
-                )
+                return await self._run_emergency_batches(commands, risk=risk)
 
         if (await self._estop_snapshot_async()).halted:
             return [
@@ -499,6 +507,27 @@ class CommandGateway:
                 grant_id=grant_id,
                 epoch=epoch,
             )
+
+    async def _run_emergency_batches(
+        self, commands: Sequence[DeviceCommand], *, risk: RiskLevel
+    ) -> list[CommandReceipt]:
+        """按设备分组并发下发急停批次。
+
+        同一设备内部仍按点表串行；不同设备之间并发，避免一台离线设备的
+        connect() 超时拖住后续设备的断开。回执顺序按命令中设备首次出现的顺序。
+        """
+        groups: dict[str, list[DeviceCommand]] = {}
+        for command in commands:
+            groups.setdefault(command.device_id, []).append(command)
+        parts = await asyncio.gather(
+            *(
+                self._run_batch(
+                    group, risk=risk, emergency=True, grant_id=None, epoch=None
+                )
+                for group in groups.values()
+            )
+        )
+        return [receipt for part in parts for receipt in part]
 
     async def _run_batch(
         self,
@@ -650,7 +679,8 @@ class CommandGateway:
         """带确认 token 重放一次被拦下的写入。
 
         token 绑定 `设备|点|值|规则|签发时刻|风险等级|actor|reason|过期时刻`；
-        任一变化即失效（Agent 待确认通道以「人工确认：…」改写 reason 除外）。
+        任一变化即失效（Agent 待确认通道的 `人工确认：<规则说明>` 由签发时
+        签名绑定的备用 reason 摘要放行，任意其它改写拒绝）。
         预演签发的 token 标记为不可执行，这里一律拒绝。
         token **单次使用**：确认成功后立即作废，重放返回 rejected。
         注意已用 token 表是**进程内**的：多进程共享同一 `SWITCHBOARD_CONFIRM_SECRET`
@@ -771,7 +801,7 @@ class CommandGateway:
         并中止；急停自身最多等待当前一次硬件写操作，不排在整批与回读之后。
         """
         now = utcnow()
-        self._emergency_in_progress = True
+        self._emergency_in_progress += 1
         hook_task: asyncio.Task[None] | None = None
         try:
             await self._latch_estop_async(now, actor=actor, reason=reason)
@@ -902,7 +932,7 @@ class CommandGateway:
                 # 超时也让急停尽快返回：旧授权已因共享代次不匹配而失效。
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(asyncio.shield(hook_task), timeout=0.2)
-            self._emergency_in_progress = False
+            self._emergency_in_progress -= 1
 
     @staticmethod
     def _emergency_command_value(spec: PointSpec) -> PointValue | None:
@@ -1000,10 +1030,14 @@ class CommandGateway:
     async def _latch_estop_async(
         self, moment: datetime, *, actor: str, reason: str
     ) -> None:
-        """同步置本地闩锁，再把共享 SQLite 写入放到线程里（不阻塞事件循环）。"""
+        """同步置本地闩锁，再把共享 SQLite 写入放到线程里（不阻塞事件循环）。
+
+        本地闩锁先于任何 await 置位；共享写入用 shield 包住，调用方被取消时
+        后台线程仍会写完，不会让跨进程只看到"本地已停、共享未停"的半套状态。
+        """
         self._local_estop.latch(moment)
         if self._shared_estop is not None:
-            await asyncio.to_thread(self._latch_shared, moment)
+            await asyncio.shield(asyncio.to_thread(self._latch_shared, moment))
 
     def _latch_estop(self, moment: datetime, *, actor: str, reason: str) -> None:
         """同步置位本地与共享闩锁、推进代次（保留同步入口）。"""
@@ -1020,7 +1054,7 @@ class CommandGateway:
         中间把已断开的输出重新合上。上次急停钩子失败留下的授权作废重试也在
         这里进行；重试仍失败时继续保持 `_grants_must_reapprove`，旧授权不会复活。
         """
-        if self._emergency_in_progress:
+        if self._emergency_in_progress > 0:
             logger.warning("急停批次仍在执行，拒绝复位急停闩锁")
             return
         if self._pending_estop_hook is not None and self._estop_hook is not None:
@@ -1055,7 +1089,11 @@ class CommandGateway:
             device = self._registry.get(command.device_id)
             spec = device.spec(command.point)
             transport_desc = device.profile.transport.describe()
-        except ProfileError as exc:
+        except Exception as exc:  # noqa: BLE001 - 解析期业务异常一律转回执；BaseException 继续传播
+            if not isinstance(exc, ProfileError):
+                logger.exception(
+                    "解析写入目标异常：%s.%s", command.device_id, command.point
+                )
             # 未知设备/点：判定层已给出 static DENY。这里不碰总线，
             # 也不把业务拒绝升级成异常——调用方永远拿得到回执。
             return self._record(
@@ -1121,8 +1159,8 @@ class CommandGateway:
                 pre = await device.read_point(command.point)
                 self._shadow.update(pre)
                 prev_value = pre.value
-            except (TransportError, ProfileError, ValueError, OverflowError):
-                # 预读只用于补全审计上下文；解码异常同样不能把写入升级成异常。
+            except Exception:  # noqa: BLE001 - 预读只补全审计上下文；BaseException 继续传播
+                # 预读只用于补全审计上下文；解码等异常同样不能把写入升级成异常。
                 prev_value = None
 
         if not device.connected:
@@ -1202,7 +1240,7 @@ class CommandGateway:
                 emergency=emergency,
             )
             return self._record(command, receipt)
-        except (TransportError, ProfileError, ValueError, OverflowError) as exc:
+        except Exception as exc:  # noqa: BLE001 - 写路径返回回执不抛业务异常；BaseException 继续传播
             return self._failed(
                 command, device, f"写入失败: {exc}", decision, emergency=emergency
             )
@@ -1242,9 +1280,9 @@ class CommandGateway:
                                 "设备标记为非独占写入，另一主站可能同时写入了该点；"
                                 "按告警处理，不判定为设备故障"
                             )
-            except (TransportError, ProfileError, ValueError, OverflowError) as exc:
+            except Exception as exc:  # noqa: BLE001 - 回读失败不抛业务异常；BaseException 继续传播
                 # 已有写帧下发；回读传输失败或解码失败都只能标成不可验证，
-                # 不能把 ProfileError 穿出 write() 导致这条动作没有审计。
+                # 不能把业务异常穿出 write() 导致这条动作没有审计。
                 final = None
                 verified = None
                 readback_failed = True
@@ -1310,6 +1348,26 @@ class CommandGateway:
                 )
             )
 
+    def _protected_points(self) -> frozenset[PointKey]:
+        """影子状态中不可被容量淘汰的点：互锁条件点 + 档案登记点。
+
+        动态读取（策略热更新后新增的互锁条件点在下一次淘汰前即受保护）。
+        读取失败时不抛错，交由影子保留已登记/上次成功取得的安全点。
+        """
+        keys: set[PointKey] = set()
+        try:
+            keys.update(self._policy.watch_points())
+        except Exception:  # noqa: BLE001 - 保护集合读取失败不能打断写入/状态更新
+            logger.exception("读取互锁条件点失败")
+        try:
+            for device in self._registry.all():
+                keys.update(
+                    (device.id, name) for name in device.profile.points
+                )
+        except Exception:  # noqa: BLE001 - 同上
+            logger.exception("读取档案登记点失败")
+        return frozenset(keys)
+
     async def _refresh_interlock_points(self) -> None:
         """写前刷新陈旧/缺失的互锁条件点。
 
@@ -1321,7 +1379,7 @@ class CommandGateway:
             try:
                 device = self._registry.get(device_id)
                 spec = device.spec(point)
-            except ProfileError:  # 装载期已校验；防御装配期被替换的情况
+            except Exception:  # noqa: BLE001 - 装载期已校验；防御装配期被替换的情况
                 continue
             # 用影子状态的陈旧判定（单调时钟），不要拿墙钟自己算 age：
             # 墙钟回拨会让旧读数看起来"还新鲜"，互锁随后按 stale fail-closed 拒绝，
@@ -1330,8 +1388,7 @@ class CommandGateway:
             if reading is None or reading.quality is not Quality.GOOD:
                 try:
                     await self.read(device_id, point)
-                except ProfileError:
-                    # 解码层异常不应让写入直接抛出去；保持 fail-closed 语义。
+                except Exception:  # noqa: BLE001 - 刷新失败不打断写入；保持 fail-closed 语义
                     continue
 
     async def _confirm_rejection_async(
@@ -1374,7 +1431,7 @@ class CommandGateway:
         if snapshot.estop_at is None:
             return False
         parts = token.split(".")
-        if len(parts) not in (8, 9):
+        if len(parts) not in (8, 9, 10):
             return False
         try:
             issued = int(parts[2]) / 1_000_000
@@ -1393,25 +1450,27 @@ class CommandGateway:
             return ""
 
     def _prune_used_tokens(self) -> None:
-        # 清理按单调时钟：墙钟向前跳再去掉已用记录、随后回拨会让同一 token
-        # 重新可用。保留截止时刻以单调时钟存，回拨也不影响。
+        # 清理同时要求单调时钟与墙钟都过期：token 校验看墙钟，墙钟回拨会让
+        # 已经"过期"的 token 重新有效；只按单调时钟清理会留下可重放窗口。
         now_mono = time.monotonic()
-        for token in [
-            token
-            for token, deadline in self._used_tokens.items()
-            if deadline <= now_mono
-        ]:
-            del self._used_tokens[token]
+        now_wall = utcnow().timestamp()
+        for token, (mono_deadline, wall_deadline) in list(self._used_tokens.items()):
+            if mono_deadline <= now_mono and wall_deadline <= now_wall:
+                del self._used_tokens[token]
 
     def _mark_token_used(self, token: str) -> None:
-        """记录 token 已用；保留截止时刻用单调时钟（抗墙钟回拨）。"""
+        """记录 token 已用；同时保留单调时钟与墙钟截止时刻（抗墙钟回拨）。"""
+        now_wall = utcnow().timestamp()
         parts = token.split(".")
         try:
             expires = float(parts[1]) / 1_000_000
         except (IndexError, ValueError):
-            expires = utcnow().timestamp() + self._policy.config.confirm_ttl_s
-        remaining = max(expires - utcnow().timestamp(), 0.0)
-        self._used_tokens[token] = time.monotonic() + remaining + _USED_TOKEN_GRACE_S
+            expires = now_wall + self._policy.config.confirm_ttl_s
+        remaining = max(expires - now_wall, 0.0)
+        self._used_tokens[token] = (
+            time.monotonic() + remaining + _USED_TOKEN_GRACE_S,
+            expires + _USED_TOKEN_GRACE_S,
+        )
 
     def _rejected(
         self,

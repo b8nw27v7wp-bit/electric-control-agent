@@ -418,7 +418,7 @@ async def test_retire_does_not_close_session_with_inflight_waiter(
             )
             await asyncio.sleep(0.1)
             assert state.inflight == 1
-            assert state.lock.locked() is False
+            assert state.lock.locked() is True, "排队请求先持会话锁再等全局信号量"
 
             saved = await client.put(
                 "/api/settings/providers/fake", json={"model": "fake-new"}

@@ -138,20 +138,25 @@ async def test_anthropic_bad_request_normalized_and_overflow_hint_kept() -> None
 
 
 async def test_anthropic_other_sdk_errors_normalized() -> None:
+    # 429/连接失败按重试策略属于瞬时故障；这里只验证归一化文案，关闭重试保持单次调用。
     for name, status in (("RateLimitError", 429), ("AuthenticationError", 401)):
         client = FakeAnthropicClient([_anthropic_error(name, "upstream said no", status)])
-        llm = AnthropicLLM(client=client)
+        llm = AnthropicLLM(client=client, max_retries=0)
         with pytest.raises(LLMError, match=f"HTTP {status}"):
             await llm.complete(system="sys", messages=[], tools=[])
 
     connection = _anthropic_error("APIConnectionError", "connection reset", None)
-    llm = AnthropicLLM(client=FakeAnthropicClient([connection]))
+    llm = AnthropicLLM(client=FakeAnthropicClient([connection]), max_retries=0)
     with pytest.raises(LLMError, match="请求失败"):
         await llm.complete(system="sys", messages=[], tools=[])
 
 
 async def test_anthropic_timeout_still_normalized() -> None:
-    llm = AnthropicLLM(timeout_s=3, client=FakeAnthropicClient([TimeoutError()]))
+    llm = AnthropicLLM(
+        timeout_s=3,
+        client=FakeAnthropicClient([TimeoutError()]),
+        max_retries=0,
+    )
     with pytest.raises(LLMError, match="超时"):
         await llm.complete(system="sys", messages=[], tools=[])
 

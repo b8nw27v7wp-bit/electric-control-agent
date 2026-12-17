@@ -67,21 +67,21 @@ Skill 的参数是**信号名**（`living_light`），不是设备 id + 点位�
 └──────────────────────────────────────────────────────────────┘
 ```
 
-数据流（一次"把三号回路关掉"）：
+数据流（一次"把新风机房 1# 新风机组关掉"）：
 
 ```
 用户文本
   → AgentSession 装配上下文（系统提示 + 技能目录 + 影子状态快照）
-  → Claude 返回 tool_use: set_switch(target="bedroom_light", on=false)
-  → DeviceResolver 解析 bedroom_light → (relay_board_1, relay_3)
-  → SetSwitchSkill.run() 产出 DeviceCommand(relay_board_1, relay_3, False)
+  → Claude 返回 tool_use: set_switch(target="fresh_air_unit_1_enable", on=false)
+  → DeviceResolver 解析 fresh_air_unit_1_enable → (fresh_air_plant, fresh_air_unit_1_enable)
+  → SetSwitchSkill.run() 产出 DeviceCommand(fresh_air_plant, fresh_air_unit_1_enable, False)
   → CommandGateway.write()
        ├─ PolicyEngine.evaluate()  → allow / deny / confirm
-       ├─ Device.write_point()      → Transport.write(coil, 2, [0])
+       ├─ Device.write_point()      → Transport.write(coil, 0, [0])
        ├─ 回读 + 比对
        └─ AuditLog.record() + ShadowState.update()
   → tool_result 回灌给 Claude
-  → 最终答复："三号回路已断开，回读确认为 off。"
+  → 最终答复："1# 新风机组已关闭，回读确认为 off。"
 ```
 
 ---
@@ -94,9 +94,15 @@ switchboard/
 ├── CLAUDE.md                       # 给编码助手看的工程约定
 ├── pyproject.toml
 ├── config/
-│   ├── devices/
-│   │   ├── relay_board_8ch.yaml    # 8 路继电器板
-│   │   └── energy_meter.yaml       # 三相电表
+│   ├── devices/                    # 8 个医院机房设备档案（Mock 初值/点表）
+│   │   ├── chiller_plant.yaml      # 冷冻机房
+│   │   ├── dhw_plant.yaml          # 生活热水机房
+│   │   ├── fresh_air_plant.yaml    # 新风机房
+│   │   ├── heating_plant.yaml      # 锅炉机房
+│   │   ├── heat_exchanger_plant.yaml # 板换机房
+│   │   ├── medical_gas_plant.yaml  # 医用气体机房
+│   │   ├── power_distribution_room.yaml # 配电房
+│   │   └── water_pump_room.yaml    # 给水机房
 │   ├── signals.yaml                # 信号别名表：模型说的名字 → (设备, 点)
 │   ├── policy.yaml                 # 量程 / 互锁 / 频率 / 确认规则
 │   ├── scenes.yaml                 # 场景：一组信号 → 目标值
@@ -177,7 +183,7 @@ switchboard/
 │   ├── soak.py                     # 稳定性浸泡：Task / 内存 / 审计轮转采样
 │   └── archive_release.py          # 交付归档 + SHA256 manifest
 ├── uv.lock                         # 依赖锁定
-└── tests/                          # 319 项：Mock + 真实 TCP 模拟 + 假串口
+└── tests/                          # 880 项（879 passed + 1 skipped）：Mock + 真实 TCP 模拟 + 假串口
 ```
 
 ---
@@ -192,15 +198,15 @@ pip install -e ".[dev,modbus,llm,llm-openai,http,weather]"
 
 ```powershell
 switchboard devices
-switchboard read relay_board_1 relay_3
-switchboard set relay_board_1 relay_3 on
+switchboard read power_distribution_room power_monitor_power_total
+switchboard set fresh_air_plant air_valve_1_setpoint 50
 switchboard selftest
 switchboard audit                   # 当前进程内存里的最近 50 条
 switchboard audit --file audit/audit.jsonl --tail 20
 switchboard audit --file audit/audit.jsonl --since 2026-12-08T00:00:00Z --json
 switchboard audit --file audit/audit.jsonl --export audit/export.jsonl
-switchboard set relay_board_1 relay_3 on --risk high   # 触发二次确认规则
-switchboard set relay_board_1 dim_1 60 --dry-run         # 只预演策略判定，不写硬件
+switchboard set fresh_air_plant air_valve_1_setpoint 50 --risk high   # 触发二次确认规则
+switchboard set fresh_air_plant air_valve_1_setpoint 60 --dry-run     # 只预演策略判定，不写硬件
 switchboard policy check            # 装载并校验 policy.yaml（不连接设备）
 switchboard models                  # 查看已配置的模型提供方
 switchboard chat                    # 用默认 provider 对话（需要真实厂商 key）
@@ -316,8 +322,8 @@ Skill 层与 Agent 层完全不用动。
 python scripts/sim_device.py --config config --port 15020 --emit-config .tmp/field-sim
 
 # 另一个终端：按现场流程核对 / 写入 / 急停
-switchboard --config .tmp/field-sim read energy_meter power_total --raw
-python scripts/hardware_check.py --config .tmp/field-sim --expect-raw energy_meter.power_total=0x404C,0xCCCD --write relay_board_1.relay_8=on --estop
+switchboard --config .tmp/field-sim read power_distribution_room power_monitor_power_total --raw
+python scripts/hardware_check.py --config .tmp/field-sim --expect power_distribution_room.power_monitor_power_total=1267.25 --write fresh_air_plant.air_valve_1_setpoint=50 --estop
 
 # 一条命令跑完整演练并落证据
 python scripts/field_rehearsal.py --config config --soak-duration 120
@@ -330,16 +336,19 @@ python scripts/field_rehearsal.py --config config --soak-duration 120
 ### 设备档案（节选）
 
 ```yaml
-id: relay_board_1
+id: fresh_air_plant
 transport: { kind: modbus_tcp, host: 192.168.1.50, port: 502, unit_id: 1 }
 points:
-  relay_3:
-    kind: coil
-    address: 2
-    dtype: bool
-    label: 3号照明回路
+  air_valve_1_setpoint:
+    kind: holding_register
+    address: 8
+    dtype: uint16
+    label: 1#电动风阀开度设定
     writable: true
-    min_interval: 500ms        # 继电器机械寿命保护
+    unit: '%'
+    min_value: 0
+    max_value: 100
+    min_interval: 1s           # 写入频率保护
 ```
 
 完整规格见 [docs/device-profile-spec.md](docs/device-profile-spec.md)。
@@ -359,11 +368,11 @@ Skill 是**代码定义的**，不是模型临时生成的。每一个 Skill 都
 
 ```python
 receipt = await gateway.write(DeviceCommand(
-    device_id="relay_board_1",
-    point="relay_3",
-    value=False,
+    device_id="fresh_air_plant",
+    point="air_valve_1_setpoint",
+    value=50,
     actor="agent:session-7f2a",
-    reason="用户要求关闭三号回路照明",
+    reason="用户要求把 1# 电动风阀开到 50%",
 ))
 if receipt.status != "applied":
     ...  # denied / confirm_pending / failed / verify_mismatch
@@ -425,7 +434,8 @@ zip；运维步骤见 [`docs/ops-runbook.md`](docs/ops-runbook.md)，交付评�
 `switchboard selftest` 覆盖 9 个环节：初始读取、写后回读、越界拒绝、
 跨设备缩放读数、互锁拦截、场景批量执行、急停、审计完整性与审计未降级——当前 9/9 通过，
 且自检关闭调度器与使用历史，不写共享急停闩锁/定时任务库/历史库（可连续重复执行）。
-`tests/` 623 项（622 passed / 1 skipped，跳过项为 Windows 无符号链接权限的归档用例），
+`tests/` 880 项（879 passed / 1 skipped，跳过项为 Windows 无符号链接权限的归档用例；
+2026-12-17 回归口径；前端 vitest 18 文件 / 106 项），
 其中 `tests/test_security.py` 68 项安全回归（鉴权、CSRF/Host、密钥不回显、路径遍历、
 SQL 控制台护栏、字段与请求体上限、安全响应头），覆盖四类策略规则正/反例矩阵、字序与
 mock seed 字序回归、非独占告警、`hardware_check.py` / `word_order_probe.py` / `soak.py` /

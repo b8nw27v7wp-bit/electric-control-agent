@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, StrictBool
 
-from switchboard.errors import ScheduleError, SignalError
+from switchboard.errors import ProfileError, ScheduleError, SignalError
 from switchboard.models import RiskLevel, SkillResult, utcnow
 from switchboard.scheduling.cron import CronExpression
 from switchboard.scheduling.models import ScheduledTask, ScheduleKind, ScheduleView
@@ -92,6 +92,14 @@ def _action_args(args: CreateScheduleArgs, ctx: SkillContext) -> dict[str, Any]:
             raise ScheduleError(str(exc)) from exc
         if not spec.effective_writable or spec.unit not in {"°C", "℃"}:
             raise ScheduleError(f"{args.target} 不是可写的温度设定点")
+        # 与 SetTemperatureSkill 写入的值一致（保留两位小数）做量程与编码校验，
+        # 避免保存一条到点必然被策略/编码拒绝的任务。
+        target_temp = round(float(args.temperature_c), 2)
+        try:
+            spec.check_range(target_temp)
+            spec.encode(target_temp)
+        except ProfileError as exc:
+            raise ScheduleError(f"温度设定不可执行：{exc}") from exc
         return {"target": args.target.strip(), "temperature_c": args.temperature_c}
     if args.skill == "set_switch":
         if not args.target.strip():

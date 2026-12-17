@@ -179,3 +179,15 @@ points:
     assert report["ok"] is True
     assert report["reads"][0]["word_order"] == "little"
     assert report["reads"][0]["value"] == pytest.approx(3.2, rel=1e-6)
+
+
+def test_write_non_finite_value_fails_cleanly_without_traceback(tmp_path) -> None:
+    proc = run_check(
+        make_config(tmp_path),
+        "--write",
+        "fresh_air_plant.air_valve_1_setpoint=nan",
+    )
+    assert proc.returncode != 0
+    assert "Traceback" not in proc.stderr
+    assert "非有限" in proc.stderr
+    assert "nan" in proc.stderr.lower()

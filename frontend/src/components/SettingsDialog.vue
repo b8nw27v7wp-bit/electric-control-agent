@@ -11,10 +11,15 @@ import {
 import type { ProviderFormState } from '../settingsForm'
 import type { ProviderDraft, ProviderSettings } from '../types'
 
+const props = defineProps<{
+  authToken?: string
+}>()
+
 const emit = defineEmits<{
   close: []
   changed: []
   toast: [text: string, bad?: boolean]
+  updateToken: [value: string]
 }>()
 
 const settings = useSettings()
@@ -25,15 +30,29 @@ const persisted = reactive<Record<string, boolean>>({})
 const expanded = ref<string | null>(null)
 const newName = ref('')
 const localError = ref('')
+const tokenDraft = ref('')
 
-onMounted(async () => {
-  await settings.load()
+function syncForms(): void {
   for (const provider of settings.providers.value) {
-    forms[provider.name] = formFromProvider(provider)
+    if (!forms[provider.name]) forms[provider.name] = formFromProvider(provider)
     persisted[provider.name] = true
   }
-  expanded.value = settings.providers.value[0]?.name ?? null
+  if (!expanded.value) expanded.value = settings.providers.value[0]?.name ?? null
+}
+
+onMounted(async () => {
+  tokenDraft.value = props.authToken ?? ''
+  await settings.load()
+  syncForms()
 })
+
+async function applyToken(): Promise<void> {
+  // 父组件同步写入 api token 并重连 SSE；随后重拉设置列表验证是否生效。
+  emit('updateToken', tokenDraft.value)
+  await settings.load()
+  syncForms()
+  emit('toast', tokenDraft.value.trim() ? '认证 token 已更新' : '已清除认证 token')
+}
 
 /** 模板里取表单：展开的卡片一定已有表单，避免到处写非空断言。 */
 function form(name: string): ProviderFormState {
@@ -193,7 +212,14 @@ function probeOf(name: string) {
 </script>
 
 <template>
-  <div class="modal" role="dialog" aria-modal="true" @click.self="emit('close')">
+  <div
+    class="modal"
+    role="dialog"
+    aria-modal="true"
+    aria-label="模型设置"
+    @click.self="emit('close')"
+    @keydown.esc="emit('close')"
+  >
     <div class="modal-card settings-card">
       <header class="settings-head">
         <div>
@@ -206,6 +232,19 @@ function probeOf(name: string) {
         </div>
         <button class="ghost" @click="emit('close')">关闭</button>
       </header>
+
+      <section class="settings-auth" aria-label="访问认证">
+        <label class="field">
+          <span>访问 token（服务端 SWITCHBOARD_TOKEN；仅本机回环可留空）</span>
+          <input
+            v-model="tokenDraft"
+            type="password"
+            autocomplete="off"
+            placeholder="Bearer token，仅保存在本浏览器 localStorage"
+          />
+        </label>
+        <button class="ghost" @click="applyToken">应用 token</button>
+      </section>
 
       <div class="settings-toolbar">
         <label class="field">

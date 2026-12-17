@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import socket
 import sqlite3
@@ -32,8 +33,19 @@ from switchboard.scheduling.models import (
     ScheduleRun,
 )
 
+logger = logging.getLogger(__name__)
+
 #: `running_since` 超过该时长仍未收尾，视为进程异常退出遗留，允许下一次 tick 回收。
 _STALE_RUNNING_S = 3600.0
+
+#: `schedule_runs` 默认每个任务保留的最近已完成运行条数（不含仍 running 的记录）。
+DEFAULT_RUNS_KEEP_PER_TASK = 500
+
+#: `schedule_runs` 默认保留天数：更早的已完成运行会被清理。
+DEFAULT_RUNS_RETENTION_DAYS = 180
+
+#: 周期清理 `schedule_runs` 的最小间隔（按传入 tick 时刻计算）。
+_RUNS_PRUNE_INTERVAL_S = 3600.0
 
 #: 其他调度器实例的心跳超过该时长且进程不可确认存活，才允许回收它占用的 running。
 _OWNER_STALE_S = 300.0
@@ -227,12 +239,19 @@ class ScheduleStore:
         approval_ttl_days: int = 30,
         default_catch_up_grace_s: int = 1800,
         estop_state_path: str | Path | None = None,
+        runs_keep_per_task: int = DEFAULT_RUNS_KEEP_PER_TASK,
+        runs_retention_days: int = DEFAULT_RUNS_RETENTION_DAYS,
     ) -> None:
         _parse_tz(timezone)
         self.path = Path(path)
         self.timezone = timezone
         self.approval_ttl_days = approval_ttl_days
         self.default_catch_up_grace_s = default_catch_up_grace_s
+        #: `schedule_runs` 留存策略：每个任务保留最近 N 条已完成运行，并丢弃超过
+        #: 保留天数的旧记录；仍 running 的行永远不会被清理。
+        self.runs_keep_per_task = max(1, int(runs_keep_per_task))
+        self.runs_retention_days = max(1, int(runs_retention_days))
+        self._last_run_prune_at: datetime | None = None
         # 共享急停状态默认与调度库同目录；文件存在时，授权核验会同时核对共享
         # 急停代次，避免钩子写入失败时旧授权在急停复位后复活。
         self._estop_state_path = (
@@ -811,12 +830,22 @@ class ScheduleStore:
             if task.approval_revoked_at is not None or task.approval_expires_at is None:
                 return None
             current_generation = self._estop_generation(conn)
-        if task.approval_estop_generation != current_generation:
-            return None
-        try:
-            shared = self._read_shared_estop()
-        except sqlite3.Error:
-            return None
+            if task.approval_estop_generation != current_generation:
+                return None
+            try:
+                shared = self._read_shared_estop()
+            except sqlite3.Error:
+                return None
+            # 共享状态读取之后在同一连接内复核任务与代次：两步之间被撤销/急停
+            # 钩子推进调度库代次时，不能返回读取前的旧授权。
+            task = self._get(conn, grant_id)
+            if task is None or task.approval_status is not ApprovalStatus.APPROVED:
+                return None
+            if task.approval_revoked_at is not None or task.approval_expires_at is None:
+                return None
+            current_generation = self._estop_generation(conn)
+            if task.approval_estop_generation != current_generation:
+                return None
         if shared is not None:
             halted, shared_generation = shared
             if halted or task.approval_estop_generation != shared_generation:
@@ -1035,6 +1064,7 @@ class ScheduleStore:
                 )
                 if fresh is not None:
                     claimed.append((fresh, run))
+        self._maybe_prune_runs(moment)
         return claimed
 
     @staticmethod
@@ -1173,20 +1203,26 @@ class ScheduleStore:
         detail: str,
         result: dict[str, Any] | None = None,
         now: datetime | None = None,
+        started_at: datetime | None = None,
     ) -> ScheduledTask | None:
+        """结束一次运行并更新任务状态；`started_at` 非空时同时修正实际开始时刻。"""
         moment = _moment(now)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            run_sets = ["status = ?", "finished_at = ?", "detail = ?", "result = ?"]
+            run_params: list[Any] = [
+                status.value,
+                _iso(moment),
+                detail[:2000],
+                json.dumps(result or {}, ensure_ascii=False, default=str),
+            ]
+            if started_at is not None:
+                run_sets.append("started_at = ?")
+                run_params.append(_iso(_moment(started_at)))
+            run_params.append(run_id)
             conn.execute(
-                "UPDATE schedule_runs SET status = ?, finished_at = ?, detail = ?, result = ? "
-                "WHERE id = ?",
-                (
-                    status.value,
-                    _iso(moment),
-                    detail[:2000],
-                    json.dumps(result or {}, ensure_ascii=False, default=str),
-                    run_id,
-                ),
+                f"UPDATE schedule_runs SET {', '.join(run_sets)} WHERE id = ?",  # nosec
+                run_params,
             )
             sets = [
                 "running_since = NULL",
@@ -1215,6 +1251,72 @@ class ScheduleStore:
                     conn, task_id, moment=moment, reason=detail[:500]
                 )
             return self._get(conn, task_id)
+
+    def prune_runs(
+        self,
+        *,
+        keep_per_task: int | None = None,
+        retention_days: int | None = None,
+        now: datetime | None = None,
+    ) -> int:
+        """清理过旧的 `schedule_runs`，返回删除条数。
+
+        契约：
+        - 每个任务保留最近 `keep_per_task` 条已完成运行（默认取实例配置）；
+        - 早于 `retention_days` 天的已完成运行一律删除；
+        - 仍为 `running` 的运行永远不删；
+        - 清理在单个事务内完成；数据库错误向上抛出，调用方决定是否吞掉。
+        """
+        moment = _moment(now)
+        keep = self.runs_keep_per_task if keep_per_task is None else keep_per_task
+        days = self.runs_retention_days if retention_days is None else retention_days
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return self._prune_runs_in_tx(
+                conn,
+                moment=moment,
+                keep_per_task=max(1, int(keep)),
+                retention_days=max(1, int(days)),
+            )
+
+    def _maybe_prune_runs(self, moment: datetime) -> None:
+        """周期节流清理运行历史；失败只记日志，不拖垮领取/调度。"""
+        last = self._last_run_prune_at
+        if last is not None and (moment - last).total_seconds() < _RUNS_PRUNE_INTERVAL_S:
+            return
+        self._last_run_prune_at = moment
+        try:
+            self.prune_runs(now=moment)
+        except Exception as exc:  # noqa: BLE001 - 清理失败不能拖垮领取/调度
+            logger.warning("清理定时任务运行记录失败：%s", exc)
+
+    @staticmethod
+    def _prune_runs_in_tx(
+        conn: sqlite3.Connection,
+        *,
+        moment: datetime,
+        keep_per_task: int,
+        retention_days: int,
+    ) -> int:
+        cutoff = _iso(moment - timedelta(days=retention_days))
+        cursor = conn.execute(
+            "DELETE FROM schedule_runs WHERE status <> ? AND ("
+            " started_at < ? OR id IN ("
+            "  SELECT id FROM ("
+            "   SELECT id, ROW_NUMBER() OVER ("
+            "    PARTITION BY task_id ORDER BY started_at DESC, id DESC"
+            "   ) AS rn FROM schedule_runs WHERE status <> ?"
+            "  ) WHERE rn > ?"
+            " )"
+            ")",
+            (
+                RunStatus.RUNNING.value,
+                cutoff,
+                RunStatus.RUNNING.value,
+                keep_per_task,
+            ),
+        )
+        return max(0, int(cursor.rowcount or 0))
 
     def list_runs(self, task_id: str | None = None, *, limit: int = 50) -> list[ScheduleRun]:
         limit = max(1, min(limit, 200))

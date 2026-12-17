@@ -68,6 +68,10 @@ class TransportConfig(BaseModel):
             raise ValueError("modbus_tcp 必须提供 host 与 port")
         if self.kind is TransportKind.MODBUS_RTU and not self.serial_port:
             raise ValueError("modbus_rtu 必须提供串口（YAML 里的 port）")
+        if self.initial and self.kind is not TransportKind.MOCK:
+            # 真机传输层没有预置初值的概念；静默忽略会让"mock 档案改真机"
+            # 残留的 initial 看起来像生效了，装载期直接拒绝。
+            raise ValueError(f"{self.kind.value} 传输不支持 initial（仅 mock 可预置初值）")
         return self
 
     def describe(self) -> str:

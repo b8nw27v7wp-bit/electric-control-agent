@@ -15,7 +15,7 @@
 
 | 路径 | 作用 |
 |---|---|
-| `qa/library.yaml` | 语料：27 条用例，覆盖开关 / 调光 / 抄表 / 查询 / 场景 / 医院机房 / 多轮 / 安全边界 / 闲聊 |
+| `qa/library.yaml` | 语料：当前 **21 条**用例（2026-12-17 口径；下表/证据里的 27 条为扩库前历史快照），覆盖开关 / 调光 / 抄表 / 查询 / 场景 / 医院机房 / 多轮 / 安全边界 / 闲聊 |
 | `scripts/qa_suite.py` | 跑分器：逐条装配 Runtime → 调模型 → 匹配期望 → 汇总 JSON 报告 |
 | `docs/field/evidence/qa-suite-deepseek-20261215.json` | 最近一次完整报告（机器可读，含每条的工具调用与执行回执） |
 | `docs/field/evidence/qa-suite-deepseek-20261214.json` | 上一版（20 条，家庭 demo 场景）报告 |

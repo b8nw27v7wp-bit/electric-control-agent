@@ -77,9 +77,12 @@ def _parse_scalar(raw: str, spec: PointSpec) -> PointValue:
         raise SystemExit(f"{spec.name}: 无法把 {raw!r} 解析为开关值（on / off）")
     text = raw.strip()
     try:
-        return int(text) if text.lstrip("-").isdigit() else float(text)
+        value: PointValue = int(text) if text.lstrip("-").isdigit() else float(text)
     except ValueError:
         raise SystemExit(f"{spec.name}: 无法把 {raw!r} 解析为数值") from None
+    if isinstance(value, float) and not math.isfinite(value):
+        raise SystemExit(f"{spec.name}: 拒绝非有限数值 {raw!r}（NaN/Inf）")
+    return value
 
 
 def _parse_assignment(text: str, flag: str) -> tuple[str, str, str]:
@@ -412,7 +415,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return asyncio.run(_run(args))
-    except (ProfileError, SwitchboardError) as exc:
+    except (ProfileError, SwitchboardError, ValueError) as exc:
         print(f"配置/运行错误：{exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:

@@ -414,8 +414,6 @@ async def _audit(args: argparse.Namespace) -> int:
             return 2
 
     problems: list[str] = []
-    degraded = False
-    degraded_reason = ""
     source = args.file
     #: 显式 --file 只读那一个文件；默认路径要把轮转分片一起读进来，
     #: 否则 Windows 上 rename 失败切分片之后，最新记录会"消失"。
@@ -466,9 +464,6 @@ async def _audit(args: argparse.Namespace) -> int:
             return 1
         print(f"已导出 {len(records)} 条到 {args.export}", file=sys.stderr)
 
-    if degraded:
-        print(f"审计降级：{degraded_reason}", file=sys.stderr)
-        return 1
     return 0
 
 
@@ -530,6 +525,15 @@ async def _schedule(args: argparse.Namespace) -> int:
         )
         return 2
     rt = build_runtime(args.config)
+    try:
+        return await _schedule_with_runtime(rt, args, action)
+    finally:
+        await rt.stop()
+
+
+async def _schedule_with_runtime(
+    rt: Runtime, args: argparse.Namespace, action: str
+) -> int:
     store = rt.scheduler_store
     if store is None:
         print("定时任务未启用或存储不可用（检查 runtime.yaml 的 scheduler）。", file=sys.stderr)
@@ -574,7 +578,13 @@ async def _schedule(args: argparse.Namespace) -> int:
     detail = ""
     try:
         if action == "approve":
-            if await asyncio.to_thread(lambda: rt.gateway.halted):
+            def _estop_state() -> tuple[int, bool]:
+                # 先读代次再读闩锁：两者之间若发生急停+复位，代次变化会被
+                # 批准前后的两次读取发现，不能被"已复位"掩盖。
+                return rt.gateway.estop_generation, rt.gateway.halted
+
+            generation_before, halted_before = await asyncio.to_thread(_estop_state)
+            if halted_before:
                 print("急停闩锁生效中，不能批准定时任务。", file=sys.stderr)
                 return 1
             selected = await asyncio.to_thread(
@@ -584,19 +594,22 @@ async def _schedule(args: argparse.Namespace) -> int:
                 policy_confirm_hash=rt.policy.confirm_policy_fingerprint(),
                 approval_expires_at=now + timedelta(days=store.approval_ttl_days),
                 now=now,
+                expected_estop_generation=generation_before,
             )
-            if await asyncio.to_thread(lambda: rt.gateway.halted):
+            generation_after, halted_after = await asyncio.to_thread(_estop_state)
+            if halted_after or generation_after != generation_before:
                 # 检查-再执行竞态兜底（原子检查在 ScheduleStore.approve_task 的
-                # 同一事务里）：批准落库后若共享急停闩锁已置位，立即撤回批准。
+                # 同一事务里）：批准落库后若急停闩锁置位或代次前进（含急停后
+                # 已复位），立即撤回批准，避免旧授权在复位后复活。
                 with contextlib.suppress(SwitchboardError, sqlite3.Error, OSError):
                     await asyncio.to_thread(
                         store.mark_needs_reapproval,
                         task_id,
-                        reason="批准期间急停闩锁生效，需解除急停后重新批准",
+                        reason="批准期间急停闩锁生效或急停代次变化，需解除急停后重新批准",
                         now=now,
                     )
                 print(
-                    "急停闩锁在批准期间生效，已撤销本次批准；"
+                    "急停闩锁在批准期间生效或急停代次变化，已撤销本次批准；"
                     "任务需解除急停后重新批准。",
                     file=sys.stderr,
                 )

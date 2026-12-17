@@ -89,18 +89,22 @@ async def _run(args: argparse.Namespace) -> int:
             return 2
 
         reading = await runtime.gateway.read(device_id, point)
-        if reading.quality is not Quality.GOOD:
+        raw = list(reading.raw or [])
+        if len(raw) < 2:
             print(
                 f"读取失败：{device_id}.{point} quality={reading.quality.value}，"
-                "先解决连接/地址问题再核对字序",
+                "未取得原始字；先解决连接/地址问题再核对字序",
                 file=sys.stderr,
             )
             return 1
-        raw = list(reading.raw or [])
-        if len(raw) < 2:
-            print(f"读取结果没有原始字：{device_id}.{point}", file=sys.stderr)
-            return 1
-
+        # quality!=GOOD 不中止：档案字序写错时按当前字序解码可能越界/NaN，
+        # 但原始字仍可按 big/little 各自解码供诊断；quality 会如实写进报告。
+        if reading.quality is not Quality.GOOD:
+            print(
+                f"注意：{device_id}.{point} 按档案字序解码 quality={reading.quality.value}；"
+                "继续按两种字序解读原始字供诊断",
+                file=sys.stderr,
+            )
         big = spec.decode(raw, word_order=WordOrder.BIG)
         little = spec.decode(raw, word_order=WordOrder.LITTLE)
         current = device.profile.word_order
@@ -222,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return asyncio.run(_run(args))
-    except (ProfileError, SwitchboardError) as exc:
+    except (ProfileError, SwitchboardError, ValueError) as exc:
         print(f"配置/运行错误：{exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:

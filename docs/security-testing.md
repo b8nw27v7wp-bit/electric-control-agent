@@ -2,8 +2,8 @@
 
 | 项目 | 内容 |
 |---|---|
-| 报告日期 | 2026-12-16 |
-| 代码基线 | `main` @ `cd7f5da` + 本轮安全加固与测试（未提交） |
+| 报告日期 | 2026-12-16（2026-12-17 复测补记见 §2 前注） |
+| 代码基线 | `main` @ `d3bd7bb` + 2026-12-17 修复（工作区未提交） |
 | 测试对象 | `src/switchboard`（CLI / HTTP / Agent / 网关 / 设备层 / 调度 / 历史 / 工具脚本） |
 | 方法 | 威胁建模 + 手工代码审查 + 静态扫描（Bandit）+ 依赖漏洞扫描（pip-audit）+ 动态安全回归（`tests/test_security.py`，ASGI 进程内） |
 | 结论 | 离线软件面未发现未修复的高危问题；本轮修复 1 个中高危状态污染缺陷，以及若干低/中危加固项（字段与请求体上限、安全响应头含 500/413、自检状态隔离、运行时断言、Bandit 误报标注）；残余风险见 §6（均为 v1 单用户本地部署边界内已接受项）；真机/物理急停安全未验证（现场项） |
@@ -25,6 +25,13 @@
 **信任边界**：单用户本机部署（回环监听）；浏览器页面视为不可信来源，需 Host/Origin 校验；局域网暴露必须配置 `SWITCHBOARD_TOKEN`（否则启动 fail-closed）；本机同用户进程默认被信任（v1 范围外）。
 
 ## 2. 执行记录（2026-12-16）
+
+> 2026-12-17 复测：`pytest -q` 879 passed + 1 skipped（共 880 收集）；`ruff` 与
+> `mypy src/switchboard` 全绿；前端 vitest 18 文件 / 106 项、`npm run build` 通过。
+> 本轮修复了探测接口沿环境变量外泄的草稿绕过、422 校验错误回显提交值、确认
+> token 伪造「人工确认：」理由、`/api/confirm` 异常丢失待确认项、`/api/chat`
+> 排队饿死其它会话；`tests/test_security.py` 现为 23 个函数 / 68 项。下表保留
+> 2026-12-16 当日原始执行记录。
 
 | 检查 | 命令 | 结果 |
 |---|---|---|
@@ -129,7 +136,7 @@
 - `src/switchboard/cli.py`：`_selftest` 关闭调度器与使用历史构造运行时（隔离共享急停/调度/历史状态）。
 - `src/switchboard/scheduling/store.py`、`src/switchboard/transport/_modbus.py`：`assert` 改为显式异常。
 - `src/switchboard/history.py`、`src/switchboard/scheduling/store.py`、`src/switchboard/config.py`：误报行加 `# nosec` 标注。
-- `tests/test_security.py`：22 个安全用例函数（67 项参数化实例）。
+- `tests/test_security.py`：23 个安全用例函数（68 项参数化实例）。
 
 ## 5. OWASP Top 10 / API 对照（摘要）
 

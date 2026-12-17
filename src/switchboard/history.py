@@ -52,6 +52,12 @@ _TITLE_MAX = 40
 #: 对话记录保留的条数上限（页面展示）。超出后只保留最近的部分。
 _MAX_DISPLAY_MESSAGES = 500
 
+#: `history_events` 默认保留的最近事件条数（超出的最旧事件被清理）。
+DEFAULT_HISTORY_EVENTS_KEEP = 2000
+
+#: `history_events` 默认按时间保留天数（更早的事件被清理）。
+DEFAULT_HISTORY_EVENTS_RETENTION_DAYS = 180
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS chat_sessions (
     session_id TEXT PRIMARY KEY,
@@ -109,6 +115,9 @@ CREATE TABLE IF NOT EXISTS history_events (
     target TEXT NOT NULL,
     detail TEXT NOT NULL DEFAULT ''
 );
+
+CREATE INDEX IF NOT EXISTS idx_history_events_ts
+    ON history_events(ts, id);
 """
 
 
@@ -583,9 +592,18 @@ class HistoryDatabase:
     安全的。WAL 让读请求不被单个写事务挡住。
     """
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        events_keep: int = DEFAULT_HISTORY_EVENTS_KEEP,
+        events_retention_days: int = DEFAULT_HISTORY_EVENTS_RETENTION_DAYS,
+    ) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        #: `history_events` 留存策略：保留最近 N 条且不超过保留天数。
+        self.events_keep = max(1, int(events_keep))
+        self.events_retention_days = max(1, int(events_retention_days))
         try:
             with self.connect() as conn:
                 conn.executescript(_SCHEMA)
@@ -596,6 +614,11 @@ class HistoryDatabase:
                 )
                 conn.execute("PRAGMA journal_mode = WAL")
                 conn.execute("PRAGMA synchronous = NORMAL")
+                try:
+                    # 启动时清一次过期事件；清理失败不影响历史库打开。
+                    self._prune_events_in_tx(conn)
+                except Exception as exc:  # noqa: BLE001 - 清理失败不能阻断打开
+                    logger.warning("历史事件初始清理失败：%s", exc)
         except sqlite3.Error as exc:
             raise HistoryError(f"历史数据库初始化失败: {exc}") from exc
 
@@ -754,6 +777,56 @@ class HistoryDatabase:
             " VALUES (?, ?, ?, ?, ?)",
             (_iso(utcnow()), actor, action, target, detail),
         )
+        try:
+            # 事件写入本身很稀疏：每次写完顺手清理超额/过期事件，避免无界增长。
+            # 清理失败不能让修改事件的业务操作失败（事件只是旁路记录）。
+            self._prune_events_in_tx(connection)
+        except Exception as exc:  # noqa: BLE001 - 清理失败不能阻断事件记录
+            logger.warning("历史事件清理失败：%s", exc)
+
+    def prune_events(
+        self,
+        *,
+        keep: int | None = None,
+        retention_days: int | None = None,
+        now: datetime | None = None,
+    ) -> int:
+        """清理超出保留条数或保留天数的旧 `history_events`，返回删除条数。
+
+        清理在单个事务内完成；失败按历史库既有契约抛 `HistoryError`。
+        """
+        with self.connect() as conn:
+            return self._prune_events_in_tx(
+                conn,
+                keep=keep,
+                retention_days=retention_days,
+                now=now,
+            )
+
+    def _prune_events_in_tx(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        keep: int | None = None,
+        retention_days: int | None = None,
+        now: datetime | None = None,
+    ) -> int:
+        keep_n = max(1, int(self.events_keep if keep is None else keep))
+        days = max(
+            1,
+            int(
+                self.events_retention_days
+                if retention_days is None
+                else retention_days
+            ),
+        )
+        cutoff = _iso((now or utcnow()) - timedelta(days=days))
+        cursor = conn.execute(
+            "DELETE FROM history_events WHERE ts < ? OR id NOT IN ("
+            " SELECT id FROM history_events ORDER BY ts DESC, id DESC LIMIT ?)",
+            (cutoff, keep_n),
+        )
+        return max(0, int(cursor.rowcount or 0))
 
     def execute_sql(
         self,
@@ -987,25 +1060,33 @@ class ChatStore:
 
     def load(self, session_id: str) -> ChatSession | None:
         try:
-            _check_session_id(session_id)
-            with self.db.connect() as conn:
-                row = conn.execute(
-                    "SELECT * FROM chat_sessions WHERE session_id = ?", (session_id,)
-                ).fetchone()
-                if row is None:
-                    return None
-                messages = conn.execute(
-                    "SELECT role, text, ts FROM chat_messages"
-                    " WHERE session_id = ? ORDER BY id",
-                    (session_id,),
-                ).fetchall()
+            return self._load_session(session_id)
         except HistoryError as exc:
             logger.warning("对话记录 %s 读取失败：%s", session_id, exc)
             return None
+
+    def _load_session(self, session_id: str) -> ChatSession | None:
+        """严格读取：不存在返回 None，任何读取/解码失败抛 HistoryError。
+
+        `load()` 为页面展示宽容吞错返回 None；`append_turn()` 必须走本方法——
+        否则一次瞬时读失败会被当成"新会话"，保存时覆盖并清空整段历史。
+        """
+        _check_session_id(session_id)
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM chat_sessions WHERE session_id = ?", (session_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            messages = conn.execute(
+                "SELECT role, text, ts FROM chat_messages"
+                " WHERE session_id = ? ORDER BY id",
+                (session_id,),
+            ).fetchall()
         try:
             transcript = json.loads(row["transcript"])
-        except (TypeError, ValueError):
-            transcript = []
+        except (TypeError, ValueError) as exc:
+            raise HistoryError(f"对话记录 {session_id} transcript 损坏：{exc}") from exc
         # 手工改库可能塞进非对象元素；模型上下文只接受 provider 格式的对象，
         # 过滤掉坏元素而不是让整段会话（展示消息）一起读不出来。
         if not isinstance(transcript, list):
@@ -1025,11 +1106,10 @@ class ChatStore:
                     )
                     for item in messages
                 ],
-                transcript=transcript if isinstance(transcript, list) else [],
+                transcript=transcript,
             )
         except (TypeError, ValueError) as exc:
-            logger.warning("对话记录 %s 行数据损坏：%s", session_id, exc)
-            return None
+            raise HistoryError(f"对话记录 {session_id} 行数据损坏：{exc}") from exc
 
     def list_sessions(self, limit: int = 30) -> list[ChatSessionSummary]:
         try:
@@ -1077,8 +1157,13 @@ class ChatStore:
         transcript: list[dict[str, Any]] | None = None,
         reset_transcript: bool = False,
     ) -> ChatSession:
-        """追加一轮对话并落盘；不存在的会话按 `session_id` 新建。"""
-        record = self.load(session_id) or ChatSession(session_id=session_id)
+        """追加一轮对话并落盘；不存在的会话按 `session_id` 新建。
+
+        读取失败抛 `HistoryError` 而不新建：不能把读不到的旧记录覆盖掉。
+        """
+        record = self._load_session(session_id)
+        if record is None:
+            record = ChatSession(session_id=session_id)
         if not record.title:
             record.title = _title(user_text)
         record.provider = provider or record.provider
@@ -1277,7 +1362,10 @@ class TelemetryStore:
         #: 串行化采样写入，避免并发调用重复积分/互相覆盖累计量。
         self._record_lock = threading.Lock()
         self._last_prune = utcnow()
-        self._totals = self._load_totals()
+        self._totals = TelemetryTotals()
+        #: 累计行是否已成功读取；读取失败时保持 False，下次 record 重试，
+        #: 绝不把内存里的 0 写回覆盖数据库里的真实累计。
+        self._totals_loaded = self._try_load_totals()
         self._prune_samples()
 
     @property
@@ -1439,6 +1527,8 @@ class TelemetryStore:
         """
         now = now or utcnow()
         with self._record_lock:
+            if not self._totals_loaded and not self._try_load_totals():
+                raise HistoryError("累计用电尚未成功读取，跳过本次采样以免覆盖累计")
             circuits: dict[str, float] = {}
             voltage: float | None = None
             current: float | None = None
@@ -1535,15 +1625,21 @@ class TelemetryStore:
             ),
         )
 
-    def _load_totals(self) -> TelemetryTotals:
+    def _try_load_totals(self) -> bool:
+        """尝试读取累计行；数据库暂时不可读返回 False，不覆盖已持久化累计。"""
         try:
-            with self.db.connect() as conn:
-                row = conn.execute(
-                    "SELECT * FROM telemetry_totals WHERE id = 1"
-                ).fetchone()
+            loaded = self._load_totals()
         except HistoryError as exc:
-            logger.warning("累计用电读取失败，从零开始：%s", exc)
-            return TelemetryTotals()
+            logger.warning("累计用电读取失败，暂不覆盖持久化累计：%s", exc)
+            return False
+        self._totals = loaded
+        return True
+
+    def _load_totals(self) -> TelemetryTotals:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM telemetry_totals WHERE id = 1"
+            ).fetchone()
         if row is None:
             return TelemetryTotals()
         try:
@@ -1660,9 +1756,15 @@ class HistoryStore:
         chat_keep: int = 100,
         sample_interval_s: float = 5.0,
         retention_days: int = 30,
+        events_keep: int = DEFAULT_HISTORY_EVENTS_KEEP,
+        events_retention_days: int = DEFAULT_HISTORY_EVENTS_RETENTION_DAYS,
     ) -> None:
         self.root = Path(root)
-        self.db = HistoryDatabase(self.root / DB_FILENAME)
+        self.db = HistoryDatabase(
+            self.root / DB_FILENAME,
+            events_keep=events_keep,
+            events_retention_days=events_retention_days,
+        )
         self.chats = ChatStore(self.db, keep=chat_keep)
         self.telemetry = TelemetryStore(
             self.db,
