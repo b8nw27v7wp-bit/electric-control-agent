@@ -77,7 +77,14 @@ def start_sim(tmp_path: Path, *extra: str):
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         if ready.exists():
-            return proc, json.loads(ready.read_text(encoding="utf-8")), config_dir
+            # Windows 上子进程 replace 后瞬间可能被杀软/索引器占用或只读到一半，
+            # 读取遇到 PermissionError/空内容/坏 JSON 时继续重试而不是直接失败。
+            try:
+                payload = json.loads(ready.read_text(encoding="utf-8"))
+            except (PermissionError, json.JSONDecodeError, UnicodeDecodeError):
+                pass
+            else:
+                return proc, payload, config_dir
         if proc.poll() is not None:
             _, err = proc.communicate()
             raise AssertionError(f"模拟器提前退出：{err}")
